@@ -91,4 +91,47 @@ describe("logger", () => {
     expect(entries[1]!.status).toBe(500)
     expect(entries[1]!.error).toBe("kaboom")
   })
+
+  test("sample: 0 with sampleErrors false is pure passthrough", async () => {
+    let calls = 0
+    const app = createApp()
+      .use(logger({ sample: 0, sampleErrors: false, sink: () => { calls++ } }))
+      .get("/x", () => new Response("ok"))
+    await withApp(app, async (base) => {
+      const res = await fetch(base + "/x")
+      expect(res.status).toBe(200)
+      expect(res.headers.get("x-request-id")).toBeNull()
+    })
+    expect(calls).toBe(0)
+  })
+
+  test("sampleErrors logs errors even when unsampled", async () => {
+    const entries: LogEntry[] = []
+    const app = createApp()
+      .use(logger({ sample: 0, sink: (e) => entries.push(e) }))
+      .get("/ok", () => new Response("ok"))
+      .get("/bad", () => new Response("nope", { status: 500 }))
+    await withApp(app, async (base) => {
+      await fetch(base + "/ok")
+      await fetch(base + "/bad")
+    })
+    expect(entries).toHaveLength(1)
+    expect(entries[0]!.path).toBe("/bad")
+  })
+
+  test("batch flushes entries as one write", async () => {
+    const writes: string[] = []
+    const app = createApp()
+      .use(logger({ batch: { size: 10 }, write: (t) => writes.push(t) }))
+      .get("/x", () => new Response("ok"))
+    await withApp(app, async (base) => {
+      await fetch(base + "/x")
+      await fetch(base + "/x")
+      // size not reached: nothing flushed yet
+      expect(writes).toHaveLength(0)
+      await Promise.all(Array.from({ length: 8 }, () => fetch(base + "/x")))
+    })
+    expect(writes).toHaveLength(1)
+    expect(writes[0]!.split("\n")).toHaveLength(10)
+  })
 })

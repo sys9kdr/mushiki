@@ -43,63 +43,71 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     xXssProtection = true,
   } = options
 
+  // Pre-serialize everything at setup: per request is just N header sets.
+  const staticHeaders: [string, string][] = []
+
+  if (contentSecurityPolicy) {
+    const directives =
+      contentSecurityPolicy === true
+        ? DEFAULT_DIRECTIVES
+        : { ...DEFAULT_DIRECTIVES, ...contentSecurityPolicy.directives }
+    staticHeaders.push(["Content-Security-Policy", serializeDirectives(directives)])
+  }
+
+  if (crossOriginEmbedderPolicy) {
+    staticHeaders.push(["Cross-Origin-Embedder-Policy", "require-corp"])
+  }
+
+  if (crossOriginOpenerPolicy) {
+    staticHeaders.push(["Cross-Origin-Opener-Policy", crossOriginOpenerPolicy])
+  }
+
+  if (crossOriginResourcePolicy) {
+    staticHeaders.push(["Cross-Origin-Resource-Policy", crossOriginResourcePolicy])
+  }
+
+  if (hsts) {
+    const parts = [`max-age=${hsts.maxAge ?? 15552000}`]
+    if (hsts.includeSubDomains !== false) parts.push("includeSubDomains")
+    if (hsts.preload) parts.push("preload")
+    staticHeaders.push(["Strict-Transport-Security", parts.join("; ")])
+  }
+
+  if (referrerPolicy) {
+    staticHeaders.push(["Referrer-Policy", referrerPolicy])
+  }
+
+  if (xContentTypeOptions) {
+    staticHeaders.push(["X-Content-Type-Options", "nosniff"])
+  }
+
+  if (xDnsPrefetchControl) {
+    staticHeaders.push(["X-DNS-Prefetch-Control", "off"])
+  }
+
+  if (xFrameOptions) {
+    staticHeaders.push(["X-Frame-Options", xFrameOptions])
+  }
+
+  if (xPermittedCrossDomainPolicies) {
+    staticHeaders.push(["X-Permitted-Cross-Domain-Policies", xPermittedCrossDomainPolicies])
+  }
+
+  if (xXssProtection) {
+    staticHeaders.push(["X-XSS-Protection", "0"])
+  }
+
   return (ctx, next) => {
-    return Promise.resolve(next(ctx)).then((response) => {
+    const out = next(ctx)
+    const apply = (response: Response) => {
       const headers = response.headers
-
-      if (contentSecurityPolicy) {
-        const directives =
-          contentSecurityPolicy === true
-            ? DEFAULT_DIRECTIVES
-            : { ...DEFAULT_DIRECTIVES, ...contentSecurityPolicy.directives }
-        headers.set("Content-Security-Policy", serializeDirectives(directives))
+      for (let i = 0; i < staticHeaders.length; i++) {
+        headers.set(staticHeaders[i]![0], staticHeaders[i]![1])
       }
-
-      if (crossOriginEmbedderPolicy) {
-        headers.set("Cross-Origin-Embedder-Policy", "require-corp")
-      }
-
-      if (crossOriginOpenerPolicy) {
-        headers.set("Cross-Origin-Opener-Policy", crossOriginOpenerPolicy)
-      }
-
-      if (crossOriginResourcePolicy) {
-        headers.set("Cross-Origin-Resource-Policy", crossOriginResourcePolicy)
-      }
-
-      if (hsts) {
-        const parts = [`max-age=${hsts.maxAge ?? 15552000}`]
-        if (hsts.includeSubDomains !== false) parts.push("includeSubDomains")
-        if (hsts.preload) parts.push("preload")
-        headers.set("Strict-Transport-Security", parts.join("; "))
-      }
-
-      if (referrerPolicy) {
-        headers.set("Referrer-Policy", referrerPolicy)
-      }
-
-      if (xContentTypeOptions) {
-        headers.set("X-Content-Type-Options", "nosniff")
-      }
-
-      if (xDnsPrefetchControl) {
-        headers.set("X-DNS-Prefetch-Control", "off")
-      }
-
-      if (xFrameOptions) {
-        headers.set("X-Frame-Options", xFrameOptions)
-      }
-
-      if (xPermittedCrossDomainPolicies) {
-        headers.set("X-Permitted-Cross-Domain-Policies", xPermittedCrossDomainPolicies)
-      }
-
-      if (xXssProtection) {
-        headers.set("X-XSS-Protection", "0")
-      }
-
       return response
-    })
+    }
+    if (out instanceof Promise) return out.then(apply)
+    return apply(out)
   }
 }
 

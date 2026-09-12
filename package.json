@@ -14,7 +14,10 @@
     "smoke": "bun run examples/smoke.ts",
     "bench:throughput": "bun run bench/throughput.ts",
     "bench:handler": "bun run bench/handler.ts",
-    "bench:oha": "bash bench/run.sh"
+    "bench:oha": "bash bench/run.sh",
+    "bench:prof": "bun run bench/profile.ts",
+    "prof:cpu": "bun --cpu-prof-md --cpu-prof-dir=. bench/profile.ts",
+    "prof:heap": "bun --heap-prof-md --heap-prof-dir=. bench/profile.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",
