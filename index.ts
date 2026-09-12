@@ -261,7 +261,7 @@ export class App<State = {}> {
       const chain = this.middlewares
         .filter((entry) => entry.scope === undefined)
         .map((entry) => entry.fn)
-      base.fetch = compose((ctx) => this.fallback!(ctx!.req, ctx!.server), chain, onError)
+      base.fetch = compose((ctx: Context<State>) => this.fallback!(ctx.req, ctx.server), chain, onError)
     }
 
     if (this.wsHandler) {
@@ -284,11 +284,13 @@ export function createApp<State = {}>(): App<State> {
 }
 
 function compose<State>(
-  terminal: Next<State>,
+  terminal: Next<State> | Handler<State>,
   chain: Middleware<State>[],
   onError?: (err: unknown, ctx: Context<State>) => Response | Promise<Response>,
 ): RouteHandler {
-  let next: Next<State> = terminal
+  // Invariant: the chain always invokes the terminal with a context
+  // (`inner(c ?? ctx)` below), so a Handler is safe where Next is expected.
+  let next: Next<State> = terminal as Next<State>
 
   for (let i = chain.length - 1; i >= 0; i--) {
     const middleware = chain[i]!
@@ -316,31 +318,29 @@ function makeContext<State>(req: Request, server: Bun.Server<any>): Context<Stat
   return { req, params, state: {} as State, server }
 }
 
-function handlerTerminal<State>(handler: Handler<State>): Next<State> {
-  return (ctx) => handler(ctx!)
-}
-
 function toRouteValue<State>(
   handler: Handler<State> | StaticRouteValue,
   chain: Middleware<State>[],
   onError?: (err: unknown, ctx: Context<State>) => Response | Promise<Response>,
 ): RouteHandler | StaticRouteValue {
-  if (typeof handler === "function") {
-    return compose(handlerTerminal(handler as Handler<State>), chain, onError)
-  }
-
-  // Bun-native fast path: no middleware, pass through for zero-copy / HMR.
+  if (typeof handler === "function") return compose(handler, chain, onError)
+  // Bun-native fast path: no middleware, Bun serves the value directly
+  // (zero-copy files, HTML live reload).
   if (chain.length === 0) return handler
+  return compose(staticTerminal(handler), chain, onError)
+}
 
-  if (handler instanceof Response) {
-    const snapshot = handler
-    return compose(() => snapshot.clone() as Response, chain, onError)
+// A static value as a per-request factory, so middleware still runs.
+// HTMLBundle can only be served by Bun itself — no factory exists.
+function staticTerminal<State>(value: StaticRouteValue): Next<State> {
+  if (value instanceof Response) {
+    const snapshot = value
+    return () => snapshot.clone() as Response
   }
 
-  // BunFile extends Blob: wrap in a Response so middleware still runs.
-  if (handler instanceof Blob) {
-    const file = handler as Bun.BunFile
-    return compose(() => new Response(file), chain, onError)
+  if (value instanceof Blob) {
+    const file = value as Bun.BunFile
+    return () => new Response(file)
   }
 
   throw new Error("Static HTMLBundle routes cannot have middleware; use a function handler instead")
