@@ -52,5 +52,10 @@ export function validate<S extends StandardSchemaV1>(
 }
 
 function extractQuery(ctx: { req: Request }): Record<string, string> {
-  return Object.fromEntries(new URL(ctx.req.url).searchParams)
+  const url = ctx.req.url
+  const q = url.indexOf("?")
+  if (q === -1) return {}
+  let end = url.indexOf("#", q)
+  if (end === -1) end = url.length
+  return Object.fromEntries(new URLSearchParams(url.slice(q + 1, end)))
 }

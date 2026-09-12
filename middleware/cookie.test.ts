@@ -33,6 +33,19 @@ describe("cookie", () => {
     })
   })
 
+  test("malformed encodings never 500 (raw fallback)", async () => {
+    const app = createApp<{ cookies?: Record<string, string> }>()
+      .use(cookie())
+      .get("/", ({ state }) => Response.json(state.cookies ?? {}))
+    await withApp(app, async (base) => {
+      const res = await fetch(base + "/", {
+        headers: { cookie: "a=%; good=1" },
+      })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ a: "%", good: "1" })
+    })
+  })
+
   test("setCookie appends a set-cookie header", async () => {
     const app = createApp().get("/", (_ctx) => {
       const res = new Response("ok")

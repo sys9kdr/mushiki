@@ -44,10 +44,18 @@ function parseCookies(header: string | null): Record<string, string> {
     const idx = part.indexOf("=")
     if (idx === -1) continue
     const name = part.slice(0, idx).trim()
-    const value = part.slice(idx + 1).trim()
     if (!name) continue
-    out[decodeURIComponent(name)] = decodeURIComponent(value)
+    // Never throw on client garbage: keep the raw value when decoding fails.
+    out[safeDecode(name)] = safeDecode(part.slice(idx + 1).trim())
   }
 
   return out
+}
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
 }
