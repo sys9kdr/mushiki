@@ -8,6 +8,7 @@ export type RateLimitStore = {
 
 export function memoryStore(maxKeys = 10_000): RateLimitStore {
   const buckets = new Map<string, RateLimitBucket>()
+  let lastSweep = 0
 
   return {
     async incr(key, windowMs) {
@@ -18,7 +19,10 @@ export function memoryStore(maxKeys = 10_000): RateLimitStore {
         buckets.set(key, bucket)
       }
       bucket.count++
-      if (buckets.size > maxKeys) {
+      // Amortized eviction: at most one O(n) sweep per second, only when over budget.
+      // (Sweeping on every insert degrades to O(n^2) under key-flood.)
+      if (buckets.size > maxKeys && now - lastSweep > 1000) {
+        lastSweep = now
         for (const [k, b] of buckets) {
           if (b.resetAt <= now) buckets.delete(k)
         }
