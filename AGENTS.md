@@ -1,0 +1,37 @@
+# AGENTS.md
+
+## Runtime: Bun-native only
+
+Seiro runs on Bun. Use Bun-native and Web-standard APIs. Do not introduce
+Node.js dependencies.
+
+- Allowed: `Bun.serve`, `Bun.Server`, `Bun.file`, `Bun.WebSocketHandler`,
+  `Bun.BunFile`, `Bun.HTMLBundle`, `Bun.gc`, `Bun.nanoseconds`,
+  `Bun.generateHeapSnapshot`, Web standards (`Request`, `Response`,
+  `Headers`, `URL`, `TextDecoder`, `CompressionStream`, `crypto`,
+  `performance`, timers), and the `process` global (`env`, `argv`,
+  `memoryUsage`, `once` for signals).
+- Forbidden: `node:*` imports, `require()`, `Buffer`, and any Node.js
+  builtin module. No new runtime dependencies without discussion.
+
+## Commands
+
+- `bun test` — full test suite (113 tests)
+- `bunx tsc --noEmit` — typecheck (TS 7, must be clean)
+- `bun run examples/smoke.ts` — end-to-end smoke check
+- `bun run bench/profile.ts [mode]` — perf harness with heap tracking
+  (`bare|middleware|helmet|logger|logger-batch|logger-sample`)
+
+## Conventions
+
+- `index.ts` is the public API (`module`/`types` entry). Keep it small:
+  definition + `toBun()` transform, no request-time runtime of its own.
+- Middleware is function composition over `Context`. New middleware goes
+  in `middleware/<name>.ts` with a co-located `<name>.test.ts`.
+- Performance budget: bare route overhead stays within a few percent of
+  raw `Bun.serve` (see `bench/handler.ts`). Hot paths must have a sync
+  fast path — no unconditional `async` wrappers. `Response`/`BunFile`
+  statics pass through untouched when no middleware applies.
+- Spec contracts (do not silently change): bodies over `limit` are cut
+  off early with `413`; responses over `compress.maxSize` pass through
+  for the CDN; `memoryStore` is single-instance (Redis via `store`).
