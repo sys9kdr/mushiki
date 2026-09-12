@@ -67,4 +67,34 @@ describe("compress", () => {
       expect(vary).toContain("accept-encoding")
     })
   })
+
+  test("passes through responses over maxSize", async () => {
+    const app = createApp()
+      .use(compress({ maxSize: 1024 }))
+      .get("/big", () => new Response("x".repeat(10_000), { headers: { "content-type": "text/plain" } }))
+    await withApp(app, async (base) => {
+      const res = await fetch(base + "/big", {
+        headers: { "accept-encoding": "gzip" },
+      })
+      expect(res.headers.get("content-encoding")).toBeNull()
+      expect((await res.text()).length).toBe(10_000)
+    })
+  })
+
+  test("compresses unknown-length streams", async () => {
+    const app = createApp()
+      .use(compress())
+      .get("/stream", () => new Response(
+        (async function* () { for (let i = 0; i < 2000; i++) yield "chunk-data " })(),
+        { headers: { "content-type": "text/plain" } },
+      ))
+    await withApp(app, async (base) => {
+      const res = await fetch(base + "/stream", {
+        headers: { "accept-encoding": "gzip" },
+      })
+      expect(res.headers.get("content-encoding")).toBe("gzip")
+      const text = await res.text()
+      expect(text.length).toBe(22_000)
+    })
+  })
 })

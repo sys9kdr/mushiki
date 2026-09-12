@@ -92,4 +92,18 @@ describe("body", () => {
       expect(res.status).toBe(400)
     })
   })
+
+  test("rejects early when content-length lies", async () => {
+    const app = createApp<{ body?: unknown }>()
+      .use(body({ limit: 16 }))
+      .post("/echo", ({ state }) => Response.json(state.body))
+    await withApp(app, async (base) => {
+      const res = await fetch(base + "/echo", {
+        method: "POST",
+        headers: { "content-type": "text/plain", "content-length": "10" },
+        body: "y".repeat(10_000),
+      })
+      expect(res.status).toBe(413)
+    })
+  })
 })
