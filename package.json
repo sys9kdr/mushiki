@@ -8,14 +8,19 @@
   },
   "license": "MIT",
   "scripts": {
-    "dev": "bun run serve.ts",
+    "dev": "bun run examples/dev.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "smoke": "bun run examples/smoke.ts",
+    "bench:throughput": "bun run bench/throughput.ts",
+    "bench:handler": "bun run bench/handler.ts",
+    "bench:oha": "bash bench/run.sh"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "typescript": "^7"
   },
   "peerDependencies": {
-    "typescript": "^5"
+    "typescript": "^7"
   }
 }

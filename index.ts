@@ -2,6 +2,7 @@ export type Context<State = {}> = {
   req: Request
   params: Record<string, string>
   state: State
+  server: Bun.Server<any>
 }
 
 export type Handler<State = {}> = (ctx: Context<State>) => Response | Promise<Response>
@@ -17,19 +18,34 @@ export type Plugin<State = {}> = (app: App<State>) => void
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
 
-export type ErrorHandler = (error: unknown, ctx?: Context) => Response | Promise<Response>
+export type ErrorHandler = (error: unknown, ctx?: Context<any>) => Response | Promise<Response>
 
-export type FallbackHandler = (req: Request) => Response | Promise<Response>
+export type FallbackHandler = (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
 
-type RouteHandler = (req: Request) => Response | Promise<Response>
+type RouteHandler = (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
 
-export type Routes = Record<string, Partial<Record<Method, RouteHandler>>>
+export type StaticRouteValue = Response | Bun.BunFile | Bun.HTMLBundle
 
-export type ServeConfig = {
-  routes: Routes
+export type Routes = Record<string, Partial<Record<Method, RouteHandler | StaticRouteValue>>>
+
+export type ServeConfigWithoutWebSocket = {
+  // `Record<string, any>` keeps `Bun.serve({ ...app.toBun() })` assignable
+  // to Bun's XOR'd `Options` union (which forbids `websocket?: T | undefined`
+  // and narrows per-method statics to `Response` only).
+  routes: Record<string, any>
   error: (error: unknown) => Response | Promise<Response>
-  fetch?: (req: Request) => Response | Promise<Response>
+  fetch?: (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
+  websocket?: never
 }
+
+export type ServeConfigWithWebSocket = {
+  routes: Record<string, any>
+  error: (error: unknown) => Response | Promise<Response>
+  fetch?: (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
+  websocket: Bun.WebSocketHandler<any>
+}
+
+export type ServeConfig = ServeConfigWithoutWebSocket | ServeConfigWithWebSocket
 
 const ALL_METHODS: readonly Method[] = [
   "GET",
@@ -45,7 +61,7 @@ type Route<State> = {
   path: string
   methods: Method[]
   middlewares: Middleware<State>[]
-  handler: Handler<State>
+  handler: Handler<State> | StaticRouteValue
 }
 
 type MiddlewareEntry<State> = {
@@ -53,13 +69,13 @@ type MiddlewareEntry<State> = {
   fn: Middleware<State>
 }
 
-type RouteArgs<State> = [...Middleware<State>[], Handler<State>]
+type RouteArgs<State> = [...Middleware<any>[], Handler<State> | StaticRouteValue]
 
 type LifecycleHook = (server: Bun.Server<any>) => void | Promise<void>
 type ShutdownHook = () => void | Promise<void>
 type ServeOptions = Omit<
   Parameters<typeof Bun.serve>[0],
-  "routes" | "fetch" | "error" | "websocket" | "idleTimeout"
+  "routes" | "fetch" | "error"
 >
 
 const defaultErrorHandler: ErrorHandler = (error, _ctx) => {
@@ -80,14 +96,15 @@ export class App<State = {}> {
   private middlewares: MiddlewareEntry<State>[] = []
   private errorHandler: ErrorHandler = defaultErrorHandler
   private fallback?: FallbackHandler
+  private wsHandler?: Bun.WebSocketHandler<any>
   private startHooks: LifecycleHook[] = []
   private shutdownHooks: ShutdownHook[] = []
 
-  use(...middlewares: Middleware<State>[]): this
-  use(scope: string, ...middlewares: Middleware<State>[]): this
+  use(...middlewares: Middleware<any>[]): this
+  use(scope: string, ...middlewares: Middleware<any>[]): this
   use(
-    scope: string | Middleware<State>,
-    ...middlewares: Middleware<State>[]
+    scope: string | Middleware<any>,
+    ...middlewares: Middleware<any>[]
   ): this {
     if (typeof scope === "string") {
       const normalized = normalizeScope(scope)
@@ -144,6 +161,16 @@ export class App<State = {}> {
     return this
   }
 
+  websocket(handler: Bun.WebSocketHandler<any>): this {
+    this.wsHandler = handler
+    return this
+  }
+
+  /** Alias for `websocket()`. */
+  ws(handler: Bun.WebSocketHandler<any>): this {
+    return this.websocket(handler)
+  }
+
   plugin(plugin: Plugin<State>): this {
     plugin(this)
     return this
@@ -159,30 +186,39 @@ export class App<State = {}> {
     return this
   }
 
-  async start(options: ServeOptions = {}): Promise<Bun.Server<any>> {
-    const server = Bun.serve({ ...options, ...this.toBun() } as Parameters<typeof Bun.serve>[0])
+  async start(options: ServeOptions & { handleSignals?: boolean } = {}): Promise<Bun.Server<any>> {
+    const { handleSignals = true, ...serveOptions } = options
+    const server = Bun.serve({ ...serveOptions, ...this.toBun() } as Parameters<typeof Bun.serve>[0])
 
     for (const hook of this.startHooks) {
       await hook(server)
     }
 
-    const shutdown = async () => {
-      for (const hook of this.shutdownHooks) {
-        await hook()
+    if (handleSignals) {
+      let shuttingDown = false
+      const shutdown = async () => {
+        if (shuttingDown) return
+        shuttingDown = true
+        try {
+          for (const hook of this.shutdownHooks) {
+            await hook()
+          }
+        } finally {
+          await server.stop(true)
+        }
       }
-      server.stop(true)
-      process.exit(0)
-    }
 
-    process.once("SIGINT", shutdown)
-    process.once("SIGTERM", shutdown)
+      process.once("SIGINT", shutdown)
+      process.once("SIGTERM", shutdown)
+    }
 
     return server
   }
 
   toBun(): ServeConfig {
     const routes: Routes = {}
-    const info = new Map<string, { chain: Middleware<State>[]; getTerminal?: Next<State> }>()
+    const info = new Map<string, { chain: Middleware<State>[]; getValue?: RouteHandler | StaticRouteValue }>()
+    const onError = (err: unknown, ctx: Context<State>) => this.errorHandler(err, ctx)
 
     for (const route of this.routes) {
       let pathInfo = info.get(route.path)
@@ -194,40 +230,44 @@ export class App<State = {}> {
       }
 
       const chain = [...pathInfo.chain, ...route.middlewares]
-      const terminal = handlerTerminal(route.handler)
+      const value = toRouteValue(route.handler, chain, onError)
       const entry = (routes[route.path] ??= {})
       for (const method of route.methods) {
-        entry[method] = compose(terminal, chain)
-        if (method === "GET") pathInfo.getTerminal = terminal
+        entry[method] = value
+        if (method === "GET") pathInfo.getValue = value
       }
     }
 
-    for (const [path, { chain, getTerminal }] of info) {
+    for (const [path, { chain, getValue }] of info) {
       const entry = (routes[path] ??= {})
 
-      if (!entry.HEAD && getTerminal) {
-        entry.HEAD = compose(getTerminal, chain)
+      if (!entry.HEAD && getValue) {
+        entry.HEAD = getValue
       }
 
       if (!entry.OPTIONS) {
-        entry.OPTIONS = compose(() => new Response("Not Found", { status: 404 }), chain)
+        entry.OPTIONS = compose(() => new Response("Not Found", { status: 404 }), chain, onError)
       }
     }
 
-    const config: ServeConfig = { routes, error: (error) => this.errorHandler(error) }
+    const base: ServeConfigWithoutWebSocket = { routes, error: (error) => this.errorHandler(error) }
 
     if (this.fallback) {
       const chain = this.middlewares
         .filter((entry) => entry.scope === undefined)
         .map((entry) => entry.fn)
-      config.fetch = compose((ctx) => this.fallback!(ctx!.req), chain)
+      base.fetch = compose((ctx) => this.fallback!(ctx!.req, ctx!.server), chain, onError)
     }
 
-    return config
+    if (this.wsHandler) {
+      return { ...base, websocket: this.wsHandler }
+    }
+
+    return base
   }
 
   private add(methods: Method[], path: string, args: RouteArgs<State>): this {
-    const handler = args.at(-1) as Handler<State>
+    const handler = args.at(-1) as Handler<State> | StaticRouteValue
     const middlewares = args.slice(0, -1) as Middleware<State>[]
     this.routes.push({ path, methods, handler, middlewares })
     return this
@@ -241,6 +281,7 @@ export function createApp<State = {}>(): App<State> {
 function compose<State>(
   terminal: Next<State>,
   chain: Middleware<State>[],
+  onError?: (err: unknown, ctx: Context<State>) => Response | Promise<Response>,
 ): RouteHandler {
   let next: Next<State> = terminal
 
@@ -250,16 +291,50 @@ function compose<State>(
     next = (ctx?) => middleware(ctx!, (c?) => inner(c ?? ctx))
   }
 
-  return (req) => next(makeContext<State>(req))
+  return async (req, server) => {
+    const ctx = makeContext<State>(req, server)
+    try {
+      return await next(ctx)
+    } catch (err) {
+      if (onError) return await onError(err, ctx)
+      throw err
+    }
+  }
 }
 
-function makeContext<State>(req: Request): Context<State> {
+function makeContext<State>(req: Request, server: Bun.Server<any>): Context<State> {
   const params = (req as Request & { params?: Record<string, string> }).params ?? {}
-  return { req, params, state: {} } as Context<State>
+  return { req, params, state: {} as State, server }
 }
 
 function handlerTerminal<State>(handler: Handler<State>): Next<State> {
   return (ctx) => handler(ctx!)
+}
+
+function toRouteValue<State>(
+  handler: Handler<State> | StaticRouteValue,
+  chain: Middleware<State>[],
+  onError?: (err: unknown, ctx: Context<State>) => Response | Promise<Response>,
+): RouteHandler | StaticRouteValue {
+  if (typeof handler === "function") {
+    return compose(handlerTerminal(handler as Handler<State>), chain, onError)
+  }
+
+  // Bun-native fast path: no middleware, pass through for zero-copy / HMR.
+  if (chain.length === 0) return handler
+
+  if (handler instanceof Response) {
+    const snapshot = handler
+    return compose(() => snapshot.clone() as Response, chain, onError)
+  }
+
+  // BunFile extends Blob: wrap in a Response so middleware still runs.
+  if (handler instanceof Blob) {
+    const file = handler as Bun.BunFile
+    return compose(() => new Response(file), chain, onError)
+  }
+
+  throw new Error("Static HTMLBundle routes cannot have middleware; use a function handler instead")
 }
 
 function inScope(entry: MiddlewareEntry<any>, path: string): boolean {

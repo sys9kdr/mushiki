@@ -1,4 +1,4 @@
-import { createApp, cors, helmet, type App, type Middleware } from "./index.ts"
+import { createApp, cors, helmet, type App, type Middleware } from "../index.ts"
 
 const logger: Middleware = async (ctx, next) => {
   const start = performance.now()

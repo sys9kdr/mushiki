@@ -1,4 +1,4 @@
-import { createApp } from "./index.ts"
+import { createApp } from "../index.ts"
 
 const TOTAL = 50_000
 const CONCURRENCY = 256

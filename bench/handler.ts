@@ -1,14 +1,15 @@
-import { createApp } from "./index.ts"
+import { createApp } from "../index.ts"
 
 const N = 2_000_000
 
 const rawHandler = () => Response.json({ id: "42" })
 const seiroHandler = createApp()
   .get("/users/:id", () => Response.json({ id: "42" }))
-  .toBun().routes["/users/:id"]!.GET!
+  .toBun().routes["/users/:id"]!.GET! as (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
 
 const rawReq = { params: { id: "42" } } as unknown as Request
 const seiroReq = { params: { id: "42" } } as unknown as Request
+const dummyServer = {} as Bun.Server<any>
 
 function time(name: string, fn: (req: Request) => Response | Promise<Response>) {
   for (let i = 0; i < 100_000; i++) fn(seiroReq)
@@ -20,4 +21,4 @@ function time(name: string, fn: (req: Request) => Response | Promise<Response>) 
 }
 
 time("raw handler", rawHandler)
-time("seiro handler", seiroHandler!)
+time("seiro handler", (req) => (seiroHandler as (req: Request, server: Bun.Server<any>) => Response | Promise<Response>)(req, dummyServer))
