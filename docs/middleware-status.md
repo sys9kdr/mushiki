@@ -14,7 +14,7 @@
 ## SHOULD（強く推奨。ただし条件付き／後付け可）
 
 - [x] **Cookie対応**（`cookie()` でparse、`setCookie()` で書き込み。Web標準準拠）
-- [x] **圧縮**（`compress()`。`Bun.gzipSync`利用、Vary/エンコード済みレスポンスはスキップ。※CDN/プロキシ層で担保済みなら不要）
+- [x] **圧縮**（`compress()`。`CompressionStream`でストリーミング圧縮、既定1MB超・SSE・HEAD・204/304は素通し。※CDN/プロキシ層で担保済みなら不要）
 - [x] **レート制限**（`rateLimit()`。`store`インターフェースで差し替え可能、デフォルトはメモリストア。マルチインスタンスならRedisストア実装を差し込む）
 - [x] **Timeout / Request size limit**（`timeout()` で408+AbortSignal露出、bodyサイズ制限は `body()` に組み込み済み）
 - [x] **Lifecycle hooks**（startup/shutdown。`onStart`/`onShutdown`/`app.start()`。DB・Redis・queue・telemetry絡みで必要）
