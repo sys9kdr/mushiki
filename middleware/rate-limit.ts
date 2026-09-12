@@ -6,7 +6,7 @@ export type RateLimitStore = {
   incr: (key: string, windowMs: number) => Promise<RateLimitBucket>
 }
 
-export function memoryStore(): RateLimitStore {
+export function memoryStore(maxKeys = 10_000): RateLimitStore {
   const buckets = new Map<string, RateLimitBucket>()
 
   return {
@@ -18,6 +18,11 @@ export function memoryStore(): RateLimitStore {
         buckets.set(key, bucket)
       }
       bucket.count++
+      if (buckets.size > maxKeys) {
+        for (const [k, b] of buckets) {
+          if (b.resetAt <= now) buckets.delete(k)
+        }
+      }
       return bucket
     },
   }
@@ -41,9 +46,10 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
   } = options
 
   return async (ctx, next) => {
+    const now = Date.now()
     const bucket = await store.incr(key(ctx), windowMs)
     const remaining = Math.max(0, limit - bucket.count)
-    const resetInSeconds = Math.max(0, Math.ceil((bucket.resetAt - Date.now()) / 1000))
+    const resetInSeconds = Math.max(0, Math.ceil((bucket.resetAt - now) / 1000))
 
     const applyHeaders = (res: Response) => {
       res.headers.set("x-ratelimit-limit", String(limit))
@@ -53,10 +59,14 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
     }
 
     if (bucket.count > limit) {
-      return applyHeaders(await onLimit())
+      const limited = applyHeaders(await onLimit())
+      limited.headers.set("retry-after", String(resetInSeconds))
+      return limited
     }
 
-    return Promise.resolve(next(ctx)).then(applyHeaders)
+    const out = next(ctx)
+    if (out instanceof Promise) return out.then(applyHeaders)
+    return applyHeaders(out)
   }
 }
 

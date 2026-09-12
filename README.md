@@ -120,8 +120,11 @@ type Context<State = {}> = {
   req: Request
   params: Record<string, string>
   state: State
+  server: Bun.Server<any>
 }
 ```
+
+`ctx.server` exposes `upgrade()`, `requestIP()`, `publish()`, etc. — Bun-specific APIs stay Bun-specific:
 
 For example:
 
@@ -185,6 +188,13 @@ Bun remains responsible for:
 Seiro's job is to prepare the handlers and configuration.
 
 > **If Bun can do it, Seiro should use Bun.**
+
+Route handlers can also be Bun-native static values (`Response`, `Bun.file()`, HTML bundles). With no middleware they pass through untouched (zero-copy / HMR); with middleware, `Response`/`BunFile` are wrapped so the chain still runs:
+
+```ts
+app.get("/logo.png", Bun.file("./logo.png"))
+app.get("/about", new Response("static"))
+```
 
 ---
 
@@ -468,7 +478,8 @@ await app.start({ port: 3000 })
 
 * `onStart(hook)` — `(server: Bun.Server) => void | Promise<void>`, called after the server is up.
 * `onShutdown(hook)` — `() => void | Promise<void>`, called in order on `SIGINT`/`SIGTERM` before the server stops.
-* `start(options)` — returns the running `Bun.Server`; `SIGINT`/`SIGTERM` run shutdown hooks and stop the server.
+* `start(options)` — returns the running `Bun.Server`; `SIGINT`/`SIGTERM` run shutdown hooks and stop the server (no forced `process.exit`). Pass `handleSignals: false` to manage signals yourself.
+* `websocket(handler)` / `ws(handler)` — registers `Bun.serve`'s `websocket` handler; `idleTimeout` and other server options pass through `start()`.
 
 The `health()` middleware turns the readiness signal into an endpoint:
 
@@ -480,24 +491,12 @@ app.use(health()) // GET /healthz → 200 while up, 503 while shutting down
 
 # Errors
 
-A thrown error inside a handler or middleware is caught by Bun and routed to Seiro's error handler.
-
-The default returns a JSON `500`:
+A thrown error inside a handler or middleware is caught and routed to Seiro's error handler with the request context. The default returns a JSON `500` (`Internal server error` in production, message+stack otherwise):
 
 ```ts
-{
-  "error": "Internal server error"
-}
-```
-
-In non-production environments the message and stack are included to aid debugging.
-
-Customize it:
-
-```ts
-app.onError((error) =>
+app.onError((error, ctx) =>
   Response.json(
-    { message: (error as Error).message },
+    { message: (error as Error).message, path: ctx?.req.url },
     { status: 503 },
   ),
 )

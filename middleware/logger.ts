@@ -44,7 +44,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
       msg: "request",
       requestId: incoming,
       method: ctx.req.method,
-      path: new URL(ctx.req.url).pathname,
+      path: requestPath(ctx.req.url),
       status: res.status,
       ms: Math.round((performance.now() - start) * 100) / 100,
       error: error instanceof Error ? error.message : error === undefined ? undefined : String(error),
@@ -56,4 +56,13 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     if (error) throw error
     return res
   }
+}
+
+function requestPath(url: string): string {
+  const slash = url.indexOf("/", 8)
+  if (slash === -1) return "/"
+  let end = url.indexOf("?", slash)
+  const hash = url.indexOf("#", slash)
+  if (hash !== -1 && (end === -1 || hash < end)) end = hash
+  return end === -1 ? url.slice(slash) : url.slice(slash, end)
 }

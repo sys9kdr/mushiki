@@ -291,14 +291,18 @@ function compose<State>(
     next = (ctx?) => middleware(ctx!, (c?) => inner(c ?? ctx))
   }
 
-  return async (req, server) => {
+  return (req, server) => {
     const ctx = makeContext<State>(req, server)
+    let out: Response | Promise<Response>
     try {
-      return await next(ctx)
+      out = next(ctx)
     } catch (err) {
-      if (onError) return await onError(err, ctx)
-      throw err
+      return onError ? onError(err, ctx) : Promise.reject(err)
     }
+    if (out instanceof Promise) {
+      return onError ? out.then(undefined, (err) => onError(err, ctx)) : out
+    }
+    return out
   }
 }
 

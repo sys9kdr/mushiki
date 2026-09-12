@@ -11,6 +11,9 @@ export function compress(options: CompressOptions = {}): Middleware {
   return async (ctx, next) => {
     const res = await next(ctx)
 
+    if (ctx.req.method === "HEAD") return res
+    if (res.status === 204 || res.status === 304) return res
+
     const accept = ctx.req.headers.get("accept-encoding") ?? ""
     if (!accept.includes("gzip")) return res
 
@@ -18,7 +21,11 @@ export function compress(options: CompressOptions = {}): Middleware {
     if (!res.body) return res
 
     const contentType = res.headers.get("content-type") ?? ""
+    if (contentType === "text/event-stream") return res
     if (!types.test(contentType)) return res
+
+    const contentLength = Number(res.headers.get("content-length") ?? NaN)
+    if (Number.isFinite(contentLength) && contentLength < threshold) return res
 
     const bytes = new Uint8Array(await res.arrayBuffer())
     if (bytes.byteLength < threshold) return res

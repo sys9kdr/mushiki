@@ -8,6 +8,8 @@ export type BodyParserOptions = {
 
 const DEFAULT_LIMIT = 1024 * 1024
 
+const decoder = new TextDecoder()
+
 export function body(options: BodyParserOptions = {}): Middleware<BodyState> {
   const { limit = DEFAULT_LIMIT } = options
 
@@ -30,7 +32,7 @@ export function body(options: BodyParserOptions = {}): Middleware<BodyState> {
       return tooLarge()
     }
 
-    const text = new TextDecoder().decode(buffer)
+    const text = decoder.decode(buffer)
 
     try {
       ctx.state.body = parse(text, contentType)

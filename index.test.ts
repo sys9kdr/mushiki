@@ -405,3 +405,171 @@ describe("types", () => {
     expect(fn).toBeTypeOf("function")
   })
 })
+
+describe("server exposure", () => {
+  test("handler receives the Bun server in ctx", async () => {
+    const app = createApp().get("/", ({ server }) => Response.json({ hasServer: !!server, port: server.port }))
+    const base = await start(app)
+    const body = (await (await fetch(base + "/")).json()) as { hasServer: boolean; port: number }
+    expect(body.hasServer).toBe(true)
+    expect(body.port).toBeGreaterThan(0)
+  })
+
+  test("middleware can use server.requestIP", async () => {
+    const app = createApp()
+      .use((ctx, next) => {
+        const ip = ctx.server.requestIP(ctx.req)
+        return next(ctx)
+      })
+      .get("/", () => new Response("ok"))
+    const base = await start(app)
+    expect((await fetch(base + "/")).status).toBe(200)
+  })
+
+  test("fallback receives the server", async () => {
+    let gotServer = false
+    const app = createApp().notFound((_req, server) => {
+      gotServer = !!server
+      return new Response("nf", { status: 404 })
+    })
+    const base = await start(app)
+    await fetch(base + "/missing")
+    expect(gotServer).toBe(true)
+  })
+})
+
+describe("websocket", () => {
+  test("toBun includes the handler and upgrade works", async () => {
+    const app = createApp()
+      .websocket({ message(ws, msg) { ws.send(`echo:${msg}`) } })
+      .get("/chat", ({ server, req }) =>
+        server.upgrade(req) ? new Response(null, { status: 101 }) : new Response("fail", { status: 400 }),
+      )
+    const cfg = app.toBun()
+    expect(cfg.websocket).toBeDefined()
+    const server = Bun.serve({ port: 0, idleTimeout: 30, ...cfg })
+    servers.push(server)
+    const ws = new WebSocket(`ws://localhost:${server.port}/chat`)
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve()
+      ws.onerror = () => reject(new Error("ws open failed"))
+      setTimeout(() => reject(new Error("ws timeout")), 3000)
+    })
+    ws.send("hi")
+    const msg = await new Promise<unknown>((resolve) => { ws.onmessage = (e) => resolve(e.data) })
+    expect(String(msg)).toBe("echo:hi")
+    ws.close()
+  })
+
+  test("ws() is an alias for websocket()", () => {
+    const handler = { message() {} } as unknown as Bun.WebSocketHandler<any>
+    const app = createApp().ws(handler)
+    expect(app.toBun().websocket).toBe(handler)
+  })
+})
+
+describe("static routes", () => {
+  test("Response static passes through with no middleware", async () => {
+    const app = createApp().get("/s", new Response("static-hi"))
+    expect(app.toBun().routes["/s"]?.GET).toBeInstanceOf(Response)
+    const base = await start(app)
+    expect(await (await fetch(base + "/s")).text()).toBe("static-hi")
+  })
+
+  test("static with middleware still runs the chain", async () => {
+    const app = createApp()
+      .use(async (ctx, next) => {
+        const res = await next(ctx)
+        res.headers.set("x-mw", "yes")
+        return res
+      })
+      .get("/s", new Response("with-mw"))
+    const base = await start(app)
+    const res = await fetch(base + "/s")
+    expect(await res.text()).toBe("with-mw")
+    expect(res.headers.get("x-mw")).toBe("yes")
+  })
+
+  test("BunFile serves with and without middleware", async () => {
+    const plain = createApp().get("/f", Bun.file("package.json"))
+    expect((await start(plain)).length).toBeGreaterThan(0)
+    const app = createApp()
+      .use(async (ctx, next) => {
+        const res = await next(ctx)
+        res.headers.set("x-mw", "yes")
+        return res
+      })
+      .get("/f", Bun.file("package.json"))
+    const base = await start(app)
+    const res = await fetch(base + "/f")
+    expect(res.status).toBe(200)
+    expect(res.headers.get("x-mw")).toBe("yes")
+  })
+
+  test("HTMLBundle with middleware throws", () => {
+    const bundle = { index: "index.html" } as unknown as Bun.HTMLBundle
+    const app = createApp().use((ctx, next) => next(ctx)).get("/h", bundle)
+    expect(() => app.toBun()).toThrow("HTMLBundle")
+  })
+})
+
+describe("error context", () => {
+  test("onError receives ctx with req/state/server (sync throw)", async () => {
+    let seen: { hasCtx: boolean; tag?: unknown; hasServer?: boolean; url?: string } = { hasCtx: false }
+    const app = createApp<{ tag?: string }>()
+      .use((ctx, next) => {
+        ctx.state.tag = "t"
+        return next(ctx)
+      })
+      .onError((_err, ctx) => {
+        seen = { hasCtx: !!ctx, tag: ctx?.state.tag, hasServer: !!ctx?.server, url: ctx?.req.url }
+        return new Response("e", { status: 503 })
+      })
+      .get("/boom", () => { throw new Error("kaboom") })
+    const base = await start(app)
+    expect((await fetch(base + "/boom")).status).toBe(503)
+    expect(seen.hasCtx).toBe(true)
+    expect(seen.tag).toBe("t")
+    expect(seen.hasServer).toBe(true)
+    expect(seen.url).toContain("/boom")
+  })
+
+  test("onError receives ctx for async rejection", async () => {
+    let hasCtx = false
+    const app = createApp()
+      .onError((_e, ctx) => {
+        hasCtx = !!ctx
+        return new Response("e", { status: 503 })
+      })
+      .get("/boom", async () => { throw new Error("async") })
+    const base = await start(app)
+    expect((await fetch(base + "/boom")).status).toBe(503)
+    expect(hasCtx).toBe(true)
+  })
+})
+
+describe("HEAD inherits route middleware", () => {
+  test("guarded GET also guards auto-HEAD", async () => {
+    const app = createApp().get(
+      "/g",
+      (ctx, next) => (ctx.req.headers.has("authorization") ? next(ctx) : new Response("u", { status: 401 })),
+      () => new Response("ok"),
+    )
+    const base = await start(app)
+    expect((await fetch(base + "/g", { method: "HEAD" })).status).toBe(401)
+    expect((await fetch(base + "/g", { method: "HEAD", headers: { authorization: "x" } })).status).toBe(200)
+  })
+})
+
+describe("start lifecycle", () => {
+  test("onStart runs and server serves", async () => {
+    let started = false
+    const app = createApp()
+      .onStart(() => { started = true })
+      .get("/", () => new Response("hi"))
+    const server = await app.start({ port: 0, handleSignals: false })
+    servers.push(server)
+    expect(started).toBe(true)
+    expect(await (await fetch(`http://localhost:${server.port}/`)).text()).toBe("hi")
+  })
+})

@@ -16,6 +16,7 @@ export function timeout(
         controller.abort()
         resolve(onTimeout())
       }, ms)
+      ;(timer as unknown as { unref?: () => void }).unref?.()
     })
 
     try {

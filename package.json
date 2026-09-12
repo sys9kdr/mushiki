@@ -22,5 +22,23 @@
   },
   "peerDependencies": {
     "typescript": "^7"
-  }
+  },
+  "version": "0.1.0",
+  "description": "Tiny meta-framework for Bun: Express-like API that compiles to native Bun.serve routes",
+  "keywords": [
+    "bun",
+    "framework",
+    "middleware",
+    "router"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sys9kdr/seiro.git"
+  },
+  "files": [
+    "index.ts",
+    "middleware/*.ts",
+    "README.md",
+    "LICENSE"
+  ]
 }

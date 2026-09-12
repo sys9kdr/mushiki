@@ -28,6 +28,11 @@ export function cors(options: CorsOptions = {}): Middleware {
     maxAge,
   } = options
 
+  const methodsHeader = methods.join(",")
+  const allowedHeadersValue = allowedHeaders ? allowedHeaders.join(",") : undefined
+  const exposedHeadersValue = exposedHeaders?.length ? exposedHeaders.join(",") : undefined
+  const rules = Array.isArray(origin) ? origin : [origin]
+
   const resolveOrigin = (reqOrigin: string | undefined): string | null => {
     if (origin === true) {
       return reqOrigin ?? null
@@ -40,7 +45,6 @@ export function cors(options: CorsOptions = {}): Middleware {
     }
 
     if (!reqOrigin) return null
-    const rules = Array.isArray(origin) ? origin : [origin]
 
     for (const rule of rules) {
       if (typeof rule === "string" && rule === reqOrigin) return reqOrigin
@@ -69,10 +73,10 @@ export function cors(options: CorsOptions = {}): Middleware {
     if (isPreflight) {
       const res = new Response(null, { status: 204 })
       applyCommon(res.headers, reqOrigin)
-      res.headers.set("Access-Control-Allow-Methods", methods.join(","))
+      res.headers.set("Access-Control-Allow-Methods", methodsHeader)
 
       const requestedHeaders = ctx.req.headers.get("access-control-request-headers")
-      const value = allowedHeaders ? allowedHeaders.join(",") : requestedHeaders
+      const value = allowedHeadersValue ?? requestedHeaders
       if (value) {
         res.headers.set("Access-Control-Allow-Headers", value)
       }
@@ -84,13 +88,16 @@ export function cors(options: CorsOptions = {}): Middleware {
       return res
     }
 
-    return Promise.resolve(next(ctx)).then((response) => {
+    const out = next(ctx)
+    const apply = (response: Response) => {
       applyCommon(response.headers, reqOrigin)
-      if (exposedHeaders?.length) {
-        response.headers.set("Access-Control-Expose-Headers", exposedHeaders.join(","))
+      if (exposedHeadersValue) {
+        response.headers.set("Access-Control-Expose-Headers", exposedHeadersValue)
       }
       return response
-    })
+    }
+    if (out instanceof Promise) return out.then(apply)
+    return apply(out)
   }
 }
 
