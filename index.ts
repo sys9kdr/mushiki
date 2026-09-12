@@ -16,13 +16,14 @@ export type Middleware<State = {}> = (
 
 export type Plugin<State = {}> = (app: App<State>) => void
 
-export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+/** Single source of truth: Bun's method union. `ALL_METHODS` below must stay exhaustive. */
+export type Method = Bun.Serve.HTTPMethod
 
 export type ErrorHandler = (error: unknown, ctx?: Context<any>) => Response | Promise<Response>
 
 export type FallbackHandler = (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
 
-type RouteHandler = (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
+type RouteHandler = Bun.Serve.Handler<Request, Bun.Server<any>, Response>
 
 export type StaticRouteValue = Response | Bun.BunFile | Bun.HTMLBundle
 
@@ -47,7 +48,7 @@ export type ServeConfigWithWebSocket = {
 
 export type ServeConfig = ServeConfigWithoutWebSocket | ServeConfigWithWebSocket
 
-const ALL_METHODS: readonly Method[] = [
+const ALL_METHODS = [
   "GET",
   "POST",
   "PUT",
@@ -55,7 +56,11 @@ const ALL_METHODS: readonly Method[] = [
   "DELETE",
   "HEAD",
   "OPTIONS",
-]
+] as const satisfies readonly Method[]
+
+// Breaks compile if Bun adds a method we don't register in `all()`.
+type _AllMethodsCovered = Exclude<Method, (typeof ALL_METHODS)[number]> extends never ? true : false
+const _allMethodsCovered: _AllMethodsCovered = true
 
 type Route<State> = {
   path: string

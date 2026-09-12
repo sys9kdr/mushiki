@@ -1,5 +1,5 @@
 import { describe, expect, test, afterEach } from "bun:test"
-import { createApp, type App, type Middleware, type Next } from "./index.ts"
+import { createApp, type App, type Method, type Middleware, type Next, type StaticRouteValue } from "./index.ts"
 
 const servers: ReturnType<typeof Bun.serve>[] = []
 
@@ -403,6 +403,25 @@ describe("types", () => {
   test("Next is exportable and matches Middleware signature", () => {
     const fn: (ctx: Parameters<Middleware<{}>>[0], next: Next) => Response | Promise<Response> = (ctx, next) => next(ctx)
     expect(fn).toBeTypeOf("function")
+  })
+
+  test("Method stays identical to Bun.Serve.HTTPMethod (drift guard)", () => {
+    type Equal<A, B> =
+      (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
+    const parity: Equal<Method, Bun.Serve.HTTPMethod> = true
+    expect(parity).toBe(true)
+  })
+
+  test("StaticRouteValue stays within Bun.Serve.BaseRouteValue (drift guard)", () => {
+    const v = null as unknown as StaticRouteValue
+    const fits: Bun.Serve.BaseRouteValue = v
+    expect(fits).toBeNull()
+  })
+
+  test("ServeConfig stays accepted by Bun.Serve.Options (drift guard)", () => {
+    const cfg = createApp().get("/", () => new Response("x")).toBun()
+    const opts: Bun.Serve.Options<any> = { port: 0, ...cfg }
+    expect(opts.port).toBe(0)
   })
 })
 
