@@ -5,36 +5,141 @@ export type CompressOptions = {
   types?: RegExp
 }
 
+const DEFAULT_TYPES = /(?:^text\/|[/+](?:json|xml)(?:[;+\s-]|$)|javascript|ecmascript|image\/svg\+xml)/i
+
 export function compress(options: CompressOptions = {}): Middleware {
-  const { threshold = 1024, types = /(?:^text\/|json|xml|javascript|svg)/ } = options
+  const threshold = options.threshold ?? 1024
+  if (Number.isNaN(threshold) || threshold < 0) {
+    throw new TypeError("compress threshold must be a non-negative number")
+  }
+  // Strip g/y: RegExp.test() is stateful for those flags and would
+  // alternate between compressing and not across requests.
+  const rawTypes = options.types ?? DEFAULT_TYPES
+  const types = new RegExp(rawTypes.source, rawTypes.flags.replace(/[gy]/g, ""))
 
   return async (ctx, next) => {
     const res = await next(ctx)
 
-    const accept = ctx.req.headers.get("accept-encoding") ?? ""
-    if (!accept.includes("gzip")) return res
-
-    if (res.headers.has("content-encoding")) return res
     if (!res.body) return res
+    if (res.headers.has("content-encoding")) return res
+    // Range metadata describes the identity representation; gzipping a
+    // slice would invalidate Content-Range.
+    if (res.status === 206 || res.headers.has("content-range")) return res
+    if (hasNoTransform(res.headers.get("cache-control"))) return res
 
     const contentType = res.headers.get("content-type") ?? ""
+    const essence = contentType.split(";")[0]!.trim().toLowerCase()
+    // SSE must flush incrementally; buffering it would hang the client.
+    if (essence === "text/event-stream") return res
     if (!types.test(contentType)) return res
 
-    const bytes = new Uint8Array(await res.arrayBuffer())
-    if (bytes.byteLength < threshold) return res
+    // Eligible responses vary by Accept-Encoding whether or not this
+    // request actually compresses, so caches can tell variants apart.
+    appendVary(res.headers, "accept-encoding")
 
-    const compressed = Bun.gzipSync(bytes)
+    if (!acceptsGzip(ctx.req.headers.get("accept-encoding"))) return res
+
+    // Peek at up to `threshold` bytes. Below it, return the identity
+    // body (rebuilt — the original stream is consumed by peeking);
+    // at/above it, stream the buffered prefix plus the rest through
+    // gzip instead of buffering the whole response.
+    const reader = res.body.getReader()
+    const buffered: Uint8Array[] = []
+    let total = 0
+    let done = false
+    while (total < threshold) {
+      const chunk = await reader.read()
+      if (chunk.done) {
+        done = true
+        break
+      }
+      buffered.push(chunk.value)
+      total += chunk.value.byteLength
+    }
+
+    if (done && total < threshold) {
+      const bytes = concat(buffered, total)
+      const headers = new Headers(res.headers)
+      headers.set("content-length", String(bytes.byteLength))
+      return new Response(bytes, {
+        status: res.status,
+        statusText: res.statusText,
+        headers,
+      })
+    }
+
+    const source = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const head = buffered.shift()
+        if (head) {
+          controller.enqueue(head)
+          return
+        }
+        const chunk = await reader.read()
+        if (chunk.done) controller.close()
+        else controller.enqueue(chunk.value)
+      },
+      cancel(reason) {
+        return reader.cancel(reason)
+      },
+    })
+
     const headers = new Headers(res.headers)
     headers.set("content-encoding", "gzip")
-    headers.set("content-length", String(compressed.byteLength))
-    appendVary(headers, "accept-encoding")
+    headers.delete("content-length")
+    // Representation bytes change, so strong validators and digests of
+    // the identity body no longer apply (RFC 9110 §8.8.3).
+    const etag = headers.get("etag")
+    if (etag && !etag.startsWith("W/")) headers.set("etag", `W/${etag}`)
+    for (const name of ["content-digest", "repr-digest", "digest", "content-md5"]) {
+      headers.delete(name)
+    }
 
-    return new Response(compressed, {
+    return new Response(source.pipeThrough(new CompressionStream("gzip")), {
       status: res.status,
       statusText: res.statusText,
       headers,
     })
   }
+}
+
+function acceptsGzip(header: string | null): boolean {
+  if (!header) return false
+  let gzipQ: number | undefined
+  let starQ: number | undefined
+  for (const part of header.split(",")) {
+    const [name, ...params] = part.split(";")
+    const coding = (name ?? "").trim().toLowerCase()
+    let q = 1
+    for (const param of params) {
+      const eq = param.indexOf("=")
+      if (eq !== -1 && param.slice(0, eq).trim().toLowerCase() === "q") {
+        q = Number(param.slice(eq + 1).trim())
+        if (Number.isNaN(q)) q = 0
+      }
+    }
+    if (coding === "gzip" || coding === "x-gzip") gzipQ = q
+    else if (coding === "*") starQ = q
+  }
+  // An explicit gzip entry (including q=0, "not acceptable") wins over *.
+  return (gzipQ ?? starQ ?? 0) > 0
+}
+
+function hasNoTransform(cacheControl: string | null): boolean {
+  if (!cacheControl) return false
+  return cacheControl
+    .split(",")
+    .some((directive) => directive.trim().toLowerCase() === "no-transform")
+}
+
+function concat(chunks: Uint8Array[], total: number): Uint8Array {
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return bytes
 }
 
 function appendVary(headers: Headers, value: string) {
@@ -43,8 +148,7 @@ function appendVary(headers: Headers, value: string) {
     headers.set("vary", value)
     return
   }
-  const values = existing.split(",").map((part) => part.trim())
-  if (!values.includes(value)) {
-    headers.set("vary", `${existing}, ${value}`)
-  }
+  const values = existing.split(",").map((part) => part.trim().toLowerCase())
+  if (values.includes("*") || values.includes(value.toLowerCase())) return
+  headers.set("vary", `${existing}, ${value}`)
 }

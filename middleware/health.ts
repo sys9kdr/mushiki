@@ -6,14 +6,47 @@ export type HealthOptions = {
 }
 
 export function health(options: HealthOptions = {}): (app: App<any>) => void {
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("health options must be an object")
+  }
   const { path = "/health", readiness } = options
+  if (typeof path !== "string" || !path.startsWith("/")) {
+    throw new TypeError('health path must be a string starting with "/"')
+  }
+  if (readiness !== undefined && typeof readiness !== "function") {
+    throw new TypeError("health readiness must be a function")
+  }
 
   return (app) => {
+    // Per-app state: the same health() plugin applied to two apps must not
+    // share the shutdown flag.
+    let shuttingDown = false
+    app.onShutdown(() => {
+      shuttingDown = true
+    })
+    app.onStart(() => {
+      shuttingDown = false
+    })
+
     app.get(path, async () => {
-      if (readiness && !(await readiness())) {
-        return Response.json({ status: "unavailable" }, { status: 503 })
+      const headers = { "cache-control": "no-store" }
+      if (shuttingDown) {
+        return Response.json({ status: "unavailable" }, { status: 503, headers })
       }
-      return Response.json({ status: "ok" })
+      if (readiness) {
+        let ready: boolean
+        try {
+          ready = await readiness()
+        } catch {
+          // A failing readiness check means "not ready", not a 500 leaking
+          // internal error details on an unauthenticated endpoint.
+          return Response.json({ status: "unavailable" }, { status: 503, headers })
+        }
+        if (!ready) {
+          return Response.json({ status: "unavailable" }, { status: 503, headers })
+        }
+      }
+      return Response.json({ status: "ok" }, { headers })
     })
   }
 }

@@ -6,21 +6,68 @@ export type RateLimitStore = {
   incr: (key: string, windowMs: number) => Promise<RateLimitBucket>
 }
 
-export function memoryStore(): RateLimitStore {
+export type MemoryStoreOptions = {
+  /** Maximum buckets kept; oldest-expiring are evicted past this. Default 10000. */
+  maxEntries?: number
+}
+
+export function memoryStore(options: MemoryStoreOptions = {}): RateLimitStore {
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("memoryStore options must be an object")
+  }
+  const maxEntries = options.maxEntries ?? 10_000
+  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+    throw new TypeError("memoryStore maxEntries must be a positive integer")
+  }
+
   const buckets = new Map<string, RateLimitBucket>()
+  let callsSinceSweep = 0
+
+  const sweepExpired = (now: number) => {
+    for (const [key, bucket] of buckets) {
+      if (bucket.resetAt <= now) buckets.delete(key)
+    }
+  }
 
   return {
     async incr(key, windowMs) {
       const now = Date.now()
+      // Bound memory: expired buckets for keys that never return would
+      // otherwise accumulate forever (keys are client-influenced).
+      if (++callsSinceSweep >= 1024) {
+        callsSinceSweep = 0
+        sweepExpired(now)
+      }
+
       let bucket = buckets.get(key)
       if (!bucket || bucket.resetAt <= now) {
+        if (!bucket && buckets.size >= maxEntries) {
+          sweepExpired(now)
+          if (buckets.size >= maxEntries) {
+            // Evict a batch of the soonest-expiring buckets so the sort
+            // is amortized instead of paid on every request at the cap.
+            const evictCount = Math.max(1, Math.floor(maxEntries / 10))
+            const oldest = [...buckets.entries()]
+              .sort((a, b) => a[1].resetAt - b[1].resetAt)
+              .slice(0, evictCount)
+            for (const [oldKey] of oldest) buckets.delete(oldKey)
+          }
+        }
         bucket = { count: 0, resetAt: now + windowMs }
         buckets.set(key, bucket)
       }
       bucket.count++
-      return bucket
+      // Snapshot: callers must not observe (or mutate) later increments.
+      return { count: bucket.count, resetAt: bucket.resetAt }
     },
   }
+}
+
+export type RateLimitInfo = {
+  limit: number
+  remaining: number
+  resetAt: number
+  resetInSeconds: number
 }
 
 export type RateLimitOptions = {
@@ -28,38 +75,126 @@ export type RateLimitOptions = {
   limit?: number
   key?: (ctx: { req: Request }) => string
   store?: RateLimitStore
-  onLimit?: () => Response | Promise<Response>
+  onLimit?: (ctx: { req: Request }, info: RateLimitInfo) => Response | Promise<Response>
+  /**
+   * Trust the first X-Forwarded-For entry as the client key (default true,
+   * for compatibility). Only safe behind a proxy that sets/overwrites the
+   * header; direct clients can spoof it to rotate buckets or exhaust a
+   * victim's. Set false and pass `key` when not behind such a proxy —
+   * ctx carries no socket IP, so without `key` everyone shares "unknown".
+   */
+  trustForwardedFor?: boolean
+  /** Namespace prefix for store keys, to share one store between limiters. */
+  prefix?: string
+  /** Return true to bypass limiting entirely (e.g. health checks). */
+  skip?: (ctx: { req: Request }) => boolean | Promise<boolean>
 }
 
 export function rateLimit(options: RateLimitOptions = {}): Middleware {
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("rateLimit options must be an object")
+  }
   const {
     windowMs = 60_000,
     limit = 100,
-    key = (ctx) => ipKey(ctx.req),
+    trustForwardedFor = true,
+    prefix = "",
+    skip,
     store = memoryStore(),
     onLimit = () => new Response("Too Many Requests", { status: 429 }),
   } = options
+  const key =
+    options.key ?? ((ctx: { req: Request }) => (trustForwardedFor ? ipKey(ctx.req) : "unknown"))
+
+  // Fail fast: windowMs 0/negative silently disables limiting, NaN makes
+  // buckets never reset, limit NaN disables limiting with NaN headers.
+  if (typeof windowMs !== "number" || !Number.isFinite(windowMs) || windowMs <= 0) {
+    throw new TypeError("rateLimit windowMs must be a finite number > 0")
+  }
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new TypeError("rateLimit limit must be an integer >= 0")
+  }
+  if (typeof key !== "function") throw new TypeError("rateLimit key must be a function")
+  if (typeof onLimit !== "function") throw new TypeError("rateLimit onLimit must be a function")
+  if (skip !== undefined && typeof skip !== "function") {
+    throw new TypeError("rateLimit skip must be a function")
+  }
+  if (typeof trustForwardedFor !== "boolean") {
+    throw new TypeError("rateLimit trustForwardedFor must be a boolean")
+  }
+  if (typeof prefix !== "string") throw new TypeError("rateLimit prefix must be a string")
+  if (!store || typeof store.incr !== "function") {
+    throw new TypeError("rateLimit store must have an incr function")
+  }
 
   return async (ctx, next) => {
-    const bucket = await store.incr(key(ctx), windowMs)
-    const remaining = Math.max(0, limit - bucket.count)
-    const resetInSeconds = Math.max(0, Math.ceil((bucket.resetAt - Date.now()) / 1000))
+    if (skip && (await skip(ctx))) return next(ctx)
 
-    const applyHeaders = (res: Response) => {
-      res.headers.set("x-ratelimit-limit", String(limit))
-      res.headers.set("x-ratelimit-remaining", String(remaining))
-      res.headers.set("x-ratelimit-reset", String(resetInSeconds))
-      return res
+    const rawKey = key(ctx)
+    if (typeof rawKey !== "string") {
+      throw new TypeError("rateLimit key must return a string")
+    }
+    const bucket = await store.incr(storeKey(prefix, rawKey), windowMs)
+    if (
+      !bucket ||
+      !Number.isFinite(bucket.count) ||
+      !Number.isFinite(bucket.resetAt)
+    ) {
+      throw new TypeError("rateLimit store.incr must return { count, resetAt } finite numbers")
+    }
+    const { count, resetAt } = bucket
+    const remaining = Math.max(0, limit - count)
+    const resetInSeconds = Math.max(0, Math.ceil((resetAt - Date.now()) / 1000))
+
+    const applyHeaders = (res: Response, limited: boolean) => {
+      if (!(res instanceof Response)) {
+        throw new TypeError("rateLimit downstream/onLimit must return a Response")
+      }
+      const headers = new Headers(res.headers)
+      headers.set("x-ratelimit-limit", String(limit))
+      headers.set("x-ratelimit-remaining", String(remaining))
+      headers.set("x-ratelimit-reset", String(resetInSeconds))
+      if (limited && !headers.has("retry-after")) {
+        headers.set("retry-after", String(resetInSeconds))
+      }
+      return cloneWithHeaders(res, headers)
     }
 
-    if (bucket.count > limit) {
-      return applyHeaders(await onLimit())
+    if (count > limit) {
+      const info: RateLimitInfo = { limit, remaining, resetAt, resetInSeconds }
+      return applyHeaders(await onLimit(ctx, info), true)
     }
 
-    return Promise.resolve(next(ctx)).then(applyHeaders)
+    return applyHeaders(await next(ctx), false)
   }
 }
 
 function ipKey(req: Request): string {
-  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown"
+  const first = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
+  return first ? first : "unknown"
+}
+
+function storeKey(prefix: string, key: string): string {
+  const full = prefix + key
+  if (full.length <= 256) return full
+  // Bound key size in the store (keys can be client-controlled) without
+  // collapsing distinct long keys onto one bucket by truncation.
+  let hash = 0xcbf29ce484222325n
+  for (let i = 0; i < full.length; i++) {
+    hash ^= BigInt(full.charCodeAt(i))
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn
+  }
+  return `h:${hash.toString(16)}:${full.length}`
+}
+
+function cloneWithHeaders(response: Response, headers: Headers): Response {
+  if (response.status < 200 || response.status > 599) {
+    for (const [name, value] of headers) response.headers.set(name, value)
+    return response
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  })
 }

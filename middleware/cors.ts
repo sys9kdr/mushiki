@@ -28,66 +28,123 @@ export function cors(options: CorsOptions = {}): Middleware {
     maxAge,
   } = options
 
+  if (maxAge !== undefined && (!Number.isFinite(maxAge) || maxAge < 0)) {
+    throw new TypeError("cors maxAge must be a finite non-negative number")
+  }
+  // "*" with credentials must not silently become "reflect any origin":
+  // that is credentialed allow-all CORS. Reflecting is opt-in via
+  // origin: true, an allowlist, or a function.
+  const hasWildcard =
+    origin === "*" || (Array.isArray(origin) && origin.includes("*"))
+  if (credentials && hasWildcard) {
+    throw new TypeError(
+      "cors credentials: true cannot be combined with origin \"*\"; " +
+        "pass an explicit origin allowlist, origin: true, or a function",
+    )
+  }
+
+  // Clone RegExp rules without g/y: test() is stateful for those flags
+  // and would alternate allow/deny across requests. Patterns are matched
+  // with test() as written — anchor them (e.g. /^https:\/\/ok\.example$/).
+  const rules: (string | RegExp)[] | null =
+    origin === true || typeof origin === "function" || origin === "*"
+      ? null
+      : (Array.isArray(origin) ? origin : [origin]).map((rule) =>
+          rule instanceof RegExp
+            ? new RegExp(rule.source, rule.flags.replace(/[gy]/g, ""))
+            : rule,
+        )
+
+  // The response depends on the request Origin unless it is the constant
+  // non-credentialed wildcard.
+  const dynamicOrigin = origin !== "*"
+
   const resolveOrigin = (reqOrigin: string | undefined): string | null => {
+    // A serialized origin never contains whitespace or a comma; a comma
+    // means duplicate Origin headers were joined by Headers.
+    if (reqOrigin !== undefined && /[\s,]/.test(reqOrigin)) return null
+
     if (origin === true) {
+      // Reflecting the opaque "null" origin with credentials would let
+      // any sandboxed document read credentialed responses.
+      if (credentials && reqOrigin === "null") return null
       return reqOrigin ?? null
     }
     if (typeof origin === "function") {
-      return origin(reqOrigin) ?? null
+      const value = origin(reqOrigin) ?? null
+      // "*" is forbidden with credentials in the CORS protocol.
+      if (credentials && value === "*") return null
+      return value
     }
-    if (origin === "*") {
-      return credentials ? (reqOrigin ?? null) : "*"
-    }
+    if (origin === "*") return "*"
 
     if (!reqOrigin) return null
-    const rules = Array.isArray(origin) ? origin : [origin]
-
-    for (const rule of rules) {
+    for (const rule of rules!) {
+      if (rule === "*") return "*"
       if (typeof rule === "string" && rule === reqOrigin) return reqOrigin
       if (rule instanceof RegExp && rule.test(reqOrigin)) return reqOrigin
     }
-
     return null
   }
 
-  const applyCommon = (headers: Headers, reqOrigin: string | undefined) => {
+  // Applies the policy to headers and returns the allowed origin value,
+  // or null when denied. Denial also strips any CORS headers a handler
+  // set itself, so the middleware policy cannot be bypassed downstream.
+  const applyCommon = (headers: Headers, reqOrigin: string | undefined): string | null => {
+    if (dynamicOrigin) appendVary(headers, "Origin")
     const value = resolveOrigin(reqOrigin)
     if (value) {
       headers.set("Access-Control-Allow-Origin", value)
-      if (value !== "*") appendVary(headers, "Origin")
+    } else {
+      headers.delete("Access-Control-Allow-Origin")
     }
-    if (credentials) {
+    if (credentials && value) {
       headers.set("Access-Control-Allow-Credentials", "true")
+    } else {
+      headers.delete("Access-Control-Allow-Credentials")
     }
+    return value
   }
 
   return (ctx, next) => {
     const reqOrigin = ctx.req.headers.get("origin") ?? undefined
+    // A CORS preflight always carries an Origin header; ACRM alone is
+    // just an OPTIONS request and must reach the handler.
     const isPreflight =
-      ctx.req.method === "OPTIONS" && ctx.req.headers.has("access-control-request-method")
+      ctx.req.method === "OPTIONS" &&
+      reqOrigin !== undefined &&
+      ctx.req.headers.has("access-control-request-method")
 
     if (isPreflight) {
       const res = new Response(null, { status: 204 })
-      applyCommon(res.headers, reqOrigin)
-      res.headers.set("Access-Control-Allow-Methods", methods.join(","))
-
-      const requestedHeaders = ctx.req.headers.get("access-control-request-headers")
-      const value = allowedHeaders ? allowedHeaders.join(",") : requestedHeaders
+      const value = applyCommon(res.headers, reqOrigin)
+      if (allowedHeaders === undefined) {
+        // Allow-Headers is reflected from the request, so the response
+        // varies by it even when this request sent none.
+        appendVary(res.headers, "Access-Control-Request-Headers")
+      }
       if (value) {
-        res.headers.set("Access-Control-Allow-Headers", value)
-      }
+        res.headers.set("Access-Control-Allow-Methods", methods.join(","))
 
-      if (maxAge !== undefined) {
-        res.headers.set("Access-Control-Max-Age", String(maxAge))
-      }
+        const requestedHeaders = ctx.req.headers.get("access-control-request-headers")
+        const allowHeaders = allowedHeaders ? allowedHeaders.join(",") : requestedHeaders
+        if (allowHeaders) {
+          res.headers.set("Access-Control-Allow-Headers", allowHeaders)
+        }
 
+        if (maxAge !== undefined) {
+          res.headers.set("Access-Control-Max-Age", String(Math.floor(maxAge)))
+        }
+      }
       return res
     }
 
     return Promise.resolve(next(ctx)).then((response) => {
-      applyCommon(response.headers, reqOrigin)
-      if (exposedHeaders?.length) {
+      const value = applyCommon(response.headers, reqOrigin)
+      if (value && exposedHeaders?.length) {
         response.headers.set("Access-Control-Expose-Headers", exposedHeaders.join(","))
+      } else if (!value) {
+        response.headers.delete("Access-Control-Expose-Headers")
       }
       return response
     })
@@ -101,8 +158,7 @@ function appendVary(headers: Headers, value: string) {
     return
   }
 
-  const values = existing.split(",").map((part) => part.trim())
-  if (!values.includes(value)) {
-    headers.set("vary", `${existing}, ${value}`)
-  }
+  const values = existing.split(",").map((part) => part.trim().toLowerCase())
+  if (values.includes("*") || values.includes(value.toLowerCase())) return
+  headers.set("vary", `${existing}, ${value}`)
 }
