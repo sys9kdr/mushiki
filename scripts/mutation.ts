@@ -1,0 +1,885 @@
+/**
+ * Mutation testing harness (no dependencies).
+ *
+ * Each mutant is a single find/replace edit to a real source file. The
+ * mutant list was seeded from generated proposals (60 intents); almost
+ * none of the proposed `find` strings existed verbatim in this codebase
+ * (they targeted an imagined `src/` layout), so every mutant below was
+ * adapted to the real line that implements the same guard. The `adapted`
+ * field records where the real code differs from the proposal in a way
+ * that changes what the mutant probes.
+ *
+ * For each mutant the tree is copied to a temp directory, the edit is
+ * applied, and the full test suite runs (`bun test`, ~1s). A mutant is
+ * "killed" when the suite fails, "survived" when it still passes, and
+ * "timeout" when the suite hangs past the per-mutant timeout (counted
+ * as killed: the suite detected the breakage, just not cleanly).
+ *
+ * Usage:
+ *   bun scripts/mutation.ts [--list] [--only <id>[,<id>...]] [--max <n>]
+ *                           [--jobs <n>] [--timeout <ms>]
+ *                           [--threshold <0..1>] [--json <path>]
+ *                           [--skip-baseline]
+ *
+ * The score threshold defaults to $MUTATION_THRESHOLD or 0.9; the
+ * process exits 1 when the killed ratio falls below it. A stale mutant
+ * (find string missing or not unique) exits 2 before running anything,
+ * so source refactors cannot silently shrink the mutant set.
+ */
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+type Mutant = {
+  id: string
+  file: string
+  find: string
+  replace: string
+  why: string
+  killedBy: string
+  /** How the generated proposal was adapted to the real source. */
+  adapted: string
+}
+
+const MUTANTS: Mutant[] = [
+  // --- batch 1 (M01-M30) ---
+  {
+    id: "M01",
+    file: "middleware/auth.ts",
+    find: "if (!token) return unauthorized()",
+    replace: "if (token) return unauthorized()",
+    why: "Inverts the missing-token guard so credential-less requests pass and credentialed ones fail.",
+    killedBy: "auth rejects missing credentials with 401",
+    adapted: "Real guard is token extraction + verify() returning null, not authenticate(ctx).",
+  },
+  {
+    id: "M02",
+    file: "middleware/auth.ts",
+    find: "if (!(await check(ctx.state.user))) return forbidden()",
+    replace: "if (await check(ctx.state.user)) return forbidden()",
+    why: "Inverts the authorization decision, allowing forbidden users and blocking allowed ones.",
+    killedBy: "authz denies forbidden role with 403",
+    adapted: "authorize() takes a check(user) callback, not auth.authorize(ctx, user).",
+  },
+  {
+    id: "M03",
+    file: "index.ts",
+    find: "inScopePath(scope, pathnameOf(ctx))",
+    replace: "true",
+    why: "Scoped middleware runs whenever the route pattern may match the scope, regardless of the actual request pathname (scope bypass on dynamic/wildcard routes).",
+    killedBy: "scoped middleware does not run for out-of-scope actual paths",
+    adapted: "Scope is checked in scoped() against pathnameOf(ctx); pattern pruning happens separately in patternMayMatchScope().",
+  },
+  {
+    id: "M04",
+    file: "index.ts",
+    find: "if (!entry.HEAD && pathInfo.getTerminal && pathInfo.getChain) {",
+    replace: "if (false) {",
+    why: "Auto-HEAD stops mirroring GET, so route middleware (including auth) is skipped on HEAD and the fallback answers instead.",
+    killedBy: "HEAD mirrors the GET chain and status",
+    adapted: "HEAD mirroring is route-table construction in toBun(), not a method rewrite.",
+  },
+  {
+    id: "M05",
+    file: "index.ts",
+    find: 'throw new Error("next() called multiple times in the same middleware")',
+    replace: "void 0",
+    why: "Removes the double-next guard, letting middleware run the downstream chain twice.",
+    killedBy: "middleware calling next() twice is rejected",
+    adapted: "Guard lives in compose(), not a separate runner module.",
+  },
+  {
+    id: "M06",
+    file: "index.ts",
+    find: "throw new TypeError(`${who} must return a Response (got ${typeof response})`)",
+    replace: 'return new Response("Welcome")',
+    why: "A handler/middleware returning a non-Response (e.g. undefined) becomes a 200 Welcome response instead of a 500.",
+    killedBy: "handler returning undefined yields 500, not 200",
+    adapted: "Check is assertResponse() shared by handler, middleware, and error handler.",
+  },
+  {
+    id: "M07",
+    file: "middleware/compress.ts",
+    find: "return new Response(bytes, {",
+    replace: "return new Response(null, {",
+    why: "Below-threshold responses are rebuilt with an empty body, so clients receive no payload.",
+    killedBy: "compress response body remains readable",
+    adapted: "Real code peeks at the stream and rebuilds; there is no clone().arrayBuffer() to un-clone. Mutant drops the rebuilt body instead.",
+  },
+  {
+    id: "M08",
+    file: "middleware/compress.ts",
+    find: 'if (essence === "text/event-stream") return res',
+    replace: "if (false) return res",
+    why: "Removes the SSE passthrough so event streams are buffered/compressed.",
+    killedBy: "SSE response is not buffered by compress",
+    adapted: "Matches on the parsed content-type essence, not includes().",
+  },
+  {
+    id: "M09",
+    file: "middleware/body.ts",
+    find: "if (total > limit) {",
+    replace: "if (false) {",
+    why: "Drops the while-reading limit enforcement, so chunked bodies over the limit are buffered and parsed.",
+    killedBy: "chunked body over limit returns 413",
+    adapted: "Enforcement is in readLimited() returning null, not a payloadTooLarge() call.",
+  },
+  {
+    id: "M10",
+    file: "middleware/cookie.ts",
+    find: '(!options.secure || options.path !== "/" || options.domain !== undefined)',
+    replace: '(!options.secure || options.path !== "/")',
+    why: "Drops the __Host- Domain prohibition, allowing cookie tossing with a Domain attribute.",
+    killedBy: "rejects __Host- cookie with Domain attribute",
+    adapted: "Real __Host- check also requires path exactly \"/\".",
+  },
+  {
+    id: "M11",
+    file: "middleware/cookie.ts",
+    find: "if (options.path !== undefined && /[;\\u0000-\\u0020\\u007f]/.test(options.path)) {",
+    replace: "if (false) {",
+    why: "Removes cookie path sanitization, enabling attribute injection via a crafted path.",
+    killedBy: "cookie path with ; or CRLF is rejected",
+    adapted: "Path and domain are validated separately (domain via a hostname regex).",
+  },
+  {
+    id: "M12",
+    file: "middleware/cors.ts",
+    find: "if (credentials && hasWildcard) {",
+    replace: "if (false) {",
+    why: "Allows credentials with wildcard origin, emitting Access-Control-Allow-Origin: * alongside credentials.",
+    killedBy: "credentials true never emits wildcard Access-Control-Allow-Origin",
+    adapted: "Real code rejects the combination at construction instead of reflecting the origin.",
+  },
+  {
+    id: "M13",
+    file: "middleware/health.ts",
+    find: [
+      "        } catch {",
+      '          // A failing readiness check means "not ready", not a 500 leaking',
+      "          // internal error details on an unauthenticated endpoint.",
+      '          return Response.json({ status: "unavailable" }, { status: 503, headers })',
+    ].join("\n"),
+    replace: [
+      "        } catch {",
+      '          return Response.json({ status: "unavailable", error: "leaked" }, { status: 503, headers })',
+    ].join("\n"),
+    why: "Health failure response gains an error field, leaking internal detail shape on an unauthenticated endpoint.",
+    killedBy: "health failure response body is exactly { status: unavailable }",
+    adapted: "Real body is { status } not { ok }; the caught error is unbound, so the mutant adds a static error field.",
+  },
+  {
+    id: "M14",
+    file: "middleware/helmet.ts",
+    find: "if (!headers.has(name)) headers.set(name, value)",
+    replace: "headers.set(name, value)",
+    why: "Helmet overwrites security headers the handler set deliberately instead of only filling gaps.",
+    killedBy: "helmet does not overwrite handler-set headers",
+    adapted: "There is no shared Headers object to alias (values are precomputed); the equivalent header-integrity guard is the has() check.",
+  },
+  {
+    id: "M15",
+    file: "middleware/logger.ts",
+    find: [
+      "    } catch (sinkError) {",
+      '      console.error("logger sink failed", sinkError)',
+      "    }",
+    ].join("\n"),
+    replace: ["    } catch (sinkError) {", "      throw sinkError", "    }"].join("\n"),
+    why: "A throwing logger sink propagates and turns a successful response into a 500.",
+    killedBy: "logger sink throw does not change response status",
+    adapted: "Sink errors are caught and logged; mutant rethrows from the catch.",
+  },
+  {
+    id: "M16",
+    file: "middleware/rate-limit.ts",
+    find: "if (!bucket && buckets.size >= maxEntries) {",
+    replace: "if (false) {",
+    why: "Disables eviction at the entry cap, allowing unbounded rate-limit key growth.",
+    killedBy: "rate-limit store stays bounded under many distinct keys",
+    adapted: "Bounding is cap eviction of soonest-expiring buckets plus a periodic expired sweep.",
+  },
+  {
+    id: "M17",
+    file: "middleware/rate-limit.ts",
+    find: "if (!bucket || bucket.resetAt <= now) {",
+    replace: "if (!bucket) {",
+    why: "Buckets never reset after the window, so rate-limited clients receive permanent 429s.",
+    killedBy: "rate-limit 429 expires after the window",
+    adapted: "Reset is bucket replacement in memoryStore.incr(), not a count check.",
+  },
+  {
+    id: "M18",
+    file: "middleware/rate-limit.ts",
+    find: 'trustForwardedFor ? ipKey(ctx.req) : (ctx.clientIp ?? "unknown")',
+    replace: "ipKey(ctx.req)",
+    why: "Keys the limiter on raw spoofable X-Forwarded-For by default, so rotating the header bypasses the limit.",
+    killedBy: "rate-limit ignores spoofed XFF by default",
+    adapted: "Default key is ctx.clientIp; XFF is opt-in via trustForwardedFor.",
+  },
+  {
+    id: "M19",
+    file: "middleware/timeout.ts",
+    find: 'if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 || ms > 2_147_483_647) {',
+    replace: "if (false) {",
+    why: "Removes timeout argument validation, so Infinity/NaN arm a ~1ms timer and 408 nearly every request instead of failing fast.",
+    killedBy: "timeout(Infinity) throws at construction",
+    adapted: "Real code rejects non-finite ms at construction rather than disabling the timeout.",
+  },
+  {
+    id: "M20",
+    file: "middleware/session.ts",
+    find: "countCookieOccurrences(cookieHeader, name) > 1",
+    replace: "countCookieOccurrences(cookieHeader, name) > 999",
+    why: "Duplicate session cookies are adopted (first wins) instead of rejected, enabling cookie tossing/fixation.",
+    killedBy: "session rejects duplicate sid cookie tossing",
+    adapted: "Duplicates adopt neither cookie and start fresh.",
+  },
+  {
+    id: "M21",
+    file: "middleware/session.ts",
+    find: "if (isTombstoned(id)) {",
+    replace: "if (false) {",
+    why: "A session invalidated by a concurrent regenerate()/destroy() is saved again at the end of an in-flight request, resurrecting the id.",
+    killedBy: "destroyed session cannot be resurrected by an in-flight request",
+    adapted: "Resurrection guard is the tombstone check before store.set(), not a record.destroyed flag.",
+  },
+  {
+    id: "M22",
+    file: "middleware/csrf.ts",
+    find: "const originMatches = (origin: string) => origin === ownOrigin || allowed.has(origin)",
+    replace:
+      'const originMatches = (origin: string) => origin === ownOrigin || allowed.has(origin) || origin === "null"',
+    why: 'Accepts the opaque Origin: null as same-origin, bypassing the CSRF origin check.',
+    killedBy: "CSRF rejects literal Origin: null header",
+    adapted: "Origin matching is exact serialized-origin equality; \"null\" simply never matches.",
+  },
+  {
+    id: "M23",
+    file: "middleware/client-ip.ts",
+    find: "const index = entries.length - trustProxy",
+    replace: "const index = 0",
+    why: "Picks the leftmost X-Forwarded-For entry under numeric trustProxy, which is client-spoofable.",
+    killedBy: "client-ip clamps XFF to the configured trusted hop count",
+    adapted: "Index is entries.length - trustProxy over the XFF list (socket IP is the anchor, not part of the list).",
+  },
+  {
+    id: "M24",
+    file: "middleware/validate.ts",
+    find: "if (issues !== undefined) {",
+    replace: "if (issues !== undefined && Array.isArray(issues) && issues.length > 1) {",
+    why: "Requests with a single Standard Schema validation issue pass validation.",
+    killedBy: "validate rejects a single schema issue",
+    adapted: "Issues presence (not length) decides failure; success may carry issues: undefined.",
+  },
+  {
+    id: "M25",
+    file: "middleware/body.ts",
+    find: [
+      "      ctx.state.body = parse(buffer, essence, charset)",
+      "    } catch {",
+      "      return invalid()",
+    ].join("\n"),
+    replace: [
+      "      ctx.state.body = parse(buffer, essence, charset)",
+      "    } catch {",
+      "      ctx.state.body = {}",
+    ].join("\n"),
+    why: "Malformed JSON is treated as an empty object instead of returning 400.",
+    killedBy: "malformed JSON body returns 400",
+    adapted: "Parse failures funnel through invalid(); mutant swallows them into {}.",
+  },
+  {
+    id: "M26",
+    file: "index.ts",
+    find: "this.initialState = () => ({ ...initialState })",
+    replace: "this.initialState = () => initialState as State",
+    why: "Shares the initial state object across requests, leaking per-request state between them.",
+    killedBy: "per-request state is isolated between requests",
+    adapted: "Value initial state is shallow-cloned per request in the constructor.",
+  },
+  {
+    id: "M27",
+    file: "index.ts",
+    find: "this.middlewares.map((entry) => scoped(entry)),",
+    replace: "[],",
+    why: "The notFound fallback skips global and scoped middleware, enabling auth bypass on unmatched paths.",
+    killedBy: "notFound fallback runs global and scoped middleware",
+    adapted: "Fallback is the fetch handler composed over all middleware entries.",
+  },
+  {
+    id: "M28",
+    file: "index.ts",
+    find: '() => new Response("Not Found", { status: 404 }),',
+    replace: '() => new Response("Not Found", { status: 200 }),',
+    why: "Auto-OPTIONS terminal returns 200 instead of 404 after running the chain.",
+    killedBy: "auto OPTIONS terminal response is 404",
+    adapted: "Terminal is a 404 with a body, composed under the path's middleware chain.",
+  },
+  {
+    id: "M29",
+    file: "index.ts",
+    find: "params: params ? { ...params } : {}",
+    replace: "params: {}",
+    why: "Route params never reach the handler context.",
+    killedBy: "route params are exposed on ctx.params",
+    adapted: "Bun's router owns matching and percent-decoding; the core only clones req.params into ctx, so the mutant drops that propagation.",
+  },
+  {
+    id: "M30",
+    file: "middleware/session.ts",
+    find: "secure: options.cookie?.secure ?? true,",
+    replace: "secure: options.cookie?.secure ?? false,",
+    why: "Drops the Secure attribute from session cookies by default, allowing cleartext transport.",
+    killedBy: "session cookie sets Secure by default",
+    adapted: "Secure defaults true and is overridable via cookie.secure.",
+  },
+
+  // --- batch 2 (named ids) ---
+  {
+    id: "cors-credentials-wildcard",
+    file: "middleware/cors.ts",
+    find: 'if (credentials && value === "*") return null',
+    replace: "if (false) return null",
+    why: "A custom origin function returning \"*\" is emitted with credentials, enabling credentialed cross-origin reads.",
+    killedBy: "CORS: credentials with function origin returning * emits no ACAO",
+    adapted: "Wildcard+credentials is rejected at construction for static origins; the function-origin path needs this runtime guard.",
+  },
+  {
+    id: "cors-origin-allowlist-bypass",
+    file: "middleware/cors.ts",
+    find: 'if (typeof rule === "string" && rule === reqOrigin) return reqOrigin',
+    replace: 'if (typeof rule === "string") return reqOrigin',
+    why: "Reflects any request Origin when a string allowlist is configured.",
+    killedBy: "CORS: disallowed Origin is not reflected",
+    adapted: "Allowlist rules are string/RegExp entries matched in resolveOrigin().",
+  },
+  {
+    id: "cors-credentials-always",
+    file: "middleware/cors.ts",
+    find: "if (credentials && value) {",
+    replace: "if (value) {",
+    why: "Always advertises credentialed CORS even when credentials are disabled.",
+    killedBy: "CORS: default config omits Access-Control-Allow-Credentials",
+    adapted: "Header is set in applyCommon() only when credentials and an allowed origin coincide.",
+  },
+  {
+    id: "csrf-origin-null",
+    file: "middleware/csrf.ts",
+    find: 'if (ownOrigin === "null") return false',
+    replace: "if (false) return false",
+    why: 'A non-http(s) request target (opaque own origin "null") can be matched by an attacker-supplied Origin: null.',
+    killedBy: "CSRF: Origin: null never matches an opaque own origin",
+    adapted: "Companion to M22: this guard covers the own-origin side of the comparison.",
+  },
+  {
+    id: "csrf-referer-host-suffix",
+    file: "middleware/csrf.ts",
+    find: "const originMatches = (origin: string) => origin === ownOrigin || allowed.has(origin)",
+    replace:
+      'const originMatches = (origin: string) => origin.replace(/^https?:\\/\\//, "").endsWith(ownOrigin.replace(/^https?:\\/\\//, "")) || allowed.has(origin)',
+    why: "Host-suffix matching lets https://evil-example.com pass for example.com (Origin and Referer both use this matcher).",
+    killedBy: "CSRF: suffix-host Origin/Referer is rejected",
+    adapted: "Real matcher is exact serialized-origin equality shared by Origin and Referer.",
+  },
+  {
+    id: "csrf-missing-origin",
+    file: "middleware/csrf.ts",
+    find: "return allowMissingOrigin",
+    replace: "return true",
+    why: "Unsafe requests with no Origin, Sec-Fetch-Site, or Referer bypass CSRF by default.",
+    killedBy: "CSRF: POST without any origin signal is rejected",
+    adapted: "Missing-signal handling is the allowMissingOrigin option, default false.",
+  },
+  {
+    id: "session-cookie-tossing-first",
+    file: "middleware/cookie.ts",
+    find: "if (Object.hasOwn(out, name)) continue",
+    replace: "if (false) continue",
+    why: "Duplicate cookies resolve last-wins instead of first-wins, so a tossed Domain=parent cookie can override the host-only one in ctx.state.cookies.",
+    killedBy: "cookie parsing keeps the first occurrence",
+    adapted: "Session duplicates are rejected outright (M20); first-wins is the cookie() parser rule (RFC 6265 section 5.4).",
+  },
+  {
+    id: "session-destroy-cookie-resurrection",
+    file: "middleware/session.ts",
+    find: [
+      "      async destroy() {",
+      "        tombstone(id)",
+      "        await store.destroy(id)",
+    ].join("\n"),
+    replace: ["      async destroy() {", "        tombstone(id)"].join("\n"),
+    why: "destroy() leaves the record in the store; only the in-process tombstone masks replay, so a shared/external store keeps the session alive for other instances.",
+    killedBy: "session destroy calls store.destroy (custom store assertion)",
+    adapted: "Store interface is get/set/destroy; tombstones are single-process only, which may mask this mutant in-process.",
+  },
+  {
+    id: "session-unknown-sid-accepted",
+    file: "middleware/session.ts",
+    find: "if (record && record.expiresAt > now && isPlainRecord(record.data)) {",
+    replace: "if (true) {",
+    why: "A verified-but-unknown/expired sid is adopted without a live store record (session fixation / crash on missing record).",
+    killedBy: "session: unknown sid starts a fresh session",
+    adapted: "Adoption requires a live, well-formed record; unknown ids silently start fresh.",
+  },
+  {
+    id: "session-cookie-insecure",
+    file: "middleware/session.ts",
+    find: "httpOnly: options.cookie?.httpOnly ?? true,",
+    replace: "httpOnly: options.cookie?.httpOnly ?? false,",
+    why: "Drops HttpOnly from session cookies by default, exposing the sid to script.",
+    killedBy: "session cookie sets HttpOnly by default",
+    adapted: "Secure default is already covered by M30; this probes the HttpOnly default on the adjacent line.",
+  },
+  {
+    id: "cookie-host-prefix-check-removed",
+    file: "middleware/cookie.ts",
+    find: 'name.startsWith("__Host-") &&',
+    replace: "false &&",
+    why: "Disables all __Host- cookie prefix constraints (Secure, Path=/, no Domain).",
+    killedBy: "cookie: __Host- without Secure or with Domain throws",
+    adapted: "Prefix checks are inline in setCookie(), not a separate validator.",
+  },
+  {
+    id: "cookie-host-domain-allowed",
+    file: "middleware/cookie.ts",
+    find: 'if (name.startsWith("__Secure-") && !options.secure) {',
+    replace: "if (false) {",
+    why: "Allows __Secure- cookies without the Secure attribute.",
+    killedBy: "cookie: __Secure- without Secure throws",
+    adapted: "__Host- Domain is covered by M10; this probes the sibling __Secure- prefix guard.",
+  },
+  {
+    id: "cookie-semicolon-sanitize-removed",
+    file: "middleware/cookie.ts",
+    find: "if (options.domain !== undefined && !DOMAIN.test(options.domain)) {",
+    replace: "if (false) {",
+    why: "Stops validating the cookie Domain attribute, allowing ';' header injection via domain.",
+    killedBy: "cookie: domain containing semicolon or CRLF is rejected",
+    adapted: "Domain is validated by a hostname regex; path by a character blacklist (M11).",
+  },
+  {
+    id: "cookie-samesite-none-insecure",
+    file: "middleware/cookie.ts",
+    find: 'if (options.sameSite === "none" && !options.secure) {',
+    replace: "if (false) {",
+    why: "Allows SameSite=None cookies without Secure, which browsers reject and which weakens CSRF posture if honored.",
+    killedBy: "cookie: SameSite=None without Secure throws",
+    adapted: "Guard throws TypeError at setCookie() time.",
+  },
+  {
+    id: "body-chunked-limit-removed",
+    file: "middleware/body.ts",
+    find: "if (Number.isFinite(contentLength) && contentLength > limit) {",
+    replace: "if (false) {",
+    why: "Removes the Content-Length pre-check, so an over-limit declared length is only caught while reading (a lying/short body slips through).",
+    killedBy: "body: declared Content-Length over limit returns 413",
+    adapted: "Chunked enforcement is M09; this probes the declared-length fast path.",
+  },
+  {
+    id: "body-limit-infinity",
+    file: "middleware/body.ts",
+    find: "const DEFAULT_LIMIT = 1024 * 1024",
+    replace: "const DEFAULT_LIMIT = Infinity",
+    why: "Default body limit becomes unlimited when no limit option is given.",
+    killedBy: "body: default limit rejects oversized payloads",
+    adapted: "Default is a module constant; Infinity is an explicit opt-out only via options.",
+  },
+  {
+    id: "body-json-content-type-bypass",
+    file: "middleware/body.ts",
+    find: 'if (essence === "application/json" || essence.endsWith("+json")) {',
+    replace: "if (true) {",
+    why: "Every body is parsed as JSON regardless of Content-Type, breaking text/form bodies and bypassing content-type validation.",
+    killedBy: "body: text/plain body is not treated as JSON",
+    adapted: "Parsing dispatches on the content-type essence.",
+  },
+  {
+    id: "rate-limit-no-cleanup",
+    file: "middleware/rate-limit.ts",
+    find: "if (bucket.resetAt <= now) buckets.delete(key)",
+    replace: "if (false) buckets.delete(key)",
+    why: "Expired buckets are never swept, so keys that never return accumulate until cap eviction.",
+    killedBy: "rate-limit: expired buckets are swept",
+    adapted: "Sweep runs every 1024 incr() calls; cap eviction (M16) still bounds growth, which may mask this mutant.",
+  },
+  {
+    id: "rate-limit-permanent-429",
+    file: "middleware/rate-limit.ts",
+    find: "if (count > limit) {",
+    replace: "if (count >= limit) {",
+    why: "Off-by-one: the limit-th request is rejected, so clients get one fewer request than configured.",
+    killedBy: "rate-limit: exactly `limit` requests pass, limit+1 is 429",
+    adapted: "Window reset is covered by M17; this probes the comparison boundary on the enforcement line.",
+  },
+  {
+    id: "rate-limit-trust-xff",
+    file: "middleware/rate-limit.ts",
+    find: 'const first = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim()',
+    replace: 'const first = req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim()',
+    why: "Legacy trustForwardedFor keying uses the last XFF entry instead of the first, changing bucket identity behind proxies.",
+    killedBy: "rate-limit: trustForwardedFor keys on the first XFF entry",
+    adapted: "Default XFF distrust is M18; this probes the opt-in legacy path.",
+  },
+  {
+    id: "rate-limit-count-noop",
+    file: "middleware/rate-limit.ts",
+    find: "bucket.count++",
+    replace: "bucket.count += 0",
+    why: "Never increments the request count, disabling enforcement entirely.",
+    killedBy: "rate-limit: limit+1 request returns 429",
+    adapted: "Counting is inside memoryStore.incr().",
+  },
+  {
+    id: "helmet-shared-response",
+    file: "middleware/helmet.ts",
+    find: 'if (xPoweredBy) headers.delete("X-Powered-By")',
+    replace: 'if (false) headers.delete("X-Powered-By")',
+    why: "X-Powered-By is left on responses, advertising the stack.",
+    killedBy: "helmet: X-Powered-By is removed by default",
+    adapted: "No shared Headers object exists (see M14); this probes another header-integrity line in the same block.",
+  },
+  {
+    id: "helmet-csp-removed",
+    file: "middleware/helmet.ts",
+    find: 'toSet.push(["Content-Security-Policy", serializeDirectives(directives)])',
+    replace: "void directives",
+    why: "Emits no Content-Security-Policy header by default.",
+    killedBy: "helmet: default response carries a CSP",
+    adapted: "CSP is precomputed into a toSet list at construction.",
+  },
+  {
+    id: "helmet-hsts-zero",
+    file: "middleware/helmet.ts",
+    find: "const maxAge = hsts.maxAge ?? 15552000",
+    replace: "const maxAge = hsts.maxAge ?? 0",
+    why: "Default HSTS max-age becomes 0, disabling transport security pinning.",
+    killedBy: "helmet: default HSTS max-age is 15552000",
+    adapted: "Default max-age is 15552000 (180 days), not one year.",
+  },
+  {
+    id: "timeout-infinity-408",
+    file: "middleware/timeout.ts",
+    find: 'new Response("Request Timeout", { status: 408 })',
+    replace: 'new Response("Request Timeout", { status: 200 })',
+    why: "Timed-out requests return 200 instead of 408, hiding overload from clients and monitors.",
+    killedBy: "timeout: slow handler yields 408",
+    adapted: "Infinity validation is M19; this probes the default timeout response status.",
+  },
+  {
+    id: "timeout-no-abort",
+    file: "middleware/timeout.ts",
+    find: ["        resolve(response)", "        controller.abort(timeoutReason())"].join("\n"),
+    replace: "        resolve(response)",
+    why: "The 408 is returned without aborting the handler's signal, so timed-out work keeps running.",
+    killedBy: "timeout: handler signal is aborted on timeout",
+    adapted: "Abort happens after resolving the race so a synchronous abort-listener rejection cannot turn the 408 into a 500.",
+  },
+  {
+    id: "compress-sse-buffered",
+    file: "middleware/compress.ts",
+    find: 'if (hasNoTransform(res.headers.get("cache-control"))) return res',
+    replace: "if (false) return res",
+    why: "Responses marked Cache-Control: no-transform are compressed anyway, violating the origin's directive.",
+    killedBy: "compress: no-transform responses pass through",
+    adapted: "SSE passthrough is M08; this probes the adjacent no-transform guard.",
+  },
+  {
+    id: "compress-consumes-body",
+    file: "middleware/compress.ts",
+    find: "const head = buffered.shift()",
+    replace: "buffered.length = 0\n        const head = undefined",
+    why: "The peeked prefix of a large response is dropped before gzip streaming, truncating the decompressed body.",
+    killedBy: "compress: decompressed body equals the original",
+    adapted: "Real code streams buffered prefix + remainder through CompressionStream; mutant discards the prefix.",
+  },
+  {
+    id: "client-ip-trust-xff-default",
+    file: "middleware/client-ip.ts",
+    find: "if (trustProxy === false || trustProxy === 0) return socket",
+    replace:
+      'if (trustProxy === false || trustProxy === 0) return headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? socket',
+    why: "Trusts X-Forwarded-For when proxy trust is disabled, enabling IP spoofing.",
+    killedBy: "client-ip: untrusted XFF is ignored, socket IP wins",
+    adapted: "Default trustProxy is false; resolution fails closed to the socket IP.",
+  },
+  {
+    id: "client-ip-first-xff",
+    file: "middleware/client-ip.ts",
+    find: "if (suffix.some((entry) => !isValidIp(entry))) return socket",
+    replace: "if (false) return socket",
+    why: "Malformed entries in the trusted XFF suffix are accepted instead of failing closed to the socket IP.",
+    killedBy: "client-ip: malformed trusted suffix poisons the header",
+    adapted: "Leftmost-entry selection is M23; this probes trusted-suffix validation on the next line.",
+  },
+]
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
+
+type Args = {
+  list: boolean
+  only: string[] | null
+  max: number | null
+  jobs: number
+  timeoutMs: number
+  threshold: number
+  json: string | null
+  skipBaseline: boolean
+}
+
+function parseArgs(argv: string[]): Args {
+  const args: Args = {
+    list: false,
+    only: null,
+    max: null,
+    jobs: 2,
+    timeoutMs: Number(process.env.MUTATION_TIMEOUT_MS ?? 30_000),
+    threshold: Number(process.env.MUTATION_THRESHOLD ?? 0.9),
+    json: null,
+    skipBaseline: false,
+  }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+    const next = () => {
+      const value = argv[++i]
+      if (value === undefined) throw new Error(`missing value for ${arg}`)
+      return value
+    }
+    if (arg === "--list") args.list = true
+    else if (arg === "--skip-baseline") args.skipBaseline = true
+    else if (arg === "--only") (args.only ??= []).push(...next().split(","))
+    else if (arg === "--max") args.max = Number(next())
+    else if (arg === "--jobs") args.jobs = Math.max(1, Number(next()))
+    else if (arg === "--timeout") args.timeoutMs = Number(next())
+    else if (arg === "--threshold") args.threshold = Number(next())
+    else if (arg === "--json") args.json = next()
+    else if (arg === "--help" || arg === "-h") {
+      console.log(
+        "usage: bun scripts/mutation.ts [--list] [--only id,...] [--max n] " +
+          "[--jobs n] [--timeout ms] [--threshold 0..1] [--json path] [--skip-baseline]",
+      )
+      process.exit(0)
+    } else throw new Error(`unknown argument: ${arg}`)
+  }
+  if (!(args.threshold >= 0 && args.threshold <= 1)) {
+    throw new Error(`--threshold must be within 0..1, got ${args.threshold}`)
+  }
+  return args
+}
+
+/** Every mutant's find string must occur exactly once in the real source. */
+function validate(mutants: Mutant[]): string[] {
+  const problems: string[] = []
+  const cache = new Map<string, string>()
+  for (const mutant of mutants) {
+    let source = cache.get(mutant.file)
+    if (source === undefined) {
+      try {
+        source = readFileSync(join(ROOT, mutant.file), "utf8")
+      } catch {
+        problems.push(`${mutant.id}: cannot read ${mutant.file}`)
+        continue
+      }
+      cache.set(mutant.file, source)
+    }
+    const occurrences = source.split(mutant.find).length - 1
+    if (occurrences !== 1) {
+      problems.push(
+        `${mutant.id}: find string occurs ${occurrences} times in ${mutant.file} (expected 1): ${JSON.stringify(mutant.find.slice(0, 80))}`,
+      )
+    }
+  }
+  return problems
+}
+
+function copyTree(): string {
+  const dir = mkdtempSync(join(tmpdir(), "seiro-mutation-"))
+  cpSync(ROOT, dir, {
+    recursive: true,
+    filter: (src) => {
+      const rel = src.slice(ROOT.length + 1)
+      return !(
+        rel === "node_modules" ||
+        rel.startsWith("node_modules/") ||
+        rel === ".git" ||
+        rel.startsWith(".git/") ||
+        rel === ".github" ||
+        rel.startsWith(".github/")
+      )
+    },
+  })
+  return dir
+}
+
+type RunResult = { exitCode: number; output: string; timedOut: boolean; ms: number }
+
+async function runTests(dir: string, timeoutMs: number): Promise<RunResult> {
+  const started = performance.now()
+  const proc = Bun.spawn(["bun", "test"], {
+    cwd: dir,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, NO_COLOR: "1" },
+  })
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    proc.kill()
+  }, timeoutMs)
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  clearTimeout(timer)
+  return {
+    exitCode,
+    output: stdout + stderr,
+    timedOut,
+    ms: performance.now() - started,
+  }
+}
+
+/** First failing test name in bun test output, for the report. */
+function firstFailure(output: string): string | undefined {
+  const match = output.match(/\(fail\) (.+)/)
+  return match?.[1]?.trim()
+}
+
+type Outcome = {
+  mutant: Mutant
+  status: "killed" | "survived" | "timeout"
+  ms: number
+  killedByActual?: string
+}
+
+async function runMutant(mutant: Mutant, timeoutMs: number): Promise<Outcome> {
+  const dir = copyTree()
+  try {
+    const path = join(dir, mutant.file)
+    const source = readFileSync(path, "utf8")
+    writeFileSync(path, source.replace(mutant.find, mutant.replace))
+    const result = await runTests(dir, timeoutMs)
+    if (result.timedOut) return { mutant, status: "timeout", ms: result.ms }
+    if (result.exitCode !== 0) {
+      return {
+        mutant,
+        status: "killed",
+        ms: result.ms,
+        killedByActual: firstFailure(result.output),
+      }
+    }
+    return { mutant, status: "survived", ms: result.ms }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+async function main(): Promise<void> {
+  const args = parseArgs(process.argv.slice(2))
+
+  let selected = MUTANTS
+  if (args.only) {
+    const wanted = args.only
+    selected = MUTANTS.filter((m) => wanted.some((w) => m.id === w || m.id.includes(w)))
+    if (selected.length === 0) throw new Error(`--only matched no mutants: ${wanted.join(",")}`)
+  }
+  if (args.max !== null) selected = selected.slice(0, args.max)
+
+  const problems = validate(selected)
+  if (problems.length > 0) {
+    console.error("stale mutants (source changed; update scripts/mutation.ts):")
+    for (const problem of problems) console.error(`  ${problem}`)
+    process.exit(2)
+  }
+
+  if (args.list) {
+    for (const m of selected) console.log(`${m.id}\t${m.file}\t${m.why}`)
+    console.log(`\n${selected.length} mutants, all find strings unique in source`)
+    return
+  }
+
+  if (!args.skipBaseline) {
+    const dir = copyTree()
+    try {
+      const baseline = await runTests(dir, args.timeoutMs)
+      if (baseline.exitCode !== 0 || baseline.timedOut) {
+        console.error("baseline test suite does not pass; mutation score would be meaningless")
+        console.error(baseline.output.slice(-2000))
+        process.exit(2)
+      }
+      console.log(`baseline: suite passes (${(baseline.ms / 1000).toFixed(1)}s)`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  const outcomes: Outcome[] = new Array(selected.length)
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(args.jobs, selected.length) }, async () => {
+    while (cursor < selected.length) {
+      const index = cursor++
+      const outcome = await runMutant(selected[index]!, args.timeoutMs)
+      outcomes[index] = outcome
+      const mark =
+        outcome.status === "killed" ? "killed  " : outcome.status === "timeout" ? "timeout " : "SURVIVED"
+      console.log(
+        `[${index + 1}/${selected.length}] ${mark} ${outcome.mutant.id} (${(outcome.ms / 1000).toFixed(1)}s)` +
+          (outcome.killedByActual ? ` — ${outcome.killedByActual}` : ""),
+      )
+    }
+  })
+  await Promise.all(workers)
+
+  const killed = outcomes.filter((o) => o.status === "killed").length
+  const timeouts = outcomes.filter((o) => o.status === "timeout").length
+  const survivors = outcomes.filter((o) => o.status === "survived")
+  const score = (killed + timeouts) / outcomes.length
+
+  console.log(
+    `\nmutation score: ${killed + timeouts}/${outcomes.length} killed ` +
+      `(${(score * 100).toFixed(1)}%, ${timeouts} by timeout), threshold ${(args.threshold * 100).toFixed(1)}%`,
+  )
+  if (survivors.length > 0) {
+    console.log("\nsurvivors (test gaps):")
+    for (const { mutant } of survivors) {
+      console.log(`  ${mutant.id} (${mutant.file}): ${mutant.why}`)
+      console.log(`    expected killer: ${mutant.killedBy}`)
+    }
+  }
+
+  if (args.json) {
+    writeFileSync(
+      args.json,
+      JSON.stringify(
+        {
+          score,
+          threshold: args.threshold,
+          total: outcomes.length,
+          killed,
+          timeouts,
+          survived: survivors.length,
+          results: outcomes.map((o) => ({
+            id: o.mutant.id,
+            file: o.mutant.file,
+            status: o.status,
+            ms: Math.round(o.ms),
+            killedByActual: o.killedByActual ?? null,
+            why: o.mutant.why,
+          })),
+        },
+        null,
+        2,
+      ) + "\n",
+    )
+    console.log(`\nwrote ${args.json}`)
+  }
+
+  if (score < args.threshold) {
+    console.error(`mutation score ${(score * 100).toFixed(1)}% is below threshold`)
+    process.exit(1)
+  }
+}
+
+await main()

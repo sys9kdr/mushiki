@@ -95,7 +95,14 @@ export function compress(options: CompressOptions = {}): Middleware {
       headers.delete(name)
     }
 
-    return new Response(source.pipeThrough(new CompressionStream("gzip")), {
+    // Cast: CompressionStream's writable side is typed as
+    // WritableStream<BufferSource>, which pipeThrough's invariant pair
+    // check rejects for a Uint8Array source; Bun accepts the writes.
+    const gzip = new CompressionStream("gzip") as unknown as ReadableWritablePair<
+      Uint8Array,
+      Uint8Array
+    >
+    return new Response(source.pipeThrough(gzip), {
       status: res.status,
       statusText: res.statusText,
       headers,

@@ -506,7 +506,7 @@ describe("cors adversarial and failure paths", () => {
     const vary = res.headers
       .get("vary")
       ?.split(",")
-      .map((part) => part.trim().toLowerCase())
+      .map((part: string) => part.trim().toLowerCase())
     expect(vary).toContain("origin")
     expect(vary).toContain("access-control-request-headers")
   })

@@ -426,6 +426,56 @@ export class App<State = {}> {
     return { routes, error: (error) => handleError(error), fetch }
   }
 
+  /**
+   * Dispatch a request in-process, without starting a server — the test
+   * harness entry point (like Hono's `app.request`). The request runs
+   * through the same composed chains `toBun()` produces, including the
+   * automatic HEAD/OPTIONS entries, so middleware, error handling, and the
+   * fallback behave as they do under `Bun.serve()`. Each call takes a
+   * fresh `toBun()` snapshot, so routes registered between calls apply.
+   *
+   * Route matching mirrors Bun's native router (verified against a real
+   * server): exact segments beat `:param` segments, which beat a trailing
+   * `/*` wildcard, compared segment by segment; patterns of identical
+   * shape resolve to the later registration, as in Bun. A `:param` matches
+   * one non-empty segment and is percent-decoded (lossily, like Bun); the
+   * wildcard consumes the remaining segments (possibly one empty segment,
+   * so `/files/*` matches `/files/` but not `/files`) and, like Bun,
+   * contributes no entry to `ctx.params`. A path whose pattern matches but
+   * has no handler for the method — and any unmatched path — goes to the
+   * `fetch` fallback, exactly as Bun falls through to `fetch`.
+   *
+   * Relative inputs resolve against `http://localhost`. `ctx.server` and
+   * `ctx.clientIp` are undefined (there is no socket). HEAD responses have
+   * their body stripped with `content-length` preserved, as Bun does on
+   * the wire. Other wire-only headers Bun synthesizes when sending
+   * (`date`, `content-length`, and a default `content-type` for
+   * string/binary bodies, which Bun's `Response` constructor leaves
+   * unset) are absent in-process. WebSocket upgrades are not supported
+   * in-process.
+   */
+  async request(input: string | Request, init?: RequestInit): Promise<Response> {
+    const req =
+      typeof input === "string"
+        ? new Request(new URL(input, "http://localhost").href, init)
+        : init
+          ? new Request(input, init)
+          : input
+    const { routes, fetch } = this.toBun()
+    let pathname: string
+    try {
+      pathname = new URL(req.url).pathname
+    } catch {
+      pathname = req.url
+    }
+    const match = matchRoute(routes, req.method, pathname)
+    // makeContext() reads params off the request, as Bun's router sets them.
+    ;(req as Request & { params?: Record<string, string> }).params =
+      match?.params ?? {}
+    const response = await (match ? match.handler(req) : fetch(req))
+    return req.method === "HEAD" ? stripHeadBody(response) : response
+  }
+
   private add(methods: Method[], path: string, args: any[]): this {
     if (typeof path !== "string" || !path.startsWith("/")) {
       throw new TypeError(`route path must start with "/": ${JSON.stringify(path)}`)
@@ -621,6 +671,143 @@ function normalizeScope(scope: string): string {
   let normalized = scope.replace(/\/{2,}/g, "/").replace(/\/\*$/, "")
   normalized = normalized.replace(/\/+$/, "")
   return normalized === "" ? "/" : normalized
+}
+
+// --- In-process route matching for App.request() -------------------------
+//
+// Only used by request(): under Bun.serve() Bun's own router matches. The
+// rules below reproduce Bun's observable behavior (see App.request docs):
+// segment kinds rank exact < :param < trailing /*, compared left to right,
+// and identical shapes resolve to the later registration.
+
+type SegmentKind = 0 | 1 | 2 // exact, param, wildcard
+
+type RouteMatch = {
+  handler: RouteHandler
+  params: Record<string, string>
+  kinds: SegmentKind[]
+}
+
+function matchRoute(
+  routes: Routes,
+  method: string,
+  pathname: string,
+): RouteMatch | undefined {
+  const pathSegments = pathname.split("/")
+  let best: RouteMatch | undefined
+  for (const [pattern, entry] of Object.entries(routes)) {
+    const handler = entry[method as Method]
+    if (!handler) continue
+    const matched = matchPattern(pattern.split("/"), pathSegments)
+    if (!matched) continue
+    const candidate: RouteMatch = { handler, ...matched }
+    // `<=` (not `<`): on an identical shape the later registration wins,
+    // matching both Bun's router and toBun()'s same-path overwrite.
+    if (!best || compareKinds(candidate.kinds, best.kinds) <= 0) {
+      best = candidate
+    }
+  }
+  return best
+}
+
+function matchPattern(
+  patternSegments: string[],
+  pathSegments: string[],
+): { params: Record<string, string>; kinds: SegmentKind[] } | undefined {
+  const params: Record<string, string> = {}
+  const kinds: SegmentKind[] = []
+  for (let i = 0; i < patternSegments.length; i++) {
+    const segment = patternSegments[i]!
+    const isLast = i === patternSegments.length - 1
+    if (segment === "*" && isLast) {
+      // Trailing wildcard: consumes the remaining segments, but at least
+      // one must be present — "/files/*" matches "/files/" (one empty
+      // segment) and "/files/a/b", never "/files". Like Bun, the consumed
+      // rest is not exposed in params.
+      if (pathSegments.length <= i) return undefined
+      kinds.push(2)
+      return { params, kinds }
+    }
+    const actual = pathSegments[i]
+    if (actual === undefined) return undefined
+    if (segment.startsWith(":")) {
+      // A param is a whole segment starting with ":"; the name is the rest
+      // of the segment (Bun: "/:id.json" captures under "id.json"). It
+      // matches exactly one non-empty segment.
+      if (actual === "") return undefined
+      const name = segment.slice(1)
+      if (name !== "") params[name] = decodeParam(actual)
+      kinds.push(1)
+    } else {
+      // Exact segments compare against the raw (percent-encoded) pathname,
+      // so a route registered as "/a%20b" matches "/a%20b", not "/a b".
+      if (segment !== actual) return undefined
+      kinds.push(0)
+    }
+  }
+  if (pathSegments.length !== patternSegments.length) return undefined
+  return { params, kinds }
+}
+
+function compareKinds(a: SegmentKind[], b: SegmentKind[]): number {
+  const length = Math.min(a.length, b.length)
+  for (let i = 0; i < length; i++) {
+    if (a[i] !== b[i]) return a[i]! - b[i]!
+  }
+  return a.length - b.length
+}
+
+/**
+ * Percent-decode a param segment the way Bun's router does: valid `%XX`
+ * sequences become bytes decoded as UTF-8, and anything malformed (bad
+ * hex, truncated sequences, invalid UTF-8) becomes U+FFFD instead of
+ * throwing the way `decodeURIComponent` does.
+ */
+function decodeParam(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    const bytes: number[] = []
+    const encoder = new TextEncoder()
+    for (let i = 0; i < segment.length; i++) {
+      const char = segment[i]!
+      if (char !== "%") {
+        for (const byte of encoder.encode(char)) bytes.push(byte)
+        continue
+      }
+      const hex = segment.slice(i + 1, i + 3)
+      if (hex.length === 2) {
+        // Bun consumes "%" plus the following two characters even when
+        // they are not hex ("%zz" decodes to a single U+FFFD).
+        const byte = /^[0-9a-fA-F]{2}$/.test(hex) ? parseInt(hex, 16) : 0xff
+        bytes.push(byte)
+        i += 2
+      } else {
+        // Truncated escape at the end ("%2", "%"): only "%" is consumed.
+        bytes.push(0xff)
+      }
+    }
+    return new TextDecoder().decode(new Uint8Array(bytes))
+  }
+}
+
+/**
+ * Bun strips HEAD response bodies on the wire while preserving headers,
+ * including a `content-length` describing the body a GET would have sent.
+ * Mirror that in-process so tests observe the same response shape.
+ */
+async function stripHeadBody(response: Response): Promise<Response> {
+  if (!(response instanceof Response) || response.body === null) return response
+  const headers = new Headers(response.headers)
+  if (!headers.has("content-length")) {
+    const body = await response.clone().arrayBuffer()
+    headers.set("content-length", String(body.byteLength))
+  }
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  })
 }
 
 export { cors } from "./middleware/cors.ts"

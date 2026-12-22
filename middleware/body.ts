@@ -144,7 +144,11 @@ function parse(buffer: Uint8Array, essence: string, charset?: string): unknown {
 }
 
 function decode(buffer: Uint8Array, label: string): string {
-  return new TextDecoder(label, { fatal: true }).decode(buffer)
+  // The label is a client-supplied charset: unknown labels must throw
+  // here (the caller maps that to 400), so cast past the lib type that
+  // only lists known encodings.
+  const encoding = label as ConstructorParameters<typeof TextDecoder>[0]
+  return new TextDecoder(encoding, { fatal: true }).decode(buffer)
 }
 
 function invalid() {
