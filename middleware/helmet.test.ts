@@ -98,4 +98,97 @@ describe("helmet", () => {
       expect(await res.json()).toEqual({ ok: true })
     })
   })
+
+  test("sets a conservative Permissions-Policy by default", async () => {
+    await withHelmet(async (base) => {
+      const res = await fetch(base + "/data")
+      const policy = res.headers.get("permissions-policy")!
+      expect(policy).toContain("camera=()")
+      expect(policy).toContain("clipboard-read=()")
+      expect(policy).toContain("keyboard-lock=()")
+      expect(policy).toContain("pointer-lock=()")
+      expect(policy).toContain("screen-wake-lock=()")
+      expect(policy).toContain("microphone=()")
+      expect(policy).toContain("geolocation=()")
+      expect(policy).toContain("payment=()")
+      expect(policy).toContain("usb=()")
+      // Features whose disabling breaks common apps stay unrestricted.
+      expect(policy).not.toContain("autoplay")
+      expect(policy).not.toContain("fullscreen")
+      expect(policy).not.toContain("publickey-credentials-get")
+    })
+  })
+
+  test("permissionsPolicy directives merge, override, and remove", async () => {
+    await withHelmet(
+      async (base) => {
+        const res = await fetch(base + "/data")
+        const policy = res.headers.get("permissions-policy")!
+        expect(policy).toContain("camera=(self)")
+        expect(policy).toContain('payment=(self "https://pay.example.com")')
+        expect(policy).not.toContain("microphone")
+        expect(policy).toContain("geolocation=()")
+      },
+      {
+        permissionsPolicy: {
+          camera: ["self"],
+          payment: ["self", "https://pay.example.com"],
+          microphone: false,
+        },
+      },
+    )
+  })
+
+  test("permissionsPolicy false disables the header", async () => {
+    await withHelmet(
+      async (base) => {
+        const res = await fetch(base + "/data")
+        expect(res.headers.get("permissions-policy")).toBeNull()
+      },
+      { permissionsPolicy: false },
+    )
+  })
+
+  test("invalid permissionsPolicy throws at construction", () => {
+    expect(() => helmet({ permissionsPolicy: { Camera: [] } })).toThrow(TypeError)
+    expect(() => helmet({ permissionsPolicy: { camera: ["example.com"] } })).toThrow(TypeError)
+    expect(() => helmet({ permissionsPolicy: { camera: ["https://x.example/path"] } })).toThrow(
+      TypeError,
+    )
+    expect(() => helmet({ permissionsPolicy: { camera: "self" as any } })).toThrow(TypeError)
+    expect(() => helmet({ permissionsPolicy: [] as any })).toThrow(TypeError)
+  })
+
+  test("cross-origin-embedder-policy credentialless option", async () => {
+    await withHelmet(
+      async (base) => {
+        const res = await fetch(base + "/data")
+        expect(res.headers.get("cross-origin-embedder-policy")).toBe("credentialless")
+      },
+      { crossOriginEmbedderPolicy: "credentialless" },
+    )
+    await withHelmet(
+      async (base) => {
+        const res = await fetch(base + "/data")
+        expect(res.headers.get("cross-origin-embedder-policy")).toBe("require-corp")
+      },
+      { crossOriginEmbedderPolicy: "require-corp" },
+    )
+    expect(() => helmet({ crossOriginEmbedderPolicy: "banana" as any })).toThrow(TypeError)
+  })
+
+  test("downstream Permissions-Policy wins over the helmet default", async () => {
+    const app = createApp()
+      .use(helmet())
+      .get("/data", () =>
+        Response.json({ ok: true }, { headers: { "Permissions-Policy": "camera=(self)" } }),
+      )
+    const server = Bun.serve({ port: 0, ...app.toBun() })
+    try {
+      const res = await fetch(`http://localhost:${server.port}/data`)
+      expect(res.headers.get("permissions-policy")).toBe("camera=(self)")
+    } finally {
+      server.stop()
+    }
+  })
 })

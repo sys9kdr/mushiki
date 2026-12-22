@@ -2,6 +2,13 @@ export type Context<State = {}> = {
   req: Request
   params: Record<string, string>
   state: State
+  /**
+   * Client IP. Initially the socket address from `server.requestIP(req)`
+   * (never a header, so it cannot be spoofed by direct clients);
+   * `clientIp({ trustProxy })` middleware may rewrite it by interpreting
+   * `X-Forwarded-For`. Undefined when no server/socket is available.
+   */
+  clientIp?: string
   /** The Bun server handling this request (e.g. for `server.upgrade(req)`). */
   server?: Bun.Server<any>
 }
@@ -539,8 +546,16 @@ function makeContext<State>(
   initialState: () => State,
 ): Context<State> {
   const params = (req as Request & { params?: Record<string, string> }).params
+  let clientIp: string | undefined
+  try {
+    const address = server?.requestIP(req)?.address
+    if (typeof address === "string" && address) clientIp = address
+  } catch {
+    // A server-like object without a working requestIP (tests, adapters)
+    // must not break request handling; clientIp stays undefined.
+  }
   // Clone so mutating ctx.params cannot rewrite req.params.
-  return { req, params: params ? { ...params } : {}, state: initialState(), server }
+  return { req, params: params ? { ...params } : {}, state: initialState(), clientIp, server }
 }
 
 function handlerTerminal<State>(handler: Handler<State>): Next<State> {
@@ -642,3 +657,17 @@ export type {
 } from "./middleware/rate-limit.ts"
 export { timeout } from "./middleware/timeout.ts"
 export type { TimeoutState } from "./middleware/timeout.ts"
+export { csrf } from "./middleware/csrf.ts"
+export type { CsrfOptions } from "./middleware/csrf.ts"
+export { memorySessionStore, session } from "./middleware/session.ts"
+export type {
+  MemorySessionStoreOptions,
+  Session,
+  SessionData,
+  SessionOptions,
+  SessionRecord,
+  SessionState,
+  SessionStore,
+} from "./middleware/session.ts"
+export { clientIp, resolveClientIp } from "./middleware/client-ip.ts"
+export type { ClientIpOptions, TrustProxy } from "./middleware/client-ip.ts"

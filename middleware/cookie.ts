@@ -89,7 +89,8 @@ export function setCookie(
   }
 }
 
-function parseCookies(header: string | null): Record<string, string> {
+/** Shared with session(); not part of the public index exports. */
+export function parseCookies(header: string | null): Record<string, string> {
   // Null-prototype map: "__proto__"/"hasOwnProperty" are data, not
   // inherited Object.prototype members.
   const out: Record<string, string> = Object.create(null)

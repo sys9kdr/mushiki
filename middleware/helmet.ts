@@ -2,7 +2,18 @@ import type { Middleware } from "../index.ts"
 
 export type HelmetOptions = {
   contentSecurityPolicy?: boolean | { directives?: Record<string, string[] | false> }
-  crossOriginEmbedderPolicy?: boolean
+  /** `true` = `"require-corp"`; `"credentialless"` allows cross-origin
+   * resources without CORP headers by sending them without credentials. */
+  crossOriginEmbedderPolicy?: boolean | "require-corp" | "credentialless"
+  /**
+   * Permissions-Policy directives merged over the defaults (sensitive
+   * features disabled: camera, microphone, geolocation, payment, usb, …).
+   * Values are allowlists: `[]` disables, `["self"]` allows this origin,
+   * `["*"]` allows all, origins like `"https://pay.example.com"` are
+   * quoted for you. `false` per feature removes it; `false` overall
+   * disables the header.
+   */
+  permissionsPolicy?: false | Record<string, string[] | false>
   crossOriginOpenerPolicy?: false | "same-origin" | "same-origin-allow-popups" | "unsafe-none"
   crossOriginResourcePolicy?: false | "same-origin" | "same-site" | "cross-origin"
   hsts?: false | { maxAge?: number; includeSubDomains?: boolean; preload?: boolean }
@@ -16,6 +27,32 @@ export type HelmetOptions = {
   /** Remove X-Powered-By (default true); false leaves it untouched. */
   xPoweredBy?: boolean
   xXssProtection?: boolean
+}
+
+// Conservative: features a typical app does not use, disabled for every
+// origin including self. Deliberately NOT disabled by default, because
+// disabling breaks common legitimate use: autoplay, fullscreen,
+// picture-in-picture, clipboard-write, web-share,
+// publickey-credentials-get (passkeys), encrypted-media.
+const DEFAULT_PERMISSIONS_POLICY: Record<string, string[]> = {
+  accelerometer: [],
+  bluetooth: [],
+  camera: [],
+  "display-capture": [],
+  geolocation: [],
+  gyroscope: [],
+  hid: [],
+  magnetometer: [],
+  microphone: [],
+  midi: [],
+  payment: [],
+  serial: [],
+  usb: [],
+  "browsing-topics": [],
+  "clipboard-read": [],
+  "keyboard-lock": [],
+  "pointer-lock": [],
+  "screen-wake-lock": [],
 }
 
 const DEFAULT_DIRECTIVES: Record<string, string[]> = {
@@ -39,6 +76,7 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   const {
     contentSecurityPolicy = true,
     crossOriginEmbedderPolicy = false,
+    permissionsPolicy,
     crossOriginOpenerPolicy = "same-origin",
     crossOriginResourcePolicy = "same-origin",
     hsts = {},
@@ -68,8 +106,31 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     toSet.push(["Content-Security-Policy", serializeDirectives(directives)])
   }
 
-  checkBoolean("crossOriginEmbedderPolicy", crossOriginEmbedderPolicy)
-  if (crossOriginEmbedderPolicy) toSet.push(["Cross-Origin-Embedder-Policy", "require-corp"])
+  if (
+    crossOriginEmbedderPolicy !== true &&
+    crossOriginEmbedderPolicy !== false &&
+    crossOriginEmbedderPolicy !== "require-corp" &&
+    crossOriginEmbedderPolicy !== "credentialless"
+  ) {
+    throw new TypeError(
+      'helmet crossOriginEmbedderPolicy must be a boolean, "require-corp", or "credentialless"',
+    )
+  }
+  if (crossOriginEmbedderPolicy) {
+    toSet.push([
+      "Cross-Origin-Embedder-Policy",
+      crossOriginEmbedderPolicy === true ? "require-corp" : crossOriginEmbedderPolicy,
+    ])
+  }
+
+  if (permissionsPolicy !== false) {
+    const directives = {
+      ...DEFAULT_PERMISSIONS_POLICY,
+      ...validatePermissionsPolicy(permissionsPolicy),
+    }
+    const value = serializePermissionsPolicy(directives)
+    if (value) toSet.push(["Permissions-Policy", value])
+  }
 
   checkEnum("crossOriginOpenerPolicy", crossOriginOpenerPolicy, [
     "same-origin",
@@ -203,6 +264,58 @@ function validateDirectives(
     }
   }
   return directives
+}
+
+function validatePermissionsPolicy(
+  directives: Record<string, string[] | false> | undefined,
+): Record<string, string[] | false> {
+  if (directives === undefined) return {}
+  if (directives === null || typeof directives !== "object" || Array.isArray(directives)) {
+    throw new TypeError("helmet permissionsPolicy must be false or an object")
+  }
+  for (const [feature, allowlist] of Object.entries(directives)) {
+    if (!/^[a-z][a-z0-9-]*$/.test(feature)) {
+      throw new TypeError(`helmet Permissions-Policy feature is invalid: ${JSON.stringify(feature)}`)
+    }
+    if (allowlist === false) continue
+    if (!Array.isArray(allowlist)) {
+      throw new TypeError(
+        `helmet Permissions-Policy ${feature} must be an array of "self", "*", or origins, or false`,
+      )
+    }
+    for (const token of allowlist) {
+      if (token === "self" || token === "*") continue
+      let parsed: URL
+      try {
+        parsed = new URL(token)
+      } catch {
+        throw new TypeError(
+          `helmet Permissions-Policy ${feature} has an invalid allowlist entry: ${JSON.stringify(token)}`,
+        )
+      }
+      if (
+        (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+        parsed.origin !== token
+      ) {
+        throw new TypeError(
+          `helmet Permissions-Policy ${feature} allowlist origins must be serialized origins: ${JSON.stringify(token)}`,
+        )
+      }
+    }
+  }
+  return directives
+}
+
+function serializePermissionsPolicy(directives: Record<string, string[] | false>): string {
+  return Object.entries(directives)
+    .filter((entry): entry is [string, string[]] => entry[1] !== false)
+    .map(([feature, allowlist]) => {
+      const tokens = allowlist.map((token) =>
+        token === "self" || token === "*" ? token : `"${token}"`,
+      )
+      return `${feature}=(${tokens.join(" ")})`
+    })
+    .join(", ")
 }
 
 function serializeDirectives(directives: Record<string, string[] | false>) {

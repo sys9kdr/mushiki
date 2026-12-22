@@ -73,21 +73,25 @@ export type RateLimitInfo = {
 export type RateLimitOptions = {
   windowMs?: number
   limit?: number
-  key?: (ctx: { req: Request }) => string
+  key?: (ctx: { req: Request; clientIp?: string }) => string
   store?: RateLimitStore
-  onLimit?: (ctx: { req: Request }, info: RateLimitInfo) => Response | Promise<Response>
+  onLimit?: (
+    ctx: { req: Request; clientIp?: string },
+    info: RateLimitInfo,
+  ) => Response | Promise<Response>
   /**
-   * Trust the first X-Forwarded-For entry as the client key (default true,
-   * for compatibility). Only safe behind a proxy that sets/overwrites the
-   * header; direct clients can spoof it to rotate buckets or exhaust a
-   * victim's. Set false and pass `key` when not behind such a proxy —
-   * ctx carries no socket IP, so without `key` everyone shares "unknown".
+   * Legacy: trust the first X-Forwarded-For entry as the client key.
+   * Default false — the default key is `ctx.clientIp` (the socket IP, or
+   * whatever `clientIp({ trustProxy })` resolved upstream), so direct
+   * clients cannot spoof XFF to rotate buckets or exhaust a victim's.
+   * Prefer `clientIp({ trustProxy: n })` behind proxies; only set this
+   * when a proxy overwrites XFF and you want the old behavior exactly.
    */
   trustForwardedFor?: boolean
   /** Namespace prefix for store keys, to share one store between limiters. */
   prefix?: string
   /** Return true to bypass limiting entirely (e.g. health checks). */
-  skip?: (ctx: { req: Request }) => boolean | Promise<boolean>
+  skip?: (ctx: { req: Request; clientIp?: string }) => boolean | Promise<boolean>
 }
 
 export function rateLimit(options: RateLimitOptions = {}): Middleware {
@@ -97,14 +101,16 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
   const {
     windowMs = 60_000,
     limit = 100,
-    trustForwardedFor = true,
+    trustForwardedFor = false,
     prefix = "",
     skip,
     store = memoryStore(),
     onLimit = () => new Response("Too Many Requests", { status: 429 }),
   } = options
   const key =
-    options.key ?? ((ctx: { req: Request }) => (trustForwardedFor ? ipKey(ctx.req) : "unknown"))
+    options.key ??
+    ((ctx: { req: Request; clientIp?: string }) =>
+      trustForwardedFor ? ipKey(ctx.req) : (ctx.clientIp ?? "unknown"))
 
   // Fail fast: windowMs 0/negative silently disables limiting, NaN makes
   // buckets never reset, limit NaN disables limiting with NaN headers.
