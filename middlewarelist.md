@@ -9,9 +9,9 @@
 - [x] **バリデーション**（スキーマ駆動、型推論と連動、"ほぼ必須級"）
 - [x] **Context拡張**（user/requestId/loggerを型付きで流す仕組み）
 - [x] **Middleware scope**（global / router / route の3段階composition）
-- [x] **CSRF対策**（`csrf()`。Origin / Sec-Fetch-Site / Referer チェック方式、トークンなし）
-- [x] **セッション**（`session()`。署名付きcookie＋ストアinterface、ローテーション/regenerate/destroy）
-- [x] **クライアントIP＋trust proxy**（`ctx.clientIp` はソケットIP、`clientIp({ trustProxy })` が XFF 解釈を集約。rate-limit既定キーは XFF を信頼しない）
+- [x] **CSRF protection** (`csrf()`: Origin / Sec-Fetch-Site / Referer checks, no tokens)
+- [x] **Sessions** (`session()`: signed cookie + store interface, secret rotation / regenerate / destroy)
+- [x] **Client IP + trust proxy** (`ctx.clientIp` is the socket IP; `clientIp({ trustProxy })` centralizes XFF interpretation; rate-limit default key does not trust XFF)
 - [x] **ヘルスチェック＆Graceful Shutdown**（K8s/ECS運用前提なら必須、後付けだとライフサイクル設計をやり直す羽目になる）
 
 ## SHOULD（強く推奨。ただし条件付き／後付け可）
