@@ -1,0 +1,204 @@
+/**
+ * Type-level tests. Checked with `bun run test:types`
+ * (tsc --noEmit -p test-d/tsconfig.json, strict) and as part of the
+ * root typecheck. Nothing here runs; every assertion is either an
+ * assignment that must compile or an @ts-expect-error that must not.
+ *
+ * Seeded from generated proposals; two needed adaptation to the real
+ * types: ctx.params values are `string | undefined` under
+ * noUncheckedIndexedAccess, and the onError context is optional
+ * (errors outside a request have no context). State-widening,
+ * handler-context, and negative cases were added on top.
+ */
+import {
+  authenticate,
+  body,
+  createApp,
+  session,
+  type App,
+  type AuthState,
+  type Context,
+  type Handler,
+  type Middleware,
+  type ServeConfig,
+} from "../index.ts"
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
+type Expect<T extends true> = T
+
+const app = createApp<{ count: number }>({ count: 0 })
+
+// Handler ctx.state is typed from the app state.
+app.get("/state", (ctx) => {
+  const count: number = ctx.state.count
+  return new Response(String(count))
+})
+
+// Unknown state fields are rejected.
+app.get("/state-bad", (ctx) => {
+  // @ts-expect-error unknown state field
+  ctx.state.missing
+  return new Response()
+})
+
+// State fields keep their declared types on assignment.
+app.get("/state-assign", (ctx) => {
+  // @ts-expect-error count is a number, not a string
+  ctx.state.count = "many"
+  return new Response()
+})
+
+// Middleware receives the same typed state through use().
+const withUse = app.use((ctx, next) => {
+  const count: number = ctx.state.count
+  void count
+  return next()
+})
+
+withUse.get("/after-use", (ctx) => {
+  const count: number = ctx.state.count
+  return new Response(String(count))
+})
+
+// next() accepts an optional replacement context.
+app.use((ctx, next) => next(ctx))
+
+// Middleware must return a Response or Promise<Response>.
+// @ts-expect-error middleware return type must be Response or Promise<Response>
+app.use(() => "bad")
+
+// Handlers must return a Response or Promise<Response>.
+// @ts-expect-error handler return type must be Response or Promise<Response>
+app.get("/bad-return", () => "bad")
+
+// Scoped use() requires at least one middleware.
+// @ts-expect-error use(scope) without middleware is an error
+app.use("/api")
+
+// Route methods chain and return the same App type.
+const chained = app.get("/chain-a", () => new Response()).post("/chain-b", () => new Response())
+type _ChainReturnsApp = Expect<Equal<typeof chained, typeof app>>
+
+// createApp accepts an initial state factory.
+const factoryApp = createApp<{ count: number }>(() => ({ count: 0 }))
+factoryApp.get("/factory", (ctx) => {
+  const count: number = ctx.state.count
+  return new Response(String(count))
+})
+
+// Initial state must match the declared State type.
+// @ts-expect-error initial state count must be a number
+createApp<{ count: number }>({ count: "zero" })
+
+// @ts-expect-error factory result must match the declared State type
+createApp<{ count: number }>(() => ({ count: "zero" }))
+
+// Inferred initial state is widened for handler use.
+const inferredApp = createApp({ count: 0 })
+inferredApp.get("/inferred", (ctx) => {
+  const count: number = ctx.state.count
+  return new Response(String(count))
+})
+
+// Context params are a string record; values may be absent.
+app.get("/users/:id", (ctx) => {
+  const id: string | undefined = ctx.params.id
+  const params: Record<string, string> = ctx.params
+  void params
+  return new Response(id)
+})
+
+// Handler context exposes req, clientIp, and server with real types.
+app.get("/ctx", (ctx) => {
+  const req: Request = ctx.req
+  const clientIp: string | undefined = ctx.clientIp
+  const server: Bun.Server<unknown> | undefined = ctx.server
+  void req
+  void clientIp
+  void server
+  return new Response()
+})
+
+// onError receives the error and an optional typed context.
+app.onError((err: unknown, ctx) => {
+  const count: number = ctx?.state.count ?? 0
+  return new Response(`${String(err)}:${count}`, { status: 500 })
+})
+
+// onError must return a Response or Promise<Response>.
+// @ts-expect-error onError return type must be Response or Promise<Response>
+app.onError(() => "bad")
+
+// Plugin receives the typed app.
+app.plugin((pluginApp) => {
+  pluginApp.get("/plugin", (ctx) => {
+    const count: number = ctx.state.count
+    return new Response(String(count))
+  })
+})
+
+// Plugin must be a function.
+// @ts-expect-error plugin must be a plugin function
+app.plugin(123)
+
+// --- state widening -------------------------------------------------------
+
+// use() with a state-adding middleware widens the App type: downstream
+// handlers see both the original state and the added fields.
+const widened = app.use(authenticate(async () => ({ name: "noda" })))
+type _Widened = Expect<
+  Equal<typeof widened, App<{ count: number } & AuthState<{ name: string }>>>
+>
+widened.get("/me", (ctx) => {
+  const count: number = ctx.state.count
+  const name: string | undefined = ctx.state.user?.name
+  return new Response(`${count}:${name}`)
+})
+
+// Widening does not leak back into the original app type.
+app.get("/not-widened", (ctx) => {
+  // @ts-expect-error user only exists after authenticate() widens the state
+  ctx.state.user
+  return new Response()
+})
+
+// Route-level middleware widens the handler state for that route only.
+app.get("/route-widened", authenticate(async () => ({ id: 1 })), (ctx) => {
+  const count: number = ctx.state.count
+  const id: number | undefined = ctx.state.user?.id
+  return new Response(`${count}:${id}`)
+})
+
+// body() and session() widen with their own state shapes.
+const withBody = app.use(body())
+withBody.post("/body", (ctx) => {
+  const count: number = ctx.state.count
+  void ctx.state.body
+  return new Response(String(count))
+})
+
+const withSession = app.use(session({ secret: "type-test-secret-0123456789abcdef" }))
+withSession.get("/session", (ctx) => {
+  const count: number = ctx.state.count
+  const sessionId: string | undefined = ctx.state.session?.id
+  return new Response(`${count}:${sessionId}`)
+})
+
+// Session secret is required.
+// @ts-expect-error session() requires a secret
+session({})
+
+// --- exported type shapes ---------------------------------------------------
+
+const handler: Handler<{ count: number }> = (ctx) => new Response(String(ctx.state.count))
+const middleware: Middleware<{ count: number }> = (_ctx, next) => next()
+const contextState = (ctx: Context<{ count: number }>) => ctx.state.count
+void handler
+void middleware
+void contextState
+
+// toBun() returns a ServeConfig with per-method route handlers.
+const config: ServeConfig = app.toBun()
+const routeHandler = config.routes["/state"]?.GET
+void routeHandler

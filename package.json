@@ -10,10 +10,16 @@
   "scripts": {
     "dev": "bun run serve.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:types": "tsc --noEmit -p test-d/tsconfig.json",
+    "mutation": "bun scripts/mutation.ts",
+    "coverage:gate": "bun scripts/coverage-gate.ts",
+    "bench": "bun scripts/bench.ts",
+    "bench:update": "bun scripts/bench.ts --update-baseline"
   },
   "devDependencies": {
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "typescript": "^5"
   },
   "peerDependencies": {
     "typescript": "^5"

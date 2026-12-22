@@ -36,7 +36,7 @@ function requestWithStream(
 }
 
 function requestWithBody(
-  requestBody: BodyInit,
+  requestBody: NonNullable<RequestInit["body"]>,
   headers: Record<string, string> = {},
 ): Request {
   return new Request("http://localhost/body", {
@@ -570,7 +570,7 @@ describe("body streaming limit (hand-added)", () => {
       method: "POST",
       headers: { "content-type": "text/plain" },
       body: stream,
-      // @ts-expect-error duplex is required for stream bodies
+      // duplex is required for stream bodies
       duplex: "half",
     })
     const ctx: any = { req, params: {}, state: {} }

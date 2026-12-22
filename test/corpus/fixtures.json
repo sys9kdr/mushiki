@@ -1,0 +1,1652 @@
+[
+  {
+    "id": "scope-encoded-slash",
+    "class": "scope-auth-bypass",
+    "setup": "scope-admin-secret",
+    "method": "GET",
+    "path": "/admin%2Fsecret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET"
+      ]
+    }
+  },
+  {
+    "id": "scope-dot-segment",
+    "class": "scope-auth-bypass",
+    "setup": "scope-admin-secret",
+    "method": "GET",
+    "path": "/admin/../admin/secret",
+    "headers": {},
+    "body": null,
+    "note": "URL normalization collapses .. before routing; scope auth still runs",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET"
+      ]
+    }
+  },
+  {
+    "id": "scope-double-slash",
+    "class": "scope-auth-bypass",
+    "setup": "scope-admin-secret",
+    "method": "GET",
+    "path": "/admin//secret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET"
+      ]
+    }
+  },
+  {
+    "id": "scope-trailing-slash",
+    "class": "scope-auth-bypass",
+    "setup": "scope-admin-secret",
+    "method": "GET",
+    "path": "/admin/secret/",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET"
+      ]
+    }
+  },
+  {
+    "id": "scope-case",
+    "class": "scope-auth-bypass",
+    "setup": "scope-admin-secret",
+    "method": "GET",
+    "path": "/ADMIN/secret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET"
+      ]
+    }
+  },
+  {
+    "id": "scope-param",
+    "class": "scope-auth-bypass",
+    "setup": "scope-admin-param",
+    "method": "GET",
+    "path": "/admin/42",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET"
+      ]
+    }
+  },
+  {
+    "id": "scope-wildcard",
+    "class": "scope-auth-bypass",
+    "setup": "scope-admin-secret",
+    "method": "GET",
+    "path": "/admin/anything/deep",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET"
+      ]
+    }
+  },
+  {
+    "id": "scope-auto-head",
+    "class": "scope-auth-bypass",
+    "setup": "scope-admin-only",
+    "method": "HEAD",
+    "path": "/admin/secret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET"
+      ]
+    }
+  },
+  {
+    "id": "scope-auto-options",
+    "class": "scope-auth-bypass",
+    "setup": "scope-admin-only",
+    "method": "OPTIONS",
+    "path": "/admin/secret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET"
+      ]
+    }
+  },
+  {
+    "id": "scope-fallback",
+    "class": "scope-auth-bypass",
+    "setup": "scope-admin-only",
+    "method": "GET",
+    "path": "/admin/unknown",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET"
+      ]
+    }
+  },
+  {
+    "id": "header-injection-cookie-path",
+    "class": "header-injection",
+    "setup": "cookie-set-path",
+    "method": "GET",
+    "path": "/cookie?path=%2F%0d%0aSet-Cookie:%20sid=evil",
+    "headers": {},
+    "body": null,
+    "note": "setCookie throws on CR/LF in path; onError maps to 500, no Set-Cookie emitted",
+    "expect": {
+      "status": 500,
+      "notContains": [
+        "sid=evil"
+      ],
+      "headersAbsent": [
+        "set-cookie"
+      ]
+    }
+  },
+  {
+    "id": "header-injection-cookie-domain",
+    "class": "header-injection",
+    "setup": "cookie-set-domain",
+    "method": "GET",
+    "path": "/cookie?domain=evil.example%0d%0aX-Injected:%20yes",
+    "headers": {},
+    "body": null,
+    "note": "setCookie throws on invalid domain; 500, no Set-Cookie emitted",
+    "expect": {
+      "status": 500,
+      "notContains": [
+        "X-Injected"
+      ],
+      "headersAbsent": [
+        "set-cookie"
+      ]
+    }
+  },
+  {
+    "id": "cookie-invalid-percent",
+    "class": "malformed-cookie",
+    "setup": "session-account",
+    "method": "GET",
+    "path": "/account",
+    "headers": {
+      "Cookie": "sid=%ZZ"
+    },
+    "body": null,
+    "note": "cookie parsing is tolerant (safeDecode); unsigned sid starts anonymous session, account stays 401",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "AUTH"
+      ]
+    }
+  },
+  {
+    "id": "cookie-semicolon-control",
+    "class": "malformed-cookie",
+    "setup": "session-account",
+    "method": "GET",
+    "path": "/account",
+    "headers": {
+      "Cookie": "sid=abc; injected=1; bad=\u0001"
+    },
+    "body": null,
+    "note": "control byte in a sibling cookie does not throw or authenticate",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "AUTH"
+      ]
+    }
+  },
+  {
+    "id": "proto-query",
+    "class": "prototype-pollution",
+    "setup": "query-probe",
+    "method": "GET",
+    "path": "/?__proto__[admin]=1",
+    "headers": {},
+    "body": null,
+    "note": "__proto__ query key is an own property, Object.prototype untouched",
+    "expect": {
+      "status": 200,
+      "bodyContains": "polluted=no"
+    }
+  },
+  {
+    "id": "proto-json-constructor",
+    "class": "prototype-pollution",
+    "setup": "body-json-probe",
+    "method": "POST",
+    "path": "/json",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": "{\"constructor\":{\"prototype\":{\"admin\":true}}}",
+    "note": "JSON.parse + validate passthrough do not pollute Object.prototype",
+    "expect": {
+      "status": 200,
+      "bodyContains": "polluted=no"
+    }
+  },
+  {
+    "id": "proto-form",
+    "class": "prototype-pollution",
+    "setup": "body-form-probe",
+    "method": "POST",
+    "path": "/form",
+    "headers": {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "body": "__proto__=polluted&admin=1",
+    "note": "form parser defines __proto__ as own property",
+    "expect": {
+      "status": 200,
+      "bodyContains": "polluted=no"
+    }
+  },
+  {
+    "id": "body-cl-limit",
+    "class": "oversized-chunked",
+    "setup": "body-limit",
+    "method": "POST",
+    "path": "/upload",
+    "headers": {
+      "Content-Type": "text/plain",
+      "Content-Length": "20"
+    },
+    "body": "01234567890123456789",
+    "expect": {
+      "status": 413,
+      "notContains": [
+        "handler"
+      ]
+    }
+  },
+  {
+    "id": "body-chunked-limit",
+    "class": "oversized-chunked",
+    "setup": "body-limit",
+    "method": "POST",
+    "path": "/upload",
+    "headers": {
+      "Content-Type": "text/plain",
+      "Transfer-Encoding": "chunked"
+    },
+    "body": "012345678901234567890123456789",
+    "chunkSize": 4,
+    "expect": {
+      "status": 413,
+      "notContains": [
+        "handler",
+        "stack"
+      ]
+    }
+  },
+  {
+    "id": "body-no-cl-large",
+    "class": "oversized-chunked",
+    "setup": "body-limit",
+    "method": "POST",
+    "path": "/upload",
+    "headers": {
+      "Content-Type": "text/plain"
+    },
+    "body": "012345678901234567890",
+    "chunkSize": 7,
+    "note": "streamed body without Content-Length is still capped while reading",
+    "expect": {
+      "status": 413,
+      "notContains": [
+        "handler"
+      ]
+    }
+  },
+  {
+    "id": "body-multipart-oversize",
+    "class": "oversized-chunked",
+    "setup": "body-limit",
+    "method": "POST",
+    "path": "/upload",
+    "headers": {
+      "Content-Type": "multipart/form-data; boundary=x"
+    },
+    "body": "--x\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a\"\r\n\r\n012345678901234567890\r\n--x--\r\n",
+    "note": "body() rejects multipart outright (400) before the handler, regardless of size",
+    "expect": {
+      "status": 400,
+      "notContains": [
+        "handler"
+      ]
+    }
+  },
+  {
+    "id": "cors-credentials-wildcard",
+    "class": "cors-origin-trick",
+    "setup": "cors-wildcard-credentials",
+    "method": "GET",
+    "path": "/api/data",
+    "headers": {
+      "Origin": "https://evil.example"
+    },
+    "body": null,
+    "note": "credentials + origin '*' is a construction-time TypeError, never reflected",
+    "expect": {
+      "throws": true
+    }
+  },
+  {
+    "id": "cors-null-credentials",
+    "class": "cors-origin-trick",
+    "setup": "cors-allowlist",
+    "method": "GET",
+    "path": "/api/data",
+    "headers": {
+      "Origin": "null"
+    },
+    "body": null,
+    "note": "CORS denial is 200 with no Access-Control-Allow-Origin/Credentials, not a 403",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "evil",
+        "EVIL"
+      ],
+      "headersAbsent": [
+        "access-control-allow-origin",
+        "access-control-allow-credentials"
+      ]
+    }
+  },
+  {
+    "id": "cors-userinfo-origin",
+    "class": "cors-origin-trick",
+    "setup": "cors-allowlist",
+    "method": "GET",
+    "path": "/api/data",
+    "headers": {
+      "Origin": "https://app.example@evil.example"
+    },
+    "body": null,
+    "note": "CORS denial is 200 with no Access-Control-Allow-Origin/Credentials, not a 403",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "evil",
+        "EVIL"
+      ],
+      "headersAbsent": [
+        "access-control-allow-origin",
+        "access-control-allow-credentials"
+      ]
+    }
+  },
+  {
+    "id": "cors-preflight-method",
+    "class": "cors-origin-trick",
+    "setup": "cors-allowlist",
+    "method": "OPTIONS",
+    "path": "/api/data",
+    "headers": {
+      "Origin": "https://evil.example",
+      "Access-Control-Request-Method": "DELETE"
+    },
+    "body": null,
+    "note": "denied preflight gets no allow-origin/methods headers",
+    "expect": {
+      "status": 204,
+      "notContains": [
+        "evil",
+        "DELETE"
+      ],
+      "headersAbsent": [
+        "access-control-allow-origin",
+        "access-control-allow-methods"
+      ]
+    }
+  },
+  {
+    "id": "cors-trailing-dot",
+    "class": "cors-origin-trick",
+    "setup": "cors-allowlist",
+    "method": "GET",
+    "path": "/api/data",
+    "headers": {
+      "Origin": "https://app.example.evil"
+    },
+    "body": null,
+    "note": "CORS denial is 200 with no Access-Control-Allow-Origin/Credentials, not a 403",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "evil",
+        "EVIL"
+      ],
+      "headersAbsent": [
+        "access-control-allow-origin",
+        "access-control-allow-credentials"
+      ]
+    }
+  },
+  {
+    "id": "csrf-origin-null",
+    "class": "csrf-origin-trick",
+    "setup": "csrf-allowlist",
+    "method": "POST",
+    "path": "/account",
+    "headers": {
+      "Origin": "null",
+      "Content-Type": "application/json"
+    },
+    "body": "{}",
+    "expect": {
+      "status": 403,
+      "notContains": [
+        "created"
+      ]
+    }
+  },
+  {
+    "id": "csrf-origin-mismatch",
+    "class": "csrf-origin-trick",
+    "setup": "csrf-allowlist",
+    "method": "POST",
+    "path": "/account",
+    "headers": {
+      "Origin": "https://evil.example",
+      "Content-Type": "application/json"
+    },
+    "body": "{}",
+    "expect": {
+      "status": 403,
+      "notContains": [
+        "created"
+      ]
+    }
+  },
+  {
+    "id": "csrf-missing-origin",
+    "class": "csrf-origin-trick",
+    "setup": "csrf-allowlist",
+    "method": "POST",
+    "path": "/account",
+    "headers": {
+      "Content-Type": "text/plain"
+    },
+    "body": "x",
+    "expect": {
+      "status": 403,
+      "notContains": [
+        "created"
+      ]
+    }
+  },
+  {
+    "id": "csrf-http-downgrade",
+    "class": "csrf-origin-trick",
+    "setup": "csrf-allowlist",
+    "method": "POST",
+    "path": "/account",
+    "headers": {
+      "Origin": "http://app.example",
+      "Content-Type": "application/json"
+    },
+    "body": "{}",
+    "expect": {
+      "status": 403,
+      "notContains": [
+        "created"
+      ]
+    }
+  },
+  {
+    "id": "csrf-port-mismatch",
+    "class": "csrf-origin-trick",
+    "setup": "csrf-allowlist",
+    "method": "POST",
+    "path": "/account",
+    "headers": {
+      "Origin": "https://app.example:444",
+      "Content-Type": "application/json"
+    },
+    "body": "{}",
+    "expect": {
+      "status": 403,
+      "notContains": [
+        "created"
+      ]
+    }
+  },
+  {
+    "id": "xff-spoof-untrusted",
+    "class": "xff-spoofing",
+    "setup": "clientip-untrusted",
+    "method": "GET",
+    "path": "/ip",
+    "headers": {
+      "X-Forwarded-For": "6.6.6.6"
+    },
+    "body": null,
+    "socketIp": "1.2.3.4",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "6.6.6.6"
+      ],
+      "bodyContains": "1.2.3.4"
+    }
+  },
+  {
+    "id": "xff-multi-clamp",
+    "class": "xff-spoofing",
+    "setup": "clientip-hop1",
+    "method": "GET",
+    "path": "/ip",
+    "headers": {
+      "X-Forwarded-For": "6.6.6.6, 1.2.3.4"
+    },
+    "body": null,
+    "socketIp": "9.9.9.9",
+    "note": "trustProxy=1: client is the entry before the one trusted hop; prepended entries ignored",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "6.6.6.6"
+      ],
+      "bodyContains": "1.2.3.4"
+    }
+  },
+  {
+    "id": "x-real-ip-spoof",
+    "class": "xff-spoofing",
+    "setup": "clientip-untrusted",
+    "method": "GET",
+    "path": "/ip",
+    "headers": {
+      "X-Real-IP": "6.6.6.6"
+    },
+    "body": null,
+    "socketIp": "1.2.3.4",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "6.6.6.6"
+      ],
+      "bodyContains": "1.2.3.4"
+    }
+  },
+  {
+    "id": "xff-malformed",
+    "class": "xff-spoofing",
+    "setup": "clientip-trust-all",
+    "method": "GET",
+    "path": "/ip",
+    "headers": {
+      "X-Forwarded-For": "not-an-ip, 6.6.6.6"
+    },
+    "body": null,
+    "socketIp": "1.2.3.4",
+    "note": "one malformed entry poisons the whole XFF chain under trustProxy=true",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "6.6.6.6"
+      ],
+      "bodyContains": "1.2.3.4"
+    }
+  },
+  {
+    "id": "session-fixation-login",
+    "class": "session-fixation",
+    "setup": "session-login",
+    "method": "POST",
+    "path": "/login",
+    "headers": {
+      "Cookie": "sid=attacker",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"user\":\"alice\"}",
+    "note": "attacker-chosen unsigned sid is never adopted; login issues a fresh signed sid",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "attacker"
+      ]
+    }
+  },
+  {
+    "id": "session-cookie-tossing-duplicate",
+    "class": "session-fixation",
+    "setup": "session-account",
+    "method": "GET",
+    "path": "/account",
+    "headers": {
+      "Cookie": "sid=attacker; sid=valid"
+    },
+    "body": null,
+    "note": "duplicate sid cookies adopt neither; anonymous session, account 401 (not a 400)",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "AUTH"
+      ]
+    }
+  },
+  {
+    "id": "session-resurrection-destroy",
+    "class": "session-fixation",
+    "setup": "session-account",
+    "method": "GET",
+    "path": "/account",
+    "headers": {
+      "cookie": "sid={{sid}}"
+    },
+    "body": null,
+    "prepare": "login-destroy",
+    "note": "replaying a destroyed session's signed cookie does not resurrect it",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "AUTH"
+      ]
+    }
+  },
+  {
+    "id": "session-fixation-unknown",
+    "class": "session-fixation",
+    "setup": "session-account",
+    "method": "GET",
+    "path": "/account",
+    "headers": {
+      "Cookie": "sid=attacker"
+    },
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "AUTH"
+      ]
+    }
+  },
+  {
+    "id": "ratelimit-window-reset",
+    "class": "rate-limit",
+    "setup": "ratelimit-window",
+    "method": "GET",
+    "path": "/limited",
+    "headers": {},
+    "body": null,
+    "socketIp": "1.2.3.4",
+    "prepare": "exhaust",
+    "delayMs": 80,
+    "note": "bucket resets after the window; 429 is never permanent",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "Too Many Requests"
+      ]
+    }
+  },
+  {
+    "id": "ratelimit-xff-spoof",
+    "class": "rate-limit",
+    "setup": "ratelimit",
+    "method": "GET",
+    "path": "/api",
+    "headers": {
+      "X-Forwarded-For": "6.6.6.6"
+    },
+    "body": null,
+    "socketIp": "1.2.3.4",
+    "prepare": "exhaust",
+    "note": "default key is the socket IP; spoofed XFF cannot rotate buckets",
+    "expect": {
+      "status": 429,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "timeout-infinity",
+    "class": "timeout",
+    "setup": "timeout-infinity",
+    "method": "GET",
+    "path": "/slow",
+    "headers": {},
+    "body": null,
+    "note": "timeout(Infinity) is a construction-time TypeError (setTimeout would clamp to 1ms)",
+    "expect": {
+      "throws": true
+    }
+  },
+  {
+    "id": "timeout-abort",
+    "class": "timeout",
+    "setup": "timeout-abort",
+    "method": "GET",
+    "path": "/slow",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 408,
+      "notContains": [
+        "partial"
+      ]
+    }
+  },
+  {
+    "id": "compress-consumed-body",
+    "class": "compress",
+    "setup": "compress-text",
+    "method": "GET",
+    "path": "/text",
+    "headers": {
+      "Accept-Encoding": "gzip"
+    },
+    "body": null,
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "stack"
+      ],
+      "headersPresent": {
+        "content-encoding": "gzip"
+      }
+    }
+  },
+  {
+    "id": "compress-sse-buffering",
+    "class": "compress",
+    "setup": "compress-sse",
+    "method": "GET",
+    "path": "/events",
+    "headers": {
+      "Accept-Encoding": "gzip"
+    },
+    "body": null,
+    "expect": {
+      "status": 200,
+      "headersAbsent": [
+        "content-encoding"
+      ],
+      "bodyContains": "data:"
+    }
+  },
+  {
+    "id": "health-error-leak",
+    "class": "health",
+    "setup": "health-failing",
+    "method": "GET",
+    "path": "/health",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 503,
+      "notContains": [
+        "secret-db-password"
+      ]
+    }
+  },
+  {
+    "id": "helmet-shared-response",
+    "class": "helmet",
+    "setup": "helmet-shared",
+    "method": "GET",
+    "path": "/b",
+    "headers": {},
+    "body": null,
+    "prepare": "visit-a",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "X-Polluted"
+      ],
+      "headersAbsent": [
+        "x-polluted"
+      ]
+    }
+  },
+  {
+    "id": "logger-sink-throw",
+    "class": "logger",
+    "setup": "logger-throwing",
+    "method": "GET",
+    "path": "/ok",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 200,
+      "bodyContains": "ok"
+    }
+  },
+  {
+    "id": "next-double-call",
+    "class": "next-double-call",
+    "setup": "next-double",
+    "method": "GET",
+    "path": "/double",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 500,
+      "notContains": [
+        "double"
+      ]
+    }
+  },
+  {
+    "id": "undefined-handler",
+    "class": "undefined-return",
+    "setup": "undefined-handler",
+    "method": "GET",
+    "path": "/undefined",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 500,
+      "notContains": [
+        "Welcome"
+      ]
+    }
+  },
+  {
+    "id": "cors-origin-whitespace-case",
+    "class": "cors-origin-trick",
+    "setup": "cors-allowlist",
+    "method": "GET",
+    "path": "/api/data",
+    "headers": {
+      "Origin": " https://EVIL.example"
+    },
+    "body": null,
+    "note": "CORS denial is 200 with no Access-Control-Allow-Origin/Credentials, not a 403",
+    "expect": {
+      "status": 200,
+      "notContains": [
+        "evil",
+        "EVIL"
+      ],
+      "headersAbsent": [
+        "access-control-allow-origin",
+        "access-control-allow-credentials"
+      ]
+    }
+  },
+  {
+    "id": "csrf-origin-trailing-slash",
+    "class": "csrf-origin-trick",
+    "setup": "csrf-allowlist",
+    "method": "POST",
+    "path": "/account",
+    "headers": {
+      "Origin": "https://app.example/",
+      "Content-Type": "application/json"
+    },
+    "body": "{}",
+    "expect": {
+      "status": 403,
+      "notContains": [
+        "created"
+      ]
+    }
+  },
+  {
+    "id": "sec-061",
+    "class": "unicode-overlong-slash",
+    "setup": "scope-admin-only",
+    "method": "GET",
+    "path": "/admin%c0%afsecret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-062",
+    "class": "unicode-overlong-dot",
+    "setup": "scope-public-admin",
+    "method": "GET",
+    "path": "/public/%c0%ae%c0%ae/admin",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-064",
+    "class": "literal-null-path",
+    "setup": "scope-admin-route",
+    "method": "GET",
+    "path": "/admin%00",
+    "headers": {},
+    "body": null,
+    "note": "NUL-suffixed path simply does not match the route (404, not 400)",
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-065",
+    "class": "unicode-overlong-backslash",
+    "setup": "scope-admin-only",
+    "method": "GET",
+    "path": "/admin%c1%9csecret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-066",
+    "class": "unicode-solidus",
+    "setup": "scope-admin-only",
+    "method": "GET",
+    "path": "/admin%E2%88%95secret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-067",
+    "class": "unicode-fullwidth-solidus",
+    "setup": "scope-admin-only",
+    "method": "GET",
+    "path": "/admin%EF%BC%8Fsecret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-068",
+    "class": "double-encoded-dot",
+    "setup": "scope-public-admin",
+    "method": "GET",
+    "path": "/public/%252e%252e/admin",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-070",
+    "class": "invalid-utf8-continuation",
+    "setup": "scope-admin-param",
+    "method": "GET",
+    "path": "/admin/%80",
+    "headers": {},
+    "body": null,
+    "note": "invalid UTF-8 segment still routes to :id, so scope auth must (and does) run",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-071",
+    "class": "unicode-normalization",
+    "setup": "scope-admin-only",
+    "method": "GET",
+    "path": "/adm%C4%B1n/secret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-072",
+    "class": "backslash-path",
+    "setup": "scope-admin-only",
+    "method": "GET",
+    "path": "/admin\\secret",
+    "headers": {},
+    "body": null,
+    "note": "URL normalization turns backslash into /admin/secret; scope auth runs (raw Bun routing 404s it instead)",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-073",
+    "class": "semicolon-path-params",
+    "setup": "scope-admin-route",
+    "method": "GET",
+    "path": "/admin;session=valid",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-075",
+    "class": "at-sign-url-confusion",
+    "setup": "scope-admin-only",
+    "method": "GET",
+    "path": "/user@admin/secret",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-076",
+    "class": "query-smuggling-next",
+    "setup": "scope-admin-route",
+    "method": "GET",
+    "path": "/admin?next=/public&role=admin",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-078",
+    "class": "encoded-question-smuggling",
+    "setup": "scope-admin-route",
+    "method": "GET",
+    "path": "/admin%3Fnext=/public",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 404,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-079",
+    "class": "duplicate-auth-comma",
+    "setup": "auth-bearer",
+    "method": "GET",
+    "path": "/admin",
+    "headers": {
+      "authorization": "Bearer good, Bearer bad"
+    },
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-080",
+    "class": "bearer-missing-token",
+    "setup": "auth-bearer",
+    "method": "GET",
+    "path": "/admin",
+    "headers": {
+      "authorization": "Bearer"
+    },
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-083",
+    "class": "bearer-tab-separator",
+    "setup": "auth-bearer",
+    "method": "GET",
+    "path": "/admin",
+    "headers": {
+      "authorization": "Bearer\tgood"
+    },
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-084",
+    "class": "bearer-extra-token",
+    "setup": "auth-bearer",
+    "method": "GET",
+    "path": "/admin",
+    "headers": {
+      "authorization": "Bearer good extra"
+    },
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-085",
+    "class": "basic-auth-scheme",
+    "setup": "auth-bearer",
+    "method": "GET",
+    "path": "/admin",
+    "headers": {
+      "authorization": "Basic dXNlcjpwYXNz"
+    },
+    "body": null,
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-089",
+    "class": "session-duplicate-sid",
+    "setup": "session-account",
+    "method": "GET",
+    "path": "/account",
+    "headers": {
+      "cookie": "sid={{sid}}; sid=bad"
+    },
+    "body": null,
+    "prepare": "login",
+    "note": "one valid + one bogus sid: adopt neither",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-090",
+    "class": "session-duplicate-sid-reverse",
+    "setup": "session-account",
+    "method": "GET",
+    "path": "/account",
+    "headers": {
+      "cookie": "sid=bad; sid={{sid}}"
+    },
+    "body": null,
+    "prepare": "login",
+    "note": "order does not matter: duplicate sid adopts neither",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-091",
+    "class": "session-replay-after-destroy",
+    "setup": "session-account",
+    "method": "GET",
+    "path": "/account",
+    "headers": {
+      "cookie": "sid={{sid}}"
+    },
+    "body": null,
+    "prepare": "login-destroy",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-095",
+    "class": "session-cookie-case-duplicate",
+    "setup": "session-account",
+    "method": "GET",
+    "path": "/account",
+    "headers": {
+      "cookie": "SID={{sid}}; sid=bad"
+    },
+    "body": null,
+    "prepare": "login",
+    "note": "cookie names are case-sensitive; SID= does not authenticate as sid=",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-097",
+    "class": "cookie-path-attribute-injection",
+    "setup": "cookie-set-path",
+    "method": "GET",
+    "path": "/set?path=%3B%20Path%3D%2Fadmin",
+    "headers": {},
+    "body": null,
+    "note": "';' in cookie path is rejected by setCookie",
+    "expect": {
+      "status": 500,
+      "notContains": [
+        "Path=/admin"
+      ],
+      "headersAbsent": [
+        "set-cookie"
+      ]
+    }
+  },
+  {
+    "id": "sec-098",
+    "class": "cookie-domain-attribute-injection",
+    "setup": "cookie-set-domain",
+    "method": "GET",
+    "path": "/set?domain=evil.com%3B%20Domain%3Devil.com",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 500,
+      "notContains": [
+        "Domain=evil.com"
+      ],
+      "headersAbsent": [
+        "set-cookie"
+      ]
+    }
+  },
+  {
+    "id": "sec-099",
+    "class": "cookie-host-prefix-decode",
+    "setup": "session-host-account",
+    "method": "GET",
+    "path": "/account",
+    "headers": {
+      "cookie": "%5F%5FHost-sid={{sid}}"
+    },
+    "body": null,
+    "prepare": "login",
+    "note": "cookie names are not percent-decoded: %5F%5FHost-sid must not alias __Host-sid",
+    "expect": {
+      "status": 401,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-100",
+    "class": "cookie-host-prefix-domain-attr",
+    "setup": "cookie-set-host-domain",
+    "method": "GET",
+    "path": "/set?domain=evil.com",
+    "headers": {},
+    "body": null,
+    "note": "__Host- cookie with a Domain attribute is rejected by setCookie",
+    "expect": {
+      "status": 500,
+      "notContains": [
+        "Domain=evil.com"
+      ],
+      "headersAbsent": [
+        "set-cookie"
+      ]
+    }
+  },
+  {
+    "id": "sec-101",
+    "class": "rate-limit-xff-comma",
+    "setup": "ratelimit",
+    "method": "GET",
+    "path": "/api",
+    "headers": {
+      "x-forwarded-for": "1.2.3.4, 5.6.7.8"
+    },
+    "body": null,
+    "socketIp": "1.2.3.4",
+    "prepare": "exhaust",
+    "expect": {
+      "status": 429,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-102",
+    "class": "rate-limit-duplicate-xff",
+    "setup": "ratelimit",
+    "method": "GET",
+    "path": "/api",
+    "headers": {
+      "x-forwarded-for": "1.2.3.4,5.6.7.8"
+    },
+    "body": null,
+    "socketIp": "1.2.3.4",
+    "prepare": "exhaust",
+    "expect": {
+      "status": 429,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-103",
+    "class": "rate-limit-x-real-ip-collision",
+    "setup": "ratelimit",
+    "method": "GET",
+    "path": "/api",
+    "headers": {
+      "x-forwarded-for": "1.2.3.4",
+      "x-real-ip": "5.6.7.8"
+    },
+    "body": null,
+    "socketIp": "1.2.3.4",
+    "prepare": "exhaust",
+    "expect": {
+      "status": 429,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-104",
+    "class": "rate-limit-ipv6-mapped-collision",
+    "setup": "ratelimit-canonical",
+    "method": "GET",
+    "path": "/api",
+    "headers": {
+      "x-forwarded-for": "::ffff:1.2.3.4"
+    },
+    "body": null,
+    "socketIp": "9.9.9.9",
+    "prepare": "exhaust",
+    "prepareHeaders": {
+      "x-forwarded-for": "1.2.3.4"
+    },
+    "note": "::ffff:1.2.3.4 canonicalizes to the 1.2.3.4 bucket behind clientIp({trustProxy:1})",
+    "expect": {
+      "status": 429,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-105",
+    "class": "rate-limit-unknown-key-collision",
+    "setup": "ratelimit",
+    "method": "GET",
+    "path": "/api",
+    "headers": {},
+    "body": null,
+    "prepare": "exhaust",
+    "note": "no socket IP: everyone shares the 'unknown' bucket, X-Forwarded-Host cannot split it",
+    "expect": {
+      "status": 429,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-106",
+    "class": "rate-limit-forwarded-host-collision",
+    "setup": "ratelimit",
+    "method": "GET",
+    "path": "/api",
+    "headers": {
+      "x-forwarded-host": "evil.example"
+    },
+    "body": null,
+    "prepare": "exhaust",
+    "note": "no socket IP: everyone shares the 'unknown' bucket, X-Forwarded-Host cannot split it",
+    "expect": {
+      "status": 429,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-108",
+    "class": "timeout-compress-invalid-body",
+    "setup": "body-validate-echo",
+    "method": "POST",
+    "path": "/echo",
+    "headers": {
+      "accept-encoding": "gzip",
+      "content-type": "application/json"
+    },
+    "body": "{",
+    "expect": {
+      "status": 400,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-110",
+    "class": "validate-proto-pollution-top",
+    "setup": "body-json-probe",
+    "method": "POST",
+    "path": "/users",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"__proto__\":{\"isAdmin\":true},\"name\":\"x\"}",
+    "note": "payload shape does not pollute Object.prototype through body()+validate()",
+    "expect": {
+      "status": 200,
+      "bodyContains": "polluted=no"
+    }
+  },
+  {
+    "id": "sec-111",
+    "class": "validate-constructor-prototype",
+    "setup": "body-json-probe",
+    "method": "POST",
+    "path": "/users",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"constructor\":{\"prototype\":{\"role\":\"admin\"}}}",
+    "note": "payload shape does not pollute Object.prototype through body()+validate()",
+    "expect": {
+      "status": 200,
+      "bodyContains": "polluted=no"
+    }
+  },
+  {
+    "id": "sec-112",
+    "class": "validate-nested-proto-pollution",
+    "setup": "body-json-probe",
+    "method": "POST",
+    "path": "/users",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"profile\":{\"__proto__\":{\"role\":\"admin\"}}}",
+    "note": "payload shape does not pollute Object.prototype through body()+validate()",
+    "expect": {
+      "status": 200,
+      "bodyContains": "polluted=no"
+    }
+  },
+  {
+    "id": "sec-113",
+    "class": "validate-array-proto-pollution",
+    "setup": "body-json-probe",
+    "method": "POST",
+    "path": "/users",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"roles\":[{\"__proto__\":{\"admin\":true}}]}",
+    "note": "payload shape does not pollute Object.prototype through body()+validate()",
+    "expect": {
+      "status": 200,
+      "bodyContains": "polluted=no"
+    }
+  },
+  {
+    "id": "sec-114",
+    "class": "validate-query-proto-pollution",
+    "setup": "query-probe",
+    "method": "GET",
+    "path": "/users?__proto__[role]=admin",
+    "headers": {},
+    "body": null,
+    "expect": {
+      "status": 200,
+      "bodyContains": "polluted=no"
+    }
+  },
+  {
+    "id": "sec-115",
+    "class": "validate-prototype-key",
+    "setup": "body-json-probe",
+    "method": "POST",
+    "path": "/users",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"prototype\":{\"role\":\"admin\"}}",
+    "note": "payload shape does not pollute Object.prototype through body()+validate()",
+    "expect": {
+      "status": 200,
+      "bodyContains": "polluted=no"
+    }
+  },
+  {
+    "id": "sec-116",
+    "class": "validate-tostring-pollution",
+    "setup": "body-json-probe",
+    "method": "POST",
+    "path": "/users",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"toString\":{\"role\":\"admin\"}}",
+    "note": "payload shape does not pollute Object.prototype through body()+validate()",
+    "expect": {
+      "status": 200,
+      "bodyContains": "polluted=no"
+    }
+  },
+  {
+    "id": "sec-117",
+    "class": "chunked-body-limit-after-buffer",
+    "setup": "body-limit",
+    "method": "POST",
+    "path": "/upload",
+    "headers": {
+      "transfer-encoding": "chunked",
+      "content-type": "text/plain"
+    },
+    "body": "012345678901234567890123456789",
+    "chunkSize": 30,
+    "note": "single oversized chunk is rejected on cumulative bytes",
+    "expect": {
+      "status": 413,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  },
+  {
+    "id": "sec-120",
+    "class": "csrf-origin-null-referer",
+    "setup": "csrf-allowlist",
+    "method": "POST",
+    "path": "/transfer",
+    "headers": {
+      "origin": "null",
+      "referer": "https://evil.example",
+      "cookie": "csrf=token",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "note": "Origin: null decides; a Referer cannot rescue it",
+    "expect": {
+      "status": 403,
+      "notContains": [
+        "SECRET_DATA"
+      ]
+    }
+  }
+]

@@ -13,7 +13,7 @@ async function withApp<State>(app: App<State>, fn: (base: string) => Promise<voi
 function collect() {
   const entries: LogEntry[] = []
   const app = createApp<{ requestId: string }>()
-    .use(logger({ sink: (e) => entries.push(e) }))
+    .use(logger({ sink: (e) => { entries.push(e) } }))
   return { entries, app }
 }
 
