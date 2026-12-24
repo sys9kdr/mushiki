@@ -427,7 +427,7 @@ describe("types", () => {
 
 describe("server exposure", () => {
   test("handler receives the Bun server in ctx", async () => {
-    const app = createApp().get("/", ({ server }) => Response.json({ hasServer: !!server, port: server.port }))
+    const app = createApp().get("/", ({ server }) => Response.json({ hasServer: !!server, port: server?.port }))
     const base = await start(app)
     const body = (await (await fetch(base + "/")).json()) as { hasServer: boolean; port: number }
     expect(body.hasServer).toBe(true)
@@ -437,7 +437,7 @@ describe("server exposure", () => {
   test("middleware can use server.requestIP", async () => {
     const app = createApp()
       .use((ctx, next) => {
-        const ip = ctx.server.requestIP(ctx.req)
+        const ip = ctx.server?.requestIP(ctx.req)
         return next(ctx)
       })
       .get("/", () => new Response("ok"))
@@ -462,7 +462,7 @@ describe("websocket", () => {
     const app = createApp()
       .websocket({ message(ws, msg) { ws.send(`echo:${msg}`) } })
       .get("/chat", ({ server, req }) =>
-        server.upgrade(req) ? new Response(null, { status: 101 }) : new Response("fail", { status: 400 }),
+        server?.upgrade(req) ? new Response(null, { status: 101 }) : new Response("fail", { status: 400 }),
       )
     const cfg = app.toBun()
     expect(cfg.websocket).toBeDefined()

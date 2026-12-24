@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { memoryStore, rateLimit } from "../index.ts"
 
-function makeCtx(headers?: HeadersInit): any {
+function makeCtx(headers?: RequestInit["headers"]): any {
   const init = headers === undefined ? undefined : { headers }
   return { req: new Request("http://x/", init), params: {}, state: {} }
 }
@@ -157,7 +157,7 @@ describe("rate-limit oracle", () => {
       { "x-forwarded-for": "" },
       { "x-forwarded-for": "   " },
       { "x-forwarded-for": ", 1.2.3.4" },
-    ] as HeadersInit[]) {
+    ] as RequestInit["headers"][]) {
       expect((await mw(makeCtx(headers), okNext)).status).toBe(429)
     }
   })

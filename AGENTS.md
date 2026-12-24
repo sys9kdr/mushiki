@@ -16,9 +16,16 @@ Node.js dependencies.
 
 ## Commands
 
-- `bun test` — full test suite (113 tests)
+- `bun run verify` — typecheck + type tests + full test suite + smoke (use before commit)
+- `bun run verify:coverage` — `verify` + coverage ratchet gate
+- `bun test` — full test suite (910 tests)
 - `bunx tsc --noEmit` — typecheck (TS 7, must be clean)
-- `bun run examples/smoke.ts` — end-to-end smoke check
+- `bun run test:types` — type-level tests (`test-d/`)
+- `bun run coverage:gate` — coverage ratchet (floors in `coverage.json`)
+- `bun run mutation` — mutation testing harness (`scripts/mutation.ts`)
+- `bun run bench` — in-process dispatch/benchmark scenarios
+- `bun run smoke` — end-to-end smoke check
+- `bun run hooks:install` — enable `.githooks/` (pre-commit + pre-push)
 - `bun run bench/profile.ts [mode]` — perf harness with heap tracking
   (`bare|middleware|helmet|logger|logger-batch|logger-sample`)
 

@@ -324,7 +324,7 @@ describe("compress boundaries", () => {
 const enc = new TextEncoder()
 const dec = new TextDecoder()
 
-function makeCtx(headers: HeadersInit = {}) {
+function makeCtx(headers: RequestInit["headers"] = {}) {
   return {
     req: new Request("http://localhost/test", { headers }),
     params: {},
@@ -332,7 +332,10 @@ function makeCtx(headers: HeadersInit = {}) {
   }
 }
 
-function textRes(body: string, init: ResponseInit = {}) {
+function textRes(
+  body: string,
+  init: Omit<ResponseInit, "headers"> & { headers?: RequestInit["headers"] } = {},
+) {
   const headers = new Headers(init.headers)
   if (!headers.has("content-type")) headers.set("content-type", "text/plain")
   return new Response(body, { ...init, headers })

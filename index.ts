@@ -876,10 +876,11 @@ function invokeRouteValue(
   req: Request,
 ): Response | Promise<Response> {
   if (typeof value === "function") return value(req)
-  if (value instanceof Response) return value.clone()
+  if (value instanceof Response) return value.clone() as Response
   if (value instanceof Blob) return new Response(value as Bun.BunFile)
   throw new Error("Static HTMLBundle routes are not supported by app.request()")
 }
+
 
 /**
  * Bun strips HEAD response bodies on the wire while preserving headers,

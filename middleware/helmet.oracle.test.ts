@@ -4,7 +4,7 @@ import { helmet } from "../index.ts"
 describe("helmet oracle", () => {
   const makeCtx = () => ({ req: new Request("http://x/"), params: {}, state: {} }) as any
 
-  async function apply(options: any, response: Response = new Response("ok")) {
+  async function apply(options?: any, response: Response = new Response("ok")) {
     const mw = helmet(options)
     return await mw(makeCtx(), async () => response)
   }

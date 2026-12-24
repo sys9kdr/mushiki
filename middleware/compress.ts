@@ -125,7 +125,7 @@ function singleShot(bytes: Uint8Array): ReadableStream<Uint8Array> {
 
 function bufferedThenRest(
   prefix: Uint8Array[],
-  reader: ReadableStreamDefaultReader<Uint8Array>,
+  reader: any,
 ): ReadableStream<Uint8Array> {
   let i = 0
   return new ReadableStream<Uint8Array>({

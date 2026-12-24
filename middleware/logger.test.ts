@@ -13,7 +13,7 @@ async function withApp<State>(app: App<State>, fn: (base: string) => Promise<voi
 function collect() {
   const entries: LogEntry[] = []
   const app = createApp<{ requestId: string }>()
-    .use(logger({ sink: (e) => entries.push(e) }))
+    .use(logger({ sink: (e) => { entries.push(e) } }))
   return { entries, app }
 }
 
@@ -108,7 +108,7 @@ describe("logger", () => {
   test("sampleErrors logs errors even when unsampled", async () => {
     const entries: LogEntry[] = []
     const app = createApp()
-      .use(logger({ sample: 0, sink: (e) => entries.push(e) }))
+      .use(logger({ sample: 0, sink: (e) => { entries.push(e) } }))
       .get("/ok", () => new Response("ok"))
       .get("/bad", () => new Response("nope", { status: 500 }))
     await withApp(app, async (base) => {

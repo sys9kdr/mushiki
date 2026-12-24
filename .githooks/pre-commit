@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+bun run typecheck
+bun run test:types
+bun test
