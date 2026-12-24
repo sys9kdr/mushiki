@@ -23,6 +23,8 @@
     "bench:throughput": "bun run bench/throughput.ts",
     "bench:handler": "bun run bench/handler.ts",
     "bench:oha": "bash bench/run.sh",
+    "aot:build": "bun compile --no-script --trim --minify --outfile=dist/seiro-server examples/dev.ts && bun compile --no-script --trim --minify --outfile=dist/seiro-smoke examples/smoke.ts",
+    "aot:smoke": "bun compile --no-script --trim --minify --outfile=dist/seiro-smoke examples/smoke.ts && ./dist/seiro-smoke",
     "bench:prof": "bun run bench/profile.ts",
     "prof:cpu": "bun --cpu-prof-md --cpu-prof-dir=. bench/profile.ts",
     "prof:heap": "bun --heap-prof-md --heap-prof-dir=. bench/profile.ts"

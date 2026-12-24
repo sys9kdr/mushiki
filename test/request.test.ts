@@ -189,15 +189,15 @@ describe("app.request matching beyond the generated table", () => {
     expectStatus(await spaced.request("/a%20b"), 404)
   })
 
-  test("malformed percent escapes in params decode lossily, like Bun", async () => {
+  test("malformed percent escapes in params stay literal, like Bun 1.5", async () => {
     const app = createApp().get("/u/:id", ({ params }) =>
       Response.json({ id: params.id }),
     )
-    await expectJson(await app.request("/u/%zz"), { id: "�" })
-    await expectJson(await app.request("/u/%2"), { id: "�2" })
-    await expectJson(await app.request("/u/%"), { id: "�" })
+    await expectJson(await app.request("/u/%zz"), { id: "%zz" })
+    await expectJson(await app.request("/u/%2"), { id: "%2" })
+    await expectJson(await app.request("/u/%"), { id: "%" })
     await expectJson(await app.request("/u/%C3%28"), { id: "�(" })
-    await expectJson(await app.request("/u/%41%zz%42"), { id: "A�B" })
+    await expectJson(await app.request("/u/%41%zz%42"), { id: "A%zzB" })
     await expectJson(await app.request("/u/a+b"), { id: "a+b" })
   })
 

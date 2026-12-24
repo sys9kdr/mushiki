@@ -24,17 +24,28 @@ export function authenticate<User = unknown>(
 ): Middleware<AuthState<User>> {
   const { getToken = bearerToken, unauthorized = defaultUnauthorized } = options
 
-  return async (ctx, next) => {
-    const token = getToken(ctx.req)
-    if (!token) return unauthorized()
+  return (ctx, next) => {
+    try {
+      const token = getToken(ctx.req)
+      if (!token) return unauthorized()
 
-    // Contract: an invalid token is signalled by returning null/undefined.
-    // A throwing verify() is a server-side failure and propagates as a 500.
-    const user = await verify(token, ctx.req)
-    if (user === null || user === undefined) return unauthorized()
+      // Contract: an invalid token is signalled by returning null/undefined.
+      // A throwing verify() is a server-side failure and propagates as a 500.
+      const user = verify(token, ctx.req)
+      if (isThenable(user)) {
+        return Promise.resolve(user).then((resolved) => {
+          if (resolved === null || resolved === undefined) return unauthorized()
+          ctx.state.user = resolved
+          return next(ctx)
+        })
+      }
+      if (user === null || user === undefined) return unauthorized()
 
-    ctx.state.user = user
-    return next(ctx)
+      ctx.state.user = user
+      return next(ctx)
+    } catch (error) {
+      return Promise.reject(error)
+    }
   }
 }
 
@@ -52,15 +63,31 @@ export function authorize(
     forbidden = () => new Response("Forbidden", { status: 403 }),
   } = options
 
-  return async (ctx, next) => {
-    // null is "no authenticated user" just like undefined (optional-auth
-    // middleware commonly sets state.user = null for anonymous requests).
-    if (ctx.state.user === null || ctx.state.user === undefined) {
-      return unauthorized()
+  return (ctx, next) => {
+    try {
+      // null is "no authenticated user" just like undefined (optional-auth
+      // middleware commonly sets state.user = null for anonymous requests).
+      if (ctx.state.user === null || ctx.state.user === undefined) {
+        return unauthorized()
+      }
+      const allowed = check(ctx.state.user)
+      if (isThenable(allowed)) {
+        return Promise.resolve(allowed).then((ok) => (ok ? next(ctx) : forbidden()))
+      }
+      if (!allowed) return forbidden()
+      return next(ctx)
+    } catch (error) {
+      return Promise.reject(error)
     }
-    if (!(await check(ctx.state.user))) return forbidden()
-    return next(ctx)
   }
+}
+
+function isThenable(value: unknown): value is PromiseLike<any> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  )
 }
 
 function bearerToken(req: Request): string | null {

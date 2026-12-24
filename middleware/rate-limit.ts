@@ -1,9 +1,9 @@
-import type { Middleware } from "../index.ts"
+import type { Context, Middleware, Next } from "../index.ts"
 
 export type RateLimitBucket = { count: number; resetAt: number }
 
 export type RateLimitStore = {
-  incr: (key: string, windowMs: number) => Promise<RateLimitBucket>
+  incr: (key: string, windowMs: number) => RateLimitBucket | Promise<RateLimitBucket>
 }
 
 export type MemoryStoreOptions = {
@@ -30,7 +30,7 @@ export function memoryStore(options: MemoryStoreOptions = {}): RateLimitStore {
   }
 
   return {
-    async incr(key, windowMs) {
+    incr(key, windowMs) {
       const now = Date.now()
       // Bound memory: expired buckets for keys that never return would
       // otherwise accumulate forever (keys are client-influenced).
@@ -133,14 +133,32 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
     throw new TypeError("rateLimit store must have an incr function")
   }
 
-  return async (ctx, next) => {
-    if (skip && (await skip(ctx))) return next(ctx)
+  const limitString = String(limit)
 
-    const rawKey = key(ctx)
-    if (typeof rawKey !== "string") {
-      throw new TypeError("rateLimit key must return a string")
+  const applyHeaders = (
+    res: Response,
+    limited: boolean,
+    remaining: number,
+    resetInSeconds: number,
+  ): Response => {
+    if (!(res instanceof Response)) {
+      throw new TypeError("rateLimit downstream/onLimit must return a Response")
     }
-    const bucket = await store.incr(storeKey(prefix, rawKey), windowMs)
+    const headers = new Headers(res.headers)
+    headers.set("x-ratelimit-limit", limitString)
+    headers.set("x-ratelimit-remaining", String(remaining))
+    headers.set("x-ratelimit-reset", String(resetInSeconds))
+    if (limited && !headers.has("retry-after")) {
+      headers.set("retry-after", String(resetInSeconds))
+    }
+    return cloneWithHeaders(res, headers)
+  }
+
+  const handleBucket = (
+    ctx: Context,
+    next: Next,
+    bucket: RateLimitBucket,
+  ): Response | Promise<Response> => {
     if (
       !bucket ||
       !Number.isFinite(bucket.count) ||
@@ -152,30 +170,65 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
     const remaining = Math.max(0, limit - count)
     const resetInSeconds = Math.max(0, Math.ceil((resetAt - Date.now()) / 1000))
 
-    const applyHeaders = (res: Response, limited: boolean) => {
-      if (!(res instanceof Response)) {
-        throw new TypeError("rateLimit downstream/onLimit must return a Response")
-      }
-      const headers = new Headers(res.headers)
-      headers.set("x-ratelimit-limit", String(limit))
-      headers.set("x-ratelimit-remaining", String(remaining))
-      headers.set("x-ratelimit-reset", String(resetInSeconds))
-      if (limited && !headers.has("retry-after")) {
-        headers.set("retry-after", String(resetInSeconds))
-      }
-      return cloneWithHeaders(res, headers)
-    }
-
     if (count > limit) {
       const info: RateLimitInfo = { limit, remaining, resetAt, resetInSeconds }
-      return applyHeaders(await onLimit(ctx, info), true)
+      const out = onLimit(ctx, info)
+      if (isThenable(out)) {
+        return Promise.resolve(out).then((res) =>
+          applyHeaders(res, true, remaining, resetInSeconds),
+        )
+      }
+      return applyHeaders(out, true, remaining, resetInSeconds)
     }
 
     const out = next(ctx)
-    const apply = (res: Response) => applyHeaders(res, false)
-    if (out instanceof Promise) return out.then(apply)
-    return apply(out)
+    if (out instanceof Promise) {
+      return out.then((res) => applyHeaders(res, false, remaining, resetInSeconds))
+    }
+    return applyHeaders(out, false, remaining, resetInSeconds)
   }
+
+  const continueRequest = (
+    ctx: Context,
+    next: Next,
+  ): Response | Promise<Response> => {
+    const rawKey = key(ctx)
+    if (typeof rawKey !== "string") {
+      throw new TypeError("rateLimit key must return a string")
+    }
+    const result = store.incr(storeKey(prefix, rawKey), windowMs)
+    if (isThenable(result)) {
+      return Promise.resolve(result).then((bucket) => handleBucket(ctx, next, bucket))
+    }
+    return handleBucket(ctx, next, result)
+  }
+
+  return (ctx, next) => {
+    try {
+      if (skip !== undefined) {
+        const skipped = skip(ctx)
+        if (isThenable(skipped)) {
+          return Promise.resolve(skipped).then((shouldSkip) =>
+            shouldSkip ? next(ctx) : continueRequest(ctx, next),
+          )
+        }
+        if (skipped) return next(ctx)
+      }
+      return continueRequest(ctx, next)
+    } catch (error) {
+      // The original async middleware turned synchronous throws into
+      // rejections; keep that contract for callers using `.rejects`.
+      return Promise.reject(error)
+    }
+  }
+}
+
+function isThenable<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as PromiseLike<T>).then === "function"
+  )
 }
 
 function ipKey(req: Request): string {

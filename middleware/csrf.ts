@@ -73,16 +73,44 @@ export function csrf(options: CsrfOptions = {}): Middleware {
   }
   const allowed = new Set(allowedOrigins)
 
-  return async (ctx, next) => {
-    if (SAFE_METHODS.has(ctx.req.method.toUpperCase())) return next(ctx)
-    if (isAllowed(ctx.req, allowed, allowMissingOrigin, allowSameSite)) return next(ctx)
+  return (ctx, next) => {
+    try {
+      const method = ctx.req.method
+      if (
+        method === "GET" ||
+        method === "HEAD" ||
+        method === "OPTIONS" ||
+        SAFE_METHODS.has(method.toUpperCase())
+      ) {
+        return next(ctx)
+      }
+      if (isAllowed(ctx.req, allowed, allowMissingOrigin, allowSameSite)) return next(ctx)
 
-    const response = await onForbidden(ctx)
-    if (!(response instanceof Response)) {
-      throw new TypeError("csrf onForbidden must return a Response")
+      const response = onForbidden(ctx)
+      if (isThenable(response)) {
+        return Promise.resolve(response).then((resolved) => {
+          if (!(resolved instanceof Response)) {
+            throw new TypeError("csrf onForbidden must return a Response")
+          }
+          return resolved
+        })
+      }
+      if (!(response instanceof Response)) {
+        throw new TypeError("csrf onForbidden must return a Response")
+      }
+      return response
+    } catch (error) {
+      return Promise.reject(error)
     }
-    return response
   }
+}
+
+function isThenable(value: unknown): value is PromiseLike<any> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  )
 }
 
 function isAllowed(

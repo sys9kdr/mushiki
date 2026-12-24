@@ -1,4 +1,4 @@
-import type { Middleware } from "../index.ts"
+import type { Context, Middleware, Next } from "../index.ts"
 
 export type BodyState = { body?: any }
 
@@ -16,7 +16,7 @@ export function body(options: BodyParserOptions = {}): Middleware<BodyState> {
     throw new TypeError("body limit must be a non-negative number")
   }
 
-  return async (ctx, next) => {
+  return (ctx, next) => {
     const req = ctx.req
 
     if (!req.body) {
@@ -44,29 +44,40 @@ export function body(options: BodyParserOptions = {}): Middleware<BodyState> {
 
     // Enforce the limit while reading: a chunked body without
     // Content-Length must not be buffered in full before rejection.
-    let buffer: Uint8Array
-    try {
-      const read = await readLimited(req.body, limit)
-      if (read === null) return tooLarge()
-      buffer = read
-    } catch {
-      // Locked/aborted body stream.
-      return invalid()
-    }
+    return readBody(ctx, next, req.body, essence, charset, limit)
+  }
+}
 
-    if (buffer.byteLength === 0) {
-      ctx.state.body = undefined
-      return next(ctx)
-    }
+async function readBody<State>(
+  ctx: Context<State>,
+  next: Next<State>,
+  stream: ReadableStream<Uint8Array>,
+  essence: string,
+  charset: string | undefined,
+  limit: number,
+): Promise<Response> {
+  let buffer: Uint8Array
+  try {
+    const read = await readLimited(stream, limit)
+    if (read === null) return tooLarge()
+    buffer = read
+  } catch {
+    // Locked/aborted body stream.
+    return invalid()
+  }
 
-    try {
-      ctx.state.body = parse(buffer, essence, charset)
-    } catch {
-      return invalid()
-    }
-
+  if (buffer.byteLength === 0) {
+    ;(ctx.state as BodyState).body = undefined
     return next(ctx)
   }
+
+  try {
+    ;(ctx.state as BodyState).body = parse(buffer, essence, charset)
+  } catch {
+    return invalid()
+  }
+
+  return next(ctx)
 }
 
 async function readLimited(
@@ -74,8 +85,21 @@ async function readLimited(
   limit: number,
 ): Promise<Uint8Array | null> {
   const reader = stream.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
+  const first = await reader.read()
+  if (first.done) return new Uint8Array(0)
+  if (first.value.byteLength > limit) {
+    await reader.cancel().catch(() => {})
+    return null
+  }
+  const second = await reader.read()
+  if (second.done) return first.value
+
+  const chunks: Uint8Array[] = [first.value, second.value]
+  let total = first.value.byteLength + second.value.byteLength
+  if (total > limit) {
+    await reader.cancel().catch(() => {})
+    return null
+  }
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break
@@ -96,18 +120,25 @@ async function readLimited(
 }
 
 function parseContentType(contentType: string): { essence: string; charset?: string } {
-  const [type, ...params] = contentType.split(";")
-  let charset: string | undefined
-  for (const param of params) {
-    const eq = param.indexOf("=")
-    if (eq === -1) continue
-    if (param.slice(0, eq).trim().toLowerCase() === "charset") {
-      charset = param.slice(eq + 1).trim().replace(/^"|"$/g, "")
-    }
-  }
+  if (contentType === "application/json") return { essence: "application/json" }
+  const semi = contentType.indexOf(";")
+  if (semi === -1) return { essence: contentType.trim().toLowerCase() }
   // Media type tokens are case-insensitive and parameters are not part of
   // the type (RFC 9110 §8.3.1), so match on the essence only.
-  return { essence: (type ?? "").trim().toLowerCase(), charset }
+  const essence = contentType.slice(0, semi).trim().toLowerCase()
+  let charset: string | undefined
+  let i = semi + 1
+  while (i < contentType.length) {
+    let next = contentType.indexOf(";", i)
+    if (next === -1) next = contentType.length
+    const param = contentType.slice(i, next)
+    const eq = param.indexOf("=")
+    if (eq !== -1 && param.slice(0, eq).trim().toLowerCase() === "charset") {
+      charset = param.slice(eq + 1).trim().replace(/^"|"$/g, "")
+    }
+    i = next + 1
+  }
+  return { essence, charset }
 }
 
 function parse(buffer: Uint8Array, essence: string, charset?: string): unknown {
@@ -124,13 +155,17 @@ function parse(buffer: Uint8Array, essence: string, charset?: string): unknown {
       // Object.prototype and the duplicate branch would assign to it.
       const existing = Object.hasOwn(out, key) ? out[key] : undefined
       if (existing === undefined) {
-        // defineProperty so "__proto__" becomes an own property.
-        Object.defineProperty(out, key, {
-          value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        })
+        if (key === "__proto__") {
+          // defineProperty so "__proto__" becomes an own property.
+          Object.defineProperty(out, key, {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          })
+        } else {
+          out[key] = value
+        }
       } else if (Array.isArray(existing)) {
         existing.push(value)
       } else {
@@ -143,12 +178,19 @@ function parse(buffer: Uint8Array, essence: string, charset?: string): unknown {
   return decode(buffer, charset ?? "utf-8")
 }
 
+const decoders = new Map<string, TextDecoder>()
+
 function decode(buffer: Uint8Array, label: string): string {
-  // The label is a client-supplied charset: unknown labels must throw
-  // here (the caller maps that to 400), so cast past the lib type that
-  // only lists known encodings.
-  const encoding = label as ConstructorParameters<typeof TextDecoder>[0]
-  return new TextDecoder(encoding, { fatal: true }).decode(buffer)
+  let decoder = decoders.get(label)
+  if (!decoder) {
+    // The label is a client-supplied charset: unknown labels must throw
+    // here (the caller maps that to 400), so cast past the lib type that
+    // only lists known encodings.
+    const encoding = label as ConstructorParameters<typeof TextDecoder>[0]
+    decoder = new TextDecoder(encoding, { fatal: true })
+    if (decoders.size < 16) decoders.set(label, decoder)
+  }
+  return decoder.decode(buffer)
 }
 
 function invalid() {

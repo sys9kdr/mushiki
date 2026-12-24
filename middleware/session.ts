@@ -1,5 +1,5 @@
 import type { Middleware } from "../index.ts"
-import { parseCookies, setCookie, type SetCookieOptions } from "./cookie.ts"
+import { getCookie, setCookie, type SetCookieOptions } from "./cookie.ts"
 
 export type SessionData = Record<string, unknown>
 
@@ -147,11 +147,17 @@ export type SessionOptions<Data extends SessionData = SessionData> = {
 const ID_BYTES = 32
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const UTF8 = new TextEncoder()
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+const BASE64URL_DECODE = new Uint8Array(256).fill(255)
+for (let i = 0; i < BASE64URL_ALPHABET.length; i++) {
+  BASE64URL_DECODE[BASE64URL_ALPHABET.charCodeAt(i)] = i
+}
 
 /**
  * Cookie session middleware: the cookie carries only a signed opaque id
- * (`id.base64url(HMAC-SHA256(secret, id))`, WebCrypto), data lives in the
- * store. A missing, tampered, expired, or unknown id silently starts a
+ * (`id.base64url(HMAC-SHA256(secret, id))`), data lives in the store. A
+ * missing, tampered, expired, or unknown id silently starts a
  * fresh anonymous session — never an error, and never adopts a
  * client-chosen id (fixation).
  *
@@ -211,41 +217,31 @@ export function session<Data extends SessionData = SessionData>(
   // request (SameSite=None without Secure, __Host-/__Secure- prefixes).
   setCookie(new Response(null), name, "probe", cookieOptions)
 
-  const keyPromises = secrets.map((secret) =>
-    crypto.subtle.importKey(
-      "raw",
-      new TextEncoder().encode(secret),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign", "verify"],
-    ),
+  // Pre-keyed SHA-256 HMAC hashers. copy() gives each sign/verify its own
+  // state without re-importing the key; output is identical to WebCrypto
+  // HMAC-SHA256, so existing signed cookies verify unchanged.
+  const secretHashers = secrets.map(
+    (secret) => new Bun.CryptoHasher("sha256", UTF8.encode(secret)),
   )
 
-  const sign = async (id: string): Promise<string> => {
-    const signature = await crypto.subtle.sign(
-      "HMAC",
-      await keyPromises[0]!,
-      new TextEncoder().encode(id),
-    )
-    return `${id}.${base64UrlEncode(new Uint8Array(signature))}`
+  const sign = (id: string): string => {
+    const hasher = secretHashers[0]!.copy()
+    hasher.update(id)
+    return `${id}.${base64UrlEncode(hasher.digest())}`
   }
 
-  /** Returns which secret verified, or -1. */
-  const verify = async (value: string): Promise<{ id: string; secretIndex: number } | null> => {
+  /** Returns which secret verified, or null. */
+  const verify = (value: string): { id: string; secretIndex: number } | null => {
     const dot = value.lastIndexOf(".")
     if (dot === -1) return null
     const id = value.slice(0, dot)
     if (!ID_PATTERN.test(id)) return null
     const signature = base64UrlDecode(value.slice(dot + 1))
     if (!signature || signature.length !== 32) return null
-    for (let i = 0; i < keyPromises.length; i++) {
-      const ok = await crypto.subtle.verify(
-        "HMAC",
-        await keyPromises[i]!,
-        signature.buffer as ArrayBuffer,
-        new TextEncoder().encode(id),
-      )
-      if (ok) return { id, secretIndex: i }
+    for (let i = 0; i < secretHashers.length; i++) {
+      const hasher = secretHashers[i]!.copy()
+      hasher.update(id)
+      if (timingSafeEqual(hasher.digest(), signature)) return { id, secretIndex: i }
     }
     return null
   }
@@ -278,7 +274,9 @@ export function session<Data extends SessionData = SessionData>(
 
   return async (ctx, next) => {
     const now = Date.now()
-    let id = newSessionId()
+    // Mint a fresh id only when no valid cookie session is adopted (or
+    // regenerate() is called), avoiding random+encode on every verified hit.
+    let id = ""
     let data = {} as Data
     let isNew = true
     let expiresAt = now + maxAge * 1000
@@ -290,12 +288,9 @@ export function session<Data extends SessionData = SessionData>(
     // one) are ambiguous: adopt neither, start fresh. This blocks
     // session fixation/hijack via cookie tossing at the cost of a
     // fresh anonymous session while the duplicate persists.
-    const cookieValue =
-      countCookieOccurrences(cookieHeader, name) > 1
-        ? undefined
-        : parseCookies(cookieHeader)[name]
+    const cookieValue = getCookie(cookieHeader, name)
     if (cookieValue) {
-      const verified = await verify(cookieValue)
+      const verified = verify(cookieValue)
       if (verified && isTombstoned(verified.id)) {
         await store.destroy(verified.id)
       } else if (verified) {
@@ -312,6 +307,7 @@ export function session<Data extends SessionData = SessionData>(
         }
       }
     }
+    if (id === "") id = newSessionId()
 
     const snapshot = cloneSessionData(data)
     let destroyed = false
@@ -369,7 +365,7 @@ export function session<Data extends SessionData = SessionData>(
     if (!shouldSave) {
       // Still migrate a cookie signed under a rotated-out secret.
       if (verifiedUnderOldSecret) {
-        return appendCookie(response, name, await sign(id), {
+        return appendCookie(response, name, sign(id), {
           ...cookieOptions,
           maxAge: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
         })
@@ -387,7 +383,7 @@ export function session<Data extends SessionData = SessionData>(
 
     const issueCookie = isNew || regenerated || rolling || verifiedUnderOldSecret
     if (!issueCookie) return response
-    return appendCookie(response, name, await sign(id), {
+    return appendCookie(response, name, sign(id), {
       ...cookieOptions,
       maxAge: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
     })
@@ -395,7 +391,7 @@ export function session<Data extends SessionData = SessionData>(
 }
 
 function assertSecret(secret: unknown): void {
-  if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32) {
+  if (typeof secret !== "string" || UTF8.encode(secret).length < 32) {
     throw new TypeError(
       "session secret must be at least 32 bytes; generate a random one and load it from the environment",
     )
@@ -410,31 +406,76 @@ function newSessionId(): string {
   return base64UrlEncode(crypto.getRandomValues(new Uint8Array(ID_BYTES)))
 }
 
+function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!
+  return diff === 0
+}
+
 function base64UrlEncode(bytes: Uint8Array): string {
-  let binary = ""
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
+  const length = bytes.length
+  if (length === 0) return ""
+  const out = new Array<string>(Math.ceil((length * 4) / 3))
+  let o = 0
+  let i = 0
+  const full = length - (length % 3)
+  for (; i < full; i += 3) {
+    const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!
+    out[o++] = BASE64URL_ALPHABET[(n >>> 18) & 63]!
+    out[o++] = BASE64URL_ALPHABET[(n >>> 12) & 63]!
+    out[o++] = BASE64URL_ALPHABET[(n >>> 6) & 63]!
+    out[o++] = BASE64URL_ALPHABET[n & 63]!
+  }
+  const rem = length - full
+  if (rem === 1) {
+    const n = bytes[full]!
+    out[o++] = BASE64URL_ALPHABET[n >>> 2]!
+    out[o++] = BASE64URL_ALPHABET[(n & 3) << 4]!
+  } else if (rem === 2) {
+    const n = (bytes[full]! << 8) | bytes[full + 1]!
+    out[o++] = BASE64URL_ALPHABET[n >>> 10]!
+    out[o++] = BASE64URL_ALPHABET[(n >>> 4) & 63]!
+    out[o++] = BASE64URL_ALPHABET[(n & 15) << 2]!
+  }
+  return out.join("")
 }
 
 function base64UrlDecode(value: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null
-  try {
-    const base64 = value.replaceAll("-", "+").replaceAll("_", "/")
-    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="))
-    return Uint8Array.from(binary, (char) => char.charCodeAt(0))
-  } catch {
-    return null
+  const length = value.length
+  // Reject empty, invalid length (1 leftover char), and non-base64url bytes.
+  if (length === 0 || (length & 3) === 1) return null
+  const out = new Uint8Array(Math.floor((length * 3) / 4))
+  let i = 0
+  let o = 0
+  while (i + 4 <= length) {
+    const c0 = BASE64URL_DECODE[value.charCodeAt(i)] ?? 255
+    const c1 = BASE64URL_DECODE[value.charCodeAt(i + 1)] ?? 255
+    const c2 = BASE64URL_DECODE[value.charCodeAt(i + 2)] ?? 255
+    const c3 = BASE64URL_DECODE[value.charCodeAt(i + 3)] ?? 255
+    if ((c0 | c1 | c2 | c3) === 255) return null
+    const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3
+    out[o++] = n >>> 16
+    out[o++] = (n >>> 8) & 255
+    out[o++] = n & 255
+    i += 4
   }
-}
-
-function countCookieOccurrences(header: string | null, name: string): number {
-  if (!header) return 0
-  let count = 0
-  for (const part of header.split(";")) {
-    const idx = part.indexOf("=")
-    if (idx !== -1 && part.slice(0, idx).trim() === name) count++
+  const rem = length - i
+  if (rem === 2) {
+    const c0 = BASE64URL_DECODE[value.charCodeAt(i)] ?? 255
+    const c1 = BASE64URL_DECODE[value.charCodeAt(i + 1)] ?? 255
+    if ((c0 | c1) === 255) return null
+    out[o++] = (c0 << 2) | (c1 >>> 4)
+  } else if (rem === 3) {
+    const c0 = BASE64URL_DECODE[value.charCodeAt(i)] ?? 255
+    const c1 = BASE64URL_DECODE[value.charCodeAt(i + 1)] ?? 255
+    const c2 = BASE64URL_DECODE[value.charCodeAt(i + 2)] ?? 255
+    if ((c0 | c1 | c2) === 255) return null
+    const n = (c0 << 12) | (c1 << 6) | c2
+    out[o++] = n >>> 10
+    out[o++] = (n >>> 2) & 255
   }
-  return count
+  return out
 }
 
 function cloneSessionData<T>(data: T): T {

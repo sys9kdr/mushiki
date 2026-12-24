@@ -53,8 +53,18 @@ const MUTANTS: Mutant[] = [
   {
     id: "M02",
     file: "middleware/auth.ts",
-    find: "if (!(await check(ctx.state.user))) return forbidden()",
-    replace: "if (await check(ctx.state.user)) return forbidden()",
+    find: [
+      "      if (isThenable(allowed)) {",
+      "        return Promise.resolve(allowed).then((ok) => (ok ? next(ctx) : forbidden()))",
+      "      }",
+      "      if (!allowed) return forbidden()",
+    ].join("\n"),
+    replace: [
+      "      if (isThenable(allowed)) {",
+      "        return Promise.resolve(allowed).then((ok) => (ok ? forbidden() : next(ctx)))",
+      "      }",
+      "      if (allowed) return forbidden()",
+    ].join("\n"),
     why: "Inverts the authorization decision, allowing forbidden users and blocking allowed ones.",
     killedBy: "authz denies forbidden role with 403",
     adapted: "authorize() takes a check(user) callback, not auth.authorize(ctx, user).",
@@ -116,8 +126,16 @@ const MUTANTS: Mutant[] = [
   {
     id: "M09",
     file: "middleware/body.ts",
-    find: "if (total > limit) {",
-    replace: "if (false) {",
+    find: [
+      "  const chunks: Uint8Array[] = [first.value, second.value]",
+      "  let total = first.value.byteLength + second.value.byteLength",
+      "  if (total > limit) {",
+    ].join("\n"),
+    replace: [
+      "  const chunks: Uint8Array[] = [first.value, second.value]",
+      "  let total = first.value.byteLength + second.value.byteLength",
+      "  if (false) {",
+    ].join("\n"),
     why: "Drops the while-reading limit enforcement, so chunked bodies over the limit are buffered and parsed.",
     killedBy: "chunked body over limit returns 413",
     adapted: "Enforcement is in readLimited() returning null, not a payloadTooLarge() call.",
@@ -240,9 +258,9 @@ const MUTANTS: Mutant[] = [
   },
   {
     id: "M20",
-    file: "middleware/session.ts",
-    find: "countCookieOccurrences(cookieHeader, name) > 1",
-    replace: "countCookieOccurrences(cookieHeader, name) > 999",
+    file: "middleware/cookie.ts",
+    find: "if (found) return undefined",
+    replace: "if (false) return undefined",
     why: "Duplicate session cookies are adopted (first wins) instead of rejected, enabling cookie tossing/fixation.",
     killedBy: "session rejects duplicate sid cookie tossing",
     adapted: "Duplicates adopt neither cookie and start fresh.",
@@ -288,14 +306,14 @@ const MUTANTS: Mutant[] = [
     id: "M25",
     file: "middleware/body.ts",
     find: [
-      "      ctx.state.body = parse(buffer, essence, charset)",
-      "    } catch {",
-      "      return invalid()",
+      "    ;(ctx.state as BodyState).body = parse(buffer, essence, charset)",
+      "  } catch {",
+      "    return invalid()",
     ].join("\n"),
     replace: [
-      "      ctx.state.body = parse(buffer, essence, charset)",
-      "    } catch {",
-      "      ctx.state.body = {}",
+      "    ;(ctx.state as BodyState).body = parse(buffer, essence, charset)",
+      "  } catch {",
+      "    ;(ctx.state as BodyState).body = {}",
     ].join("\n"),
     why: "Malformed JSON is treated as an empty object instead of returning 400.",
     killedBy: "malformed JSON body returns 400",
@@ -406,8 +424,8 @@ const MUTANTS: Mutant[] = [
   {
     id: "session-cookie-tossing-first",
     file: "middleware/cookie.ts",
-    find: "if (Object.hasOwn(out, name)) continue",
-    replace: "if (false) continue",
+    find: "if (name && !Object.hasOwn(out, name)) {",
+    replace: "if (name) {",
     why: "Duplicate cookies resolve last-wins instead of first-wins, so a tossed Domain=parent cookie can override the host-only one in ctx.state.cookies.",
     killedBy: "cookie parsing keeps the first occurrence",
     adapted: "Session duplicates are rejected outright (M20); first-wins is the cookie() parser rule (RFC 6265 section 5.4).",
@@ -545,8 +563,8 @@ const MUTANTS: Mutant[] = [
   {
     id: "helmet-shared-response",
     file: "middleware/helmet.ts",
-    find: 'if (xPoweredBy) headers.delete("X-Powered-By")',
-    replace: 'if (false) headers.delete("X-Powered-By")',
+    find: 'if (xPoweredBy && headers.has("x-powered-by")) headers.delete("X-Powered-By")',
+    replace: 'if (false && headers.has("x-powered-by")) headers.delete("X-Powered-By")',
     why: "X-Powered-By is left on responses, advertising the stack.",
     killedBy: "helmet: X-Powered-By is removed by default",
     adapted: "No shared Headers object exists (see M14); this probes another header-integrity line in the same block.",
@@ -581,8 +599,8 @@ const MUTANTS: Mutant[] = [
   {
     id: "timeout-no-abort",
     file: "middleware/timeout.ts",
-    find: ["        resolve(response)", "        controller.abort(timeoutReason())"].join("\n"),
-    replace: "        resolve(response)",
+    find: ["      resolve(response)", "      controller.abort(timeoutReason())"].join("\n"),
+    replace: "      resolve(response)",
     why: "The 408 is returned without aborting the handler's signal, so timed-out work keeps running.",
     killedBy: "timeout: handler signal is aborted on timeout",
     adapted: "Abort happens after resolving the race so a synchronous abort-listener rejection cannot turn the 408 into a 500.",
@@ -600,13 +618,13 @@ const MUTANTS: Mutant[] = [
     id: "compress-consumes-body",
     file: "middleware/compress.ts",
     find:
-      "    const source = done\n" +
-      "      ? singleShot(concat(buffered, total))\n" +
-      "      : bufferedThenRest(buffered, reader)",
+      "  const source = done\n" +
+      "    ? singleShot(concat(buffered, total))\n" +
+      "    : bufferedThenRest(buffered, reader)",
     replace:
-      "    const source = done\n" +
-      "      ? singleShot(new Uint8Array(0))\n" +
-      "      : bufferedThenRest([], reader)",
+      "  const source = done\n" +
+      "    ? singleShot(new Uint8Array(0))\n" +
+      "    : bufferedThenRest([], reader)",
     why: "The peeked prefix of a large response is dropped before gzip streaming, truncating the decompressed body.",
     killedBy: "compress: decompressed body equals the original",
     adapted: "Real code streams buffered prefix + remainder through CompressionStream; mutant discards the prefix.",
@@ -624,8 +642,20 @@ const MUTANTS: Mutant[] = [
   {
     id: "client-ip-first-xff",
     file: "middleware/client-ip.ts",
-    find: "if (suffix.some((entry) => !isValidIp(entry))) return socket",
-    replace: "if (false) return socket",
+    find: [
+      "  for (let i = index; i < entries.length; i++) {",
+      "    const entry = entries[i]!.trim().toLowerCase()",
+      "    if (!isValidIp(entry)) return socket",
+      "    if (i === index) client = entry",
+      "  }",
+    ].join("\n"),
+    replace: [
+      "  for (let i = index; i < entries.length; i++) {",
+      "    const entry = entries[i]!.trim().toLowerCase()",
+      "    if (false) return socket",
+      "    if (i === index) client = entry",
+      "  }",
+    ].join("\n"),
     why: "Malformed entries in the trusted XFF suffix are accepted instead of failing closed to the socket IP.",
     killedBy: "client-ip: malformed trusted suffix poisons the header",
     adapted: "Leftmost-entry selection is M23; this probes trusted-suffix validation on the next line.",

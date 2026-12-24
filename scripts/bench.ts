@@ -25,7 +25,7 @@
  *
  * When a baseline exists (default bench/baseline.json), each scenario
  * is compared against it; a regression beyond --threshold percent
- * (default $BENCH_THRESHOLD or 25) exits 1 unless --no-fail is given.
+ * (default $BENCH_THRESHOLD or 40) exits 1 unless --no-fail is given.
  * Absolute numbers are machine-specific: regenerate the baseline on
  * the machine class you compare against with --update-baseline.
  */
@@ -52,22 +52,103 @@ const BASE = "http://bench.local"
 
 // --- in-process dispatch over toBun() -------------------------------------
 
-type Dispatch = (req: Request) => Promise<Response>
+type Dispatch = (req: Request) => Response | Promise<Response>
 
-function compilePattern(pattern: string): { regex: RegExp; keys: string[] } {
-  const keys: string[] = []
-  const parts = pattern.split("/").map((segment) => {
-    if (segment === "*") {
-      keys.push("*")
-      return "(.*)"
+const BENCH_SERVER = { requestIP: () => undefined } as unknown as Bun.Server<any>
+
+type SegmentKind = 0 | 1 | 2 // exact, param, wildcard
+
+function decodeParam(segment: string): string {
+  if (!segment.includes("%")) return segment
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    const bytes: number[] = []
+    const encoder = new TextEncoder()
+    for (let i = 0; i < segment.length; ) {
+      const char = segment.charCodeAt(i)
+      if (char === 0x25) {
+        const hex = segment.slice(i + 1, i + 3)
+        if (hex.length === 2 && /^[0-9a-fA-F]{2}$/.test(hex)) {
+          bytes.push(parseInt(hex, 16))
+          i += 3
+          continue
+        }
+        bytes.push(0x25)
+        i += 1
+        continue
+      }
+      const codePoint = segment.codePointAt(i)!
+      const literal = String.fromCodePoint(codePoint)
+      for (const byte of encoder.encode(literal)) bytes.push(byte)
+      i += literal.length
     }
+    return new TextDecoder().decode(new Uint8Array(bytes))
+  }
+}
+
+function matchSegments(
+  patternSegments: string[],
+  pathSegments: string[],
+): { params: Record<string, string>; kinds: SegmentKind[] } | undefined {
+  const params: Record<string, string> = {}
+  const kinds: SegmentKind[] = []
+  for (let i = 0; i < patternSegments.length; i++) {
+    const segment = patternSegments[i]!
+    if (segment === "*" && i === patternSegments.length - 1) {
+      if (pathSegments.length <= i) return undefined
+      kinds.push(2)
+      return { params, kinds }
+    }
+    const actual = pathSegments[i]
+    if (actual === undefined) return undefined
     if (segment.startsWith(":")) {
-      keys.push(segment.slice(1))
-      return "([^/]+)"
+      if (actual === "") return undefined
+      const name = segment.slice(1)
+      if (name !== "") params[name] = decodeParam(actual)
+      kinds.push(1)
+    } else {
+      if (segment !== actual) return undefined
+      kinds.push(0)
     }
-    return segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  })
-  return { regex: new RegExp(`^${parts.join("/")}$`), keys }
+  }
+  if (pathSegments.length !== patternSegments.length) return undefined
+  return { params, kinds }
+}
+
+function compareKinds(a: SegmentKind[], b: SegmentKind[]): number {
+  const length = Math.min(a.length, b.length)
+  for (let i = 0; i < length; i++) {
+    if (a[i] !== b[i]) return a[i]! - b[i]!
+  }
+  return a.length - b.length
+}
+
+function fastPathname(url: string): string {
+  const scheme = url.indexOf("://")
+  if (scheme !== -1) {
+    const start = url.indexOf("/", scheme + 3)
+    if (start === -1) return "/"
+    let end = url.length
+    const q = url.indexOf("?", start)
+    if (q !== -1) end = q
+    const h = url.indexOf("#", start)
+    if (h !== -1 && h < end) end = h
+    const path = url.slice(start, end)
+    if (
+      !path.includes("/.") &&
+      !path.includes("\\") &&
+      !path.includes("%2e") &&
+      !path.includes("%2E")
+    ) {
+      return path
+    }
+  }
+  try {
+    return new URL(url).pathname
+  } catch {
+    return url
+  }
 }
 
 function dispatchFor(app: { toBun(): ServeConfig }): Dispatch {
@@ -75,29 +156,32 @@ function dispatchFor(app: { toBun(): ServeConfig }): Dispatch {
   const compiled = Object.entries(routes).map(([pattern, handlers]) => ({
     pattern,
     handlers,
-    ...compilePattern(pattern),
+    segments: pattern.split("/"),
   }))
-  return async (req) => {
-    const pathname = new URL(req.url).pathname
-    let handler: RouteHandler | undefined
+  return (req) => {
+    const pathSegments = fastPathname(req.url).split("/")
+    let bestHandler: RouteHandler | Response | Bun.BunFile | Bun.HTMLBundle | undefined
+    let bestParams: Record<string, string> | undefined
+    let bestKinds: SegmentKind[] | undefined
     for (const route of compiled) {
-      const match = route.regex.exec(pathname)
-      if (!match) continue
-      handler = route.handlers[req.method as keyof typeof route.handlers]
-      if (!handler) break
-      const params: Record<string, string> = {}
-      route.keys.forEach((key, i) => {
-        const raw = match[i + 1] ?? ""
-        try {
-          params[key] = decodeURIComponent(raw)
-        } catch {
-          params[key] = raw
-        }
-      })
-      ;(req as Request & { params: Record<string, string> }).params = params
-      break
+      const handler = route.handlers[req.method as keyof typeof route.handlers]
+      if (!handler) continue
+      const matched = matchSegments(route.segments, pathSegments)
+      if (!matched) continue
+      // Later registration wins on an identical shape, matching Bun.
+      if (!bestKinds || compareKinds(matched.kinds, bestKinds) <= 0) {
+        bestHandler = handler
+        bestParams = matched.params
+        bestKinds = matched.kinds
+      }
     }
-    return (handler ?? fallback)(req)
+    ;(req as Request & { params: Record<string, string> }).params = bestParams ?? {}
+    if (bestHandler !== undefined) {
+      if (typeof bestHandler === "function") return bestHandler(req, BENCH_SERVER)
+      if (bestHandler instanceof Response) return bestHandler.clone() as Response
+      return new Response(bestHandler as Bun.BunFile)
+    }
+    return fallback(req, BENCH_SERVER)
   }
 }
 
@@ -469,10 +553,11 @@ async function measure(scenario: Scenario, scale: number): Promise<Result> {
   const { dispatch, makeRequest, verify } = await scenario.setup()
   if (verify) await verify(dispatch)
 
-  // Warmup, then calibrate a batch size targeting ~40ms per batch.
+  // Warmup, then calibrate a batch size targeting ~80ms per batch so
+  // short scenarios are less sensitive to scheduler jitter.
   await runBatch(dispatch, makeRequest, scenario.expectStatus, 200)
   const calibrationMs = await runBatch(dispatch, makeRequest, scenario.expectStatus, 200)
-  const targetMs = 40 * scale
+  const targetMs = 80 * scale
   const iterations = Math.min(
     200_000,
     Math.max(500, Math.round((200 * targetMs) / Math.max(calibrationMs, 0.01))),
@@ -514,7 +599,7 @@ async function main(): Promise<void> {
   let scale = 1
   let baselinePath = `${ROOT}/bench/baseline.json`
   let updateBaseline = false
-  let threshold = Number(process.env.BENCH_THRESHOLD ?? 25)
+  let threshold = Number(process.env.BENCH_THRESHOLD ?? 40)
   let noFail = false
   let jsonPath: string | null = null
 

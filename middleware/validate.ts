@@ -1,4 +1,4 @@
-import type { Middleware } from "../index.ts"
+import type { Context, Middleware, Next } from "../index.ts"
 
 export interface StandardSchemaV1<Input = unknown, Output = Input> {
   readonly "~standard": {
@@ -66,49 +66,92 @@ export function validate<S extends StandardSchemaV1>(
     throw new TypeError("validate stateKey must be a non-empty string other than __proto__/constructor/prototype")
   }
 
-  return async (ctx, next) => {
-    const value = source === "body" ? ctx.state.body : extractQuery(ctx)
-    const result = await standard.validate(value)
-
-    if (result === null || typeof result !== "object") {
-      throw new TypeError("schema validate must return a Standard Schema result object")
-    }
-    const issues = (result as { issues?: unknown }).issues
-    if (issues !== undefined) {
-      if (!Array.isArray(issues)) {
-        throw new TypeError("schema validate issues must be an array")
+  return (ctx, next) => {
+    try {
+      const value = source === "body" ? ctx.state.body : extractQuery(ctx)
+      const result = standard.validate(value)
+      if (isThenable(result)) {
+        return Promise.resolve(result).then((resolved) =>
+          finish(resolved, ctx, next, stateKey, onError),
+        )
       }
-      if (onError) {
-        const response = await onError(issues)
-        if (!(response instanceof Response)) {
-          throw new TypeError("validate onError must return a Response")
-        }
-        return response
-      }
-      return Response.json(
-        { error: "Validation failed", issues },
-        { status: 400 },
-      )
+      return finish(result, ctx, next, stateKey, onError)
+    } catch (error) {
+      return Promise.reject(error)
     }
-
-    ;(ctx.state as Record<string, unknown>)[stateKey] = (result as { value: unknown }).value
-    return next(ctx)
   }
 }
 
+function finish<State>(
+  result: StandardResult<unknown>,
+  ctx: Context<State>,
+  next: Next<State>,
+  stateKey: string,
+  onError: ValidateOptions["onError"],
+): Response | Promise<Response> {
+  if (result === null || typeof result !== "object") {
+    throw new TypeError("schema validate must return a Standard Schema result object")
+  }
+  const issues = (result as { issues?: unknown }).issues
+  if (issues !== undefined) {
+    if (!Array.isArray(issues)) {
+      throw new TypeError("schema validate issues must be an array")
+    }
+    if (onError) {
+      const response = onError(issues)
+      if (isThenable(response)) {
+        return Promise.resolve(response).then((resolved) => {
+          if (!(resolved instanceof Response)) {
+            throw new TypeError("validate onError must return a Response")
+          }
+          return resolved
+        })
+      }
+      if (!(response instanceof Response)) {
+        throw new TypeError("validate onError must return a Response")
+      }
+      return response
+    }
+    return Response.json(
+      { error: "Validation failed", issues },
+      { status: 400 },
+    )
+  }
+
+  ;(ctx.state as Record<string, unknown>)[stateKey] = (result as { value: unknown }).value
+  return next(ctx)
+}
+
+function isThenable(value: unknown): value is PromiseLike<any> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  )
+}
+
 function extractQuery(ctx: { req: Request }): Record<string, string | string[]> {
+  const url = ctx.req.url
+  const q = url.indexOf("?")
+  if (q === -1) return {}
+  let end = url.indexOf("#", q)
+  if (end === -1) end = url.length
   const query: Record<string, string | string[]> = {}
-  for (const [key, value] of new URL(ctx.req.url).searchParams) {
+  for (const [key, value] of new URLSearchParams(url.slice(q + 1, end))) {
     const existing = Object.hasOwn(query, key) ? query[key] : undefined
     if (existing === undefined) {
-      // defineProperty so "__proto__" becomes an own data property
-      // instead of invoking the prototype setter.
-      Object.defineProperty(query, key, {
-        value,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      })
+      if (key === "__proto__") {
+        // defineProperty so "__proto__" becomes an own data property
+        // instead of invoking the prototype setter.
+        Object.defineProperty(query, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      } else {
+        query[key] = value
+      }
     } else if (Array.isArray(existing)) {
       existing.push(value)
     } else {

@@ -642,6 +642,17 @@ Seiro's purpose is not to make Bun look like another runtime.
 
 It is to make Bun pleasant to build applications with.
 
+### Bun 1.5 AOT compile
+
+Bun 1.5 can compile a Seiro app ahead of time into a standalone machine-code executable (no JIT at runtime):
+
+```bash
+bun compile --trim --minify --outfile=dist/seiro-server examples/dev.ts
+./dist/seiro-server
+```
+
+`bun run aot:smoke` compiles `examples/smoke.ts`, runs the binary, and verifies the HTTP responses; `bun run aot:build` builds both the server and smoke binaries into `dist/`.
+
 ---
 
 # Common Middleware

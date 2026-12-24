@@ -167,8 +167,14 @@ function appendVary(headers: Headers, value: string) {
     headers.set("vary", value)
     return
   }
-
-  const values = existing.split(",").map((part) => part.trim().toLowerCase())
-  if (values.includes("*") || values.includes(value.toLowerCase())) return
+  const needle = value.toLowerCase()
+  let start = 0
+  while (start <= existing.length) {
+    let end = existing.indexOf(",", start)
+    if (end === -1) end = existing.length
+    const token = existing.slice(start, end).trim().toLowerCase()
+    if (token === "*" || token === needle) return
+    start = end + 1
+  }
   headers.set("vary", `${existing}, ${value}`)
 }

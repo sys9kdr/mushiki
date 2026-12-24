@@ -96,29 +96,67 @@ export function parseCookies(header: string | null): Record<string, string> {
   const out: Record<string, string> = Object.create(null)
   if (!header) return out
 
-  for (const part of header.split(";")) {
-    const idx = part.indexOf("=")
-    if (idx === -1) continue
-    // Cookie names are literal tokens and are NOT percent-decoded:
-    // "%5F%5FHost-sid" must not alias "__Host-sid".
-    const name = part.slice(0, idx).trim()
-    if (!name) continue
-    // First occurrence wins: browsers send longer-path (more specific)
-    // cookies first (RFC 6265 §5.4).
-    if (Object.hasOwn(out, name)) continue
-    let value = part.slice(idx + 1).trim()
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-      value = value.slice(1, -1)
+  const length = header.length
+  let start = 0
+  while (start <= length) {
+    let end = header.indexOf(";", start)
+    if (end === -1) end = length
+    const idx = header.indexOf("=", start)
+    if (idx !== -1 && idx < end) {
+      // Cookie names are literal tokens and are NOT percent-decoded:
+      // "%5F%5FHost-sid" must not alias "__Host-sid".
+      const name = header.slice(start, idx).trim()
+      // First occurrence wins: browsers send longer-path (more specific)
+      // cookies first (RFC 6265 §5.4).
+      if (name && !Object.hasOwn(out, name)) {
+        out[name] = decodeCookieValue(header.slice(idx + 1, end))
+      }
     }
-    out[name] = safeDecode(value)
+    if (end === length) break
+    start = end + 1
   }
 
   return out
 }
 
+/**
+ * Single-pass extraction of one named cookie. Returns undefined when the
+ * cookie is absent OR appears more than once: duplicate occurrences are
+ * ambiguous (cookie tossing), so callers like session() adopt neither.
+ */
+export function getCookie(header: string | null, name: string): string | undefined {
+  if (!header || !name) return undefined
+  let found = false
+  let result = ""
+  const length = header.length
+  let start = 0
+  while (start <= length) {
+    let end = header.indexOf(";", start)
+    if (end === -1) end = length
+    const idx = header.indexOf("=", start)
+    if (idx !== -1 && idx < end && header.slice(start, idx).trim() === name) {
+      if (found) return undefined
+      found = true
+      result = decodeCookieValue(header.slice(idx + 1, end))
+    }
+    if (end === length) break
+    start = end + 1
+  }
+  return found ? result : undefined
+}
+
+function decodeCookieValue(raw: string): string {
+  let value = raw.trim()
+  if (value.length >= 2 && value.charCodeAt(0) === 34 && value.charCodeAt(value.length - 1) === 34) {
+    value = value.slice(1, -1)
+  }
+  return safeDecode(value)
+}
+
 function safeDecode(value: string): string {
   // Values set via setCookie() are percent-encoded, so decode them; but
   // a raw "%" is a legal cookie-octet and must not throw URIError.
+  if (!value.includes("%")) return value
   try {
     return decodeURIComponent(value)
   } catch {

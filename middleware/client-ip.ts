@@ -38,7 +38,8 @@ export function clientIp(options: ClientIpOptions = {}): Middleware {
   return (ctx, next) => {
     const holder = ctx as Context & Record<symbol, string | undefined>
     if (!(SOCKET_IP in holder)) holder[SOCKET_IP] = ctx.clientIp
-    ctx.clientIp = resolveClientIp(holder[SOCKET_IP], ctx.req.headers, trustProxy)
+    // trustProxy was validated at construction; skip per-request revalidation.
+    ctx.clientIp = resolveClientIpUnchecked(holder[SOCKET_IP], ctx.req.headers, trustProxy)
     return next(ctx)
   }
 }
@@ -54,20 +55,33 @@ export function resolveClientIp(
   trustProxy: TrustProxy = false,
 ): string | undefined {
   assertTrustProxy(trustProxy)
+  return resolveClientIpUnchecked(socketIp, headers, trustProxy)
+}
+
+function resolveClientIpUnchecked(
+  socketIp: string | undefined,
+  headers: Headers,
+  trustProxy: TrustProxy,
+): string | undefined {
   const socket = socketIp === undefined ? undefined : canonicalIp(socketIp) ?? socketIp
   if (trustProxy === false || trustProxy === 0) return socket
 
   const header = headers.get("x-forwarded-for")
   if (!header) return socket
 
-  const entries = header.split(",").map((entry) => entry.trim().toLowerCase())
+  const entries = header.split(",")
 
   if (trustProxy === true) {
     // Whole chain trusted: one malformed entry (empty, "unknown",
     // ip:port, garbage) means it was not produced by well-behaved
     // proxies, so none of it is trusted.
-    if (entries.some((entry) => !isValidIp(entry))) return socket
-    return canonicalIp(entries[0]!)!
+    let first: string | undefined
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!.trim().toLowerCase()
+      if (!isValidIp(entry)) return socket
+      if (i === 0) first = entry
+    }
+    return canonicalIp(first!)!
   }
 
   // Numeric trust needs a socket anchor and at least `trustProxy` XFF
@@ -80,9 +94,13 @@ export function resolveClientIp(
   // of it are client-prepended and ignored entirely, malformed or not;
   // the resolved entry and the trusted suffix must be well-formed.
   const index = entries.length - trustProxy
-  const suffix = entries.slice(index)
-  if (suffix.some((entry) => !isValidIp(entry))) return socket
-  return canonicalIp(suffix[0]!)!
+  let client: string | undefined
+  for (let i = index; i < entries.length; i++) {
+    const entry = entries[i]!.trim().toLowerCase()
+    if (!isValidIp(entry)) return socket
+    if (i === index) client = entry
+  }
+  return canonicalIp(client!)!
 }
 
 /**
@@ -90,9 +108,21 @@ export function resolveClientIp(
  * IPv4-mapped IPv6 collapse to one string, so equivalent representations
  * cannot split rate-limit buckets. Returns null for non-IP input.
  */
+const CANONICAL_CACHE_MAX = 1024
+const canonicalCache = new Map<string, string | null>()
+
 function canonicalIp(value: string): string | null {
+  const cached = canonicalCache.get(value)
+  if (cached !== undefined) return cached
+  const result = canonicalIpUncached(value)
+  if (canonicalCache.size >= CANONICAL_CACHE_MAX) canonicalCache.clear()
+  canonicalCache.set(value, result)
+  return result
+}
+
+function canonicalIpUncached(value: string): string | null {
+  if (!value.includes(":")) return isValidIpv4(value) ? value : null
   const lower = value.toLowerCase()
-  if (!lower.includes(":")) return isValidIpv4(lower) ? lower : null
   if (!isValidIpv6(lower)) return null
 
   const halves = lower.split("::")
@@ -148,14 +178,35 @@ function isValidIp(value: string): boolean {
 }
 
 function isValidIpv4(value: string): boolean {
-  const parts = value.split(".")
-  if (parts.length !== 4) return false
-  for (const part of parts) {
+  return isValidIpv4Range(value, 0, value.length)
+}
+
+function isValidIpv4Range(value: string, start: number, end: number): boolean {
+  let i = start
+  for (let part = 0; part < 4; part++) {
+    if (part > 0) {
+      if (i >= end || value.charCodeAt(i) !== 46) return false
+      i++
+    }
+    if (i >= end) return false
+    const first = value.charCodeAt(i)
+    if (first < 48 || first > 57) return false
+    let n = first - 48
+    i++
     // No leading zeros: "010.0.0.1" is octal to some parsers, decimal to
     // others — an ambiguity an attacker can use to split buckets.
-    if (!/^(0|[1-9]\d{0,2})$/.test(part) || Number(part) > 255) return false
+    if (first !== 48) {
+      while (i < end) {
+        const c = value.charCodeAt(i)
+        if (c < 48 || c > 57) break
+        n = n * 10 + (c - 48)
+        i++
+        if (n > 255) return false
+      }
+    }
+    if (n > 255) return false
   }
-  return true
+  return i === end
 }
 
 function isValidIpv6(value: string): boolean {
@@ -167,18 +218,33 @@ function isValidIpv6(value: string): boolean {
 
   const countGroups = (part: string, allowEmbeddedV4: boolean): number | null => {
     if (part === "") return 0
-    const groups = part.split(":")
+    const len = part.length
     let count = 0
-    for (let i = 0; i < groups.length; i++) {
-      const group = groups[i]!
-      if (group.includes(".")) {
+    let i = 0
+    while (true) {
+      let j = i
+      let hasDot = false
+      while (j < len) {
+        const c = part.charCodeAt(j)
+        if (c === 58) break
+        if (c === 46) hasDot = true
+        j++
+      }
+      if (j === i) return null
+      if (hasDot) {
         // Embedded IPv4 is only legal as the final group and counts as two.
-        if (!allowEmbeddedV4 || i !== groups.length - 1 || !isValidIpv4(group)) return null
+        if (!allowEmbeddedV4 || j !== len || !isValidIpv4Range(part, i, j)) return null
         count += 2
       } else {
-        if (!/^[0-9a-f]{1,4}$/.test(group)) return null
+        if (j - i > 4) return null
+        for (let k = i; k < j; k++) {
+          const c = part.charCodeAt(k)
+          if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) return null
+        }
         count += 1
       }
+      if (j === len) break
+      i = j + 1
     }
     return count
   }

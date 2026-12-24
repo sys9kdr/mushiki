@@ -191,21 +191,22 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   checkBoolean("xXssProtection", xXssProtection)
   if (xXssProtection) toSet.push(["X-XSS-Protection", "0"])
 
+  const apply = (response: Response): Response => {
+    // Clone instead of mutating: the downstream Response may be shared
+    // across requests, and its headers may be immutable outside Bun.
+    // A header the downstream set explicitly wins over the helmet default
+    // (same precedence as Express helmet, which sets headers before the
+    // handler runs).
+    const headers = new Headers(response.headers)
+    for (const [name, value] of toSet) {
+      if (!headers.has(name)) headers.set(name, value)
+    }
+    if (xPoweredBy && headers.has("x-powered-by")) headers.delete("X-Powered-By")
+    return cloneWithHeaders(response, headers)
+  }
+
   return (ctx, next) => {
     const out = next(ctx)
-    const apply = (response: Response) => {
-      // Clone instead of mutating: the downstream Response may be shared
-      // across requests, and its headers may be immutable outside Bun.
-      // A header the downstream set explicitly wins over the helmet default
-      // (same precedence as Express helmet, which sets headers before the
-      // handler runs).
-      const headers = new Headers(response.headers)
-      for (const [name, value] of toSet) {
-        if (!headers.has(name)) headers.set(name, value)
-      }
-      if (xPoweredBy) headers.delete("X-Powered-By")
-      return cloneWithHeaders(response, headers)
-    }
     if (out instanceof Promise) return out.then(apply)
     return apply(out)
   }

@@ -9,7 +9,7 @@ const seiroHandler = createApp()
 
 const rawReq = { params: { id: "42" } } as unknown as Request
 const seiroReq = { params: { id: "42" } } as unknown as Request
-const dummyServer = {} as Bun.Server<any>
+const dummyServer = { requestIP: () => undefined } as unknown as Bun.Server<any>
 
 function time(name: string, fn: (req: Request) => Response | Promise<Response>) {
   for (let i = 0; i < 100_000; i++) fn(seiroReq)

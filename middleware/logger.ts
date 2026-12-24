@@ -1,4 +1,4 @@
-import type { Middleware } from "../index.ts"
+import type { Context, Middleware } from "../index.ts"
 
 export type LogEntry = {
   level: "info" | "warn" | "error"
@@ -104,31 +104,19 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     if (buffer.length >= batchSize) flush()
   }
 
-  return async (ctx, next) => {
-    // Fast path: unsampled with no error interest — pure passthrough.
-    if (sample < 1 && !sampleErrors && Math.random() >= sample) {
-      return next(ctx)
-    }
-
-    const start = performance.now()
-    const incoming = sanitizeRequestId(ctx.req.headers.get(header))
-    ctx.state.requestId = incoming
-
-    let res: Response | undefined
-    let error: unknown
-    let failed = false
-
-    try {
-      res = await next(ctx)
-      if (!(res instanceof Response)) {
-        throw new TypeError("downstream handler must return a Response")
-      }
-    } catch (caught) {
+  const finalize = (
+    ctx: Context<LoggerState>,
+    res: unknown,
+    error: unknown,
+    failed: boolean,
+    incoming: string,
+    start: number,
+  ): Response => {
+    if (!failed && !(res instanceof Response)) {
       failed = true
-      error = caught
+      error = new TypeError("downstream handler must return a Response")
     }
-
-    const status = failed ? 500 : res!.status
+    const status = failed ? 500 : (res as Response).status
     const sampled = sample >= 1 || Math.random() < sample
     const shouldLog = sampled || (sampleErrors && (status >= 400 || failed))
 
@@ -151,11 +139,47 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     // not carry the request-id header; the log entry does.
     if (failed) throw error
 
-    if (!shouldLog) return res!
+    if (!shouldLog) return res as Response
 
-    const headers = new Headers(res!.headers)
+    const headers = new Headers((res as Response).headers)
     headers.set(header, incoming)
-    return cloneWithHeaders(res!, headers)
+    return cloneWithHeaders(res as Response, headers)
+  }
+
+  return (ctx, next) => {
+    // Fast path: unsampled with no error interest — pure passthrough.
+    if (sample < 1 && !sampleErrors && Math.random() >= sample) {
+      return next(ctx)
+    }
+
+    const start = performance.now()
+    const incoming = sanitizeRequestId(ctx.req.headers.get(header))
+    ctx.state.requestId = incoming
+
+    let out: Response | Promise<Response>
+    try {
+      out = next(ctx)
+    } catch (error) {
+      try {
+        finalize(ctx, undefined, error, true, incoming, start)
+      } catch (thrown) {
+        return Promise.reject(thrown)
+      }
+      return Promise.reject(error)
+    }
+
+    if (out instanceof Promise) {
+      return out.then(
+        (res) => finalize(ctx, res, undefined, false, incoming, start),
+        (error) => finalize(ctx, undefined, error, true, incoming, start),
+      )
+    }
+
+    try {
+      return finalize(ctx, out, undefined, false, incoming, start)
+    } catch (error) {
+      return Promise.reject(error)
+    }
   }
 }
 
@@ -178,6 +202,25 @@ function describeError(error: unknown): string {
 }
 
 function safePathname(url: string): string {
+  const scheme = url.indexOf("://")
+  if (scheme !== -1) {
+    const start = url.indexOf("/", scheme + 3)
+    if (start === -1) return "/"
+    let end = url.length
+    const q = url.indexOf("?", start)
+    if (q !== -1) end = q
+    const h = url.indexOf("#", start)
+    if (h !== -1 && h < end) end = h
+    const path = url.slice(start, end)
+    if (
+      !path.includes("/.") &&
+      !path.includes("\\") &&
+      !path.includes("%2e") &&
+      !path.includes("%2E")
+    ) {
+      return path
+    }
+  }
   try {
     return new URL(url).pathname
   } catch {

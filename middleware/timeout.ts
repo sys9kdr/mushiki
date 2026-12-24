@@ -15,7 +15,7 @@ export function timeout(
     throw new TypeError("timeout onTimeout must be a function")
   }
 
-  return async (ctx, next) => {
+  return (ctx, next) => {
     const controller = new AbortController()
     // Compose with any signal an earlier middleware set and with the
     // client-disconnect signal, instead of overwriting them: aborting
@@ -25,34 +25,58 @@ export function timeout(
     if (ctx.req.signal) sources.push(ctx.req.signal)
     ctx.state.signal = sources.length > 1 ? AbortSignal.any(sources) : controller.signal
 
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timedOut = new Promise<Response>((resolve, reject) => {
-      timer = setTimeout(() => {
-        let response: Response
-        try {
-          response = onTimeout()
-          if (!(response instanceof Response)) {
-            throw new TypeError("timeout onTimeout must return a Response")
-          }
-        } catch (error) {
-          controller.abort(timeoutReason())
-          reject(error)
-          return
-        }
-        // Resolve before aborting: a handler that rejects synchronously
-        // from its abort listener would otherwise settle the race first
-        // and turn the 408 into a 500.
-        resolve(response)
-        controller.abort(timeoutReason())
-      }, ms)
-      ;(timer as unknown as { unref?: () => void }).unref?.()
-    })
-
+    let out: Response | Promise<Response>
     try {
-      return await Promise.race([next(ctx), timedOut])
-    } finally {
-      clearTimeout(timer)
+      out = next(ctx)
+    } catch (error) {
+      return Promise.reject(error)
     }
+    if (!(out instanceof Promise) && !isThenable(out)) return out
+    return raceTimeout(out, ms, onTimeout, controller)
+  }
+}
+
+function isThenable(value: unknown): value is PromiseLike<Response> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  )
+}
+
+async function raceTimeout(
+  out: Response | PromiseLike<Response>,
+  ms: number,
+  onTimeout: () => Response,
+  controller: AbortController,
+): Promise<Response> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<Response>((resolve, reject) => {
+    timer = setTimeout(() => {
+      let response: Response
+      try {
+        response = onTimeout()
+        if (!(response instanceof Response)) {
+          throw new TypeError("timeout onTimeout must return a Response")
+        }
+      } catch (error) {
+        controller.abort(timeoutReason())
+        reject(error)
+        return
+      }
+      // Resolve before aborting: a handler that rejects synchronously
+      // from its abort listener would otherwise settle the race first
+      // and turn the 408 into a 500.
+      resolve(response)
+      controller.abort(timeoutReason())
+    }, ms)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+  })
+
+  try {
+    return await Promise.race([out, timedOut])
+  } finally {
+    clearTimeout(timer)
   }
 }
 

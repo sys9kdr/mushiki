@@ -447,8 +447,8 @@ export class App<State = {}> {
     // path-scoped middleware matching the request path. This also keeps an
     // app with no routes servable instead of failing inside Bun.serve().
     const fetch = compose(
-      (ctx) =>
-        fallback ? fallback(ctx!.req, ctx!.server) : new Response("Not Found", { status: 404 }),
+      (ctx: Context<State>) =>
+        fallback ? fallback(ctx.req, ctx.server) : new Response("Not Found", { status: 404 }),
       this.middlewares.map((entry) => scoped(entry)),
       handleError,
       this.initialState,
@@ -572,12 +572,14 @@ function makeErrorHandler<State>(handler: ErrorHandler<State>): ErrorSink<State>
 }
 
 function compose<State>(
-  terminal: Next<State>,
+  terminal: Next<State> | Handler<State>,
   chain: Middleware<State>[],
   handleError: ErrorSink<State>,
   initialState: () => State,
 ): RouteHandler {
-  let next: Next<State> = terminal
+  // Invariant: the chain always invokes the terminal with a context
+  // (`inner(c ?? ctx)` below), so a Handler is safe where Next is expected.
+  let next: Next<State> = terminal as Next<State>
 
   for (let i = chain.length - 1; i >= 0; i--) {
     const middleware = chain[i]!
@@ -598,6 +600,18 @@ function compose<State>(
     const ctx = makeContext<State>(req, server, initialState)
     try {
       const result = next(ctx)
+      if (result instanceof Promise) {
+        return result.then(
+          (response) => {
+            try {
+              return assertResponse(response, "handler/middleware", req)
+            } catch (error) {
+              return handleError(error, ctx)
+            }
+          },
+          (error) => handleError(error, ctx),
+        )
+      }
       if (isThenable(result)) {
         return Promise.resolve(result)
           .then((response) => assertResponse(response, "handler/middleware", req))
@@ -657,10 +671,6 @@ function makeContext<State>(
   return { req, params: params ? { ...params } : {}, state: initialState(), clientIp, server }
 }
 
-function handlerTerminal<State>(handler: Handler<State>): Next<State> {
-  return (ctx) => handler(ctx!)
-}
-
 function toRouteValue<State>(
   handler: Handler<State> | StaticRouteValue,
   chain: Middleware<State>[],
@@ -668,7 +678,7 @@ function toRouteValue<State>(
   initialState: () => State,
 ): RouteHandler | StaticRouteValue {
   if (typeof handler === "function") {
-    return compose(handlerTerminal(handler), chain, handleError, initialState)
+    return compose(handler, chain, handleError, initialState)
   }
   // Bun-native fast path: no middleware, Bun serves the value directly
   // (zero-copy files, HTML live reload).
@@ -698,13 +708,46 @@ function pathnameOf(ctx: Context<any>): string {
   const cached = (ctx as Record<symbol, string | undefined>)[PATHNAME]
   if (cached !== undefined) return cached
   let pathname: string
-  try {
-    pathname = new URL(ctx.req.url).pathname
-  } catch {
-    pathname = ctx.req.url
+  const fast = fastPathname(ctx.req.url)
+  if (fast !== undefined) {
+    pathname = fast
+  } else {
+    try {
+      pathname = new URL(ctx.req.url).pathname
+    } catch {
+      pathname = ctx.req.url
+    }
   }
   ;(ctx as Record<symbol, string>)[PATHNAME] = pathname
   return pathname
+}
+
+/**
+ * Allocation-light pathname extraction for the common absolute-URL case.
+ * Returns undefined for inputs where the WHATWG URL parser would rewrite
+ * the path (dot segments, backslashes, percent-encoded dots) or when the
+ * URL is not absolute, so callers fall back to `new URL()`.
+ */
+function fastPathname(url: string): string | undefined {
+  const scheme = url.indexOf("://")
+  if (scheme === -1) return undefined
+  const start = url.indexOf("/", scheme + 3)
+  if (start === -1) return "/"
+  let end = url.length
+  const q = url.indexOf("?", start)
+  if (q !== -1) end = q
+  const h = url.indexOf("#", start)
+  if (h !== -1 && h < end) end = h
+  const path = url.slice(start, end)
+  if (
+    path.includes("/.") ||
+    path.includes("\\") ||
+    path.includes("%2e") ||
+    path.includes("%2E")
+  ) {
+    return undefined
+  }
+  return path
 }
 
 function inScopePath(scope: string, pathname: string): boolean {
@@ -718,7 +761,7 @@ function inScopePath(scope: string, pathname: string): boolean {
  * `use("/api", auth)` when the request is under `/api`.
  */
 function scoped<State>(entry: MiddlewareEntry<State>): Middleware<State> {
-  if (entry.scope === undefined) return entry.fn
+  if (entry.scope === undefined || entry.scope === "/") return entry.fn
   const scope = entry.scope
   const fn = entry.fn
   return (ctx, next) => (inScopePath(scope, pathnameOf(ctx)) ? fn(ctx, next) : next(ctx))
@@ -838,34 +881,35 @@ function compareKinds(a: SegmentKind[], b: SegmentKind[]): number {
 }
 
 /**
- * Percent-decode a param segment the way Bun's router does: valid `%XX`
- * sequences become bytes decoded as UTF-8, and anything malformed (bad
- * hex, truncated sequences, invalid UTF-8) becomes U+FFFD instead of
- * throwing the way `decodeURIComponent` does.
+ * Percent-decode a param segment the way Bun's router does (Bun 1.5):
+ * valid `%XX` sequences become bytes decoded as UTF-8 (invalid UTF-8
+ * becomes U+FFFD), while malformed escapes (bad hex, truncated `%`)
+ * stay literal instead of throwing like `decodeURIComponent`.
  */
 function decodeParam(segment: string): string {
+  if (!segment.includes("%")) return segment
   try {
     return decodeURIComponent(segment)
   } catch {
     const bytes: number[] = []
     const encoder = new TextEncoder()
-    for (let i = 0; i < segment.length; i++) {
-      const char = segment[i]!
-      if (char !== "%") {
-        for (const byte of encoder.encode(char)) bytes.push(byte)
+    for (let i = 0; i < segment.length; ) {
+      const char = segment.charCodeAt(i)
+      if (char === 0x25) {
+        const hex = segment.slice(i + 1, i + 3)
+        if (hex.length === 2 && /^[0-9a-fA-F]{2}$/.test(hex)) {
+          bytes.push(parseInt(hex, 16))
+          i += 3
+          continue
+        }
+        bytes.push(0x25)
+        i += 1
         continue
       }
-      const hex = segment.slice(i + 1, i + 3)
-      if (hex.length === 2) {
-        // Bun consumes "%" plus the following two characters even when
-        // they are not hex ("%zz" decodes to a single U+FFFD).
-        const byte = /^[0-9a-fA-F]{2}$/.test(hex) ? parseInt(hex, 16) : 0xff
-        bytes.push(byte)
-        i += 2
-      } else {
-        // Truncated escape at the end ("%2", "%"): only "%" is consumed.
-        bytes.push(0xff)
-      }
+      const codePoint = segment.codePointAt(i)!
+      const literal = String.fromCodePoint(codePoint)
+      for (const byte of encoder.encode(literal)) bytes.push(byte)
+      i += literal.length
     }
     return new TextDecoder().decode(new Uint8Array(bytes))
   }

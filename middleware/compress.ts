@@ -1,4 +1,4 @@
-import type { Middleware } from "../index.ts"
+import type { Context, Middleware } from "../index.ts"
 
 export type CompressOptions = {
   threshold?: number
@@ -30,84 +30,106 @@ export function compress(options: CompressOptions = {}): Middleware {
   const rawTypes = options.types ?? DEFAULT_TYPES
   const types = new RegExp(rawTypes.source, rawTypes.flags.replace(/[gy]/g, ""))
 
-  return async (ctx, next) => {
-    const res = await next(ctx)
-
-    if (ctx.req.method === "HEAD") return res
-    if (res.status === 204 || res.status === 304) return res
-    if (!res.body) return res
-    if (res.headers.has("content-encoding")) return res
-    // Range metadata describes the identity representation; gzipping a
-    // slice would invalidate Content-Range.
-    if (res.status === 206 || res.headers.has("content-range")) return res
-    if (hasNoTransform(res.headers.get("cache-control"))) return res
-
-    const contentType = res.headers.get("content-type") ?? ""
-    const essence = contentType.split(";")[0]!.trim().toLowerCase()
-    // SSE must flush incrementally; buffering it would hang the client.
-    if (essence === "text/event-stream") return res
-    if (!types.test(contentType)) return res
-
-    const contentLengthHeader = res.headers.get("content-length")
-    const knownLength =
-      contentLengthHeader !== null && Number.isFinite(Number(contentLengthHeader))
-        ? Number(contentLengthHeader)
-        : undefined
-    // Over the CDN passthrough budget: never touch the body.
-    if (knownLength !== undefined && knownLength > maxSize) return res
-
-    // Eligible responses vary by Accept-Encoding whether or not this
-    // request actually compresses, so caches can tell variants apart.
-    appendVary(res.headers, "accept-encoding")
-
-    if (!acceptsGzip(ctx.req.headers.get("accept-encoding"))) return res
-
-    // Peek: below `threshold` the response is returned as identity (rebuilt
-    // with an accurate length); at/above it we stream-compress. Unknown
-    // lengths are buffered only up to `maxSize` so oversized bodies can
-    // still pass through untouched for the CDN.
-    const reader = res.body.getReader()
-    const buffered: Uint8Array[] = []
-    let total = 0
-    let done = false
-    while (!done) {
-      if (knownLength !== undefined && total >= threshold) break
-      if (total > maxSize) break
-      const chunk = await reader.read()
-      if (chunk.done) {
-        done = true
-        break
-      }
-      buffered.push(chunk.value)
-      total += chunk.value.byteLength
+  return (ctx, next) => {
+    const out = next(ctx)
+    if (out instanceof Promise) {
+      return out.then((res) => compressResponse(ctx, res, threshold, maxSize, types))
     }
-
-    if (total > maxSize) {
-      reader.releaseLock()
-      const headers = new Headers(res.headers)
-      return new Response(continueStream(buffered, res.body), {
-        status: res.status,
-        statusText: res.statusText,
-        headers,
-      })
-    }
-
-    if (done && total < threshold) {
-      const bytes = concat(buffered, total)
-      const headers = new Headers(res.headers)
-      headers.set("content-length", String(bytes.byteLength))
-      return new Response(bytes, {
-        status: res.status,
-        statusText: res.statusText,
-        headers,
-      })
-    }
-
-    const source = done
-      ? singleShot(concat(buffered, total))
-      : bufferedThenRest(buffered, reader)
-    return gzipResponse(res, source)
+    return compressResponse(ctx, out, threshold, maxSize, types)
   }
+}
+
+function compressResponse(
+  ctx: Context<any>,
+  res: Response,
+  threshold: number,
+  maxSize: number,
+  types: RegExp,
+): Response | Promise<Response> {
+  if (ctx.req.method === "HEAD") return res
+  if (res.status === 204 || res.status === 304) return res
+  if (!res.body) return res
+  if (res.headers.has("content-encoding")) return res
+  // Range metadata describes the identity representation; gzipping a
+  // slice would invalidate Content-Range.
+  if (res.status === 206 || res.headers.has("content-range")) return res
+  if (hasNoTransform(res.headers.get("cache-control"))) return res
+
+  const contentType = res.headers.get("content-type") ?? ""
+  const semi = contentType.indexOf(";")
+  const essence = (semi === -1 ? contentType : contentType.slice(0, semi)).trim().toLowerCase()
+  // SSE must flush incrementally; buffering it would hang the client.
+  if (essence === "text/event-stream") return res
+  if (!types.test(contentType)) return res
+
+  const contentLengthHeader = res.headers.get("content-length")
+  const knownLength =
+    contentLengthHeader !== null && Number.isFinite(Number(contentLengthHeader))
+      ? Number(contentLengthHeader)
+      : undefined
+  // Over the CDN passthrough budget: never touch the body.
+  if (knownLength !== undefined && knownLength > maxSize) return res
+
+  // Eligible responses vary by Accept-Encoding whether or not this
+  // request actually compresses, so caches can tell variants apart.
+  appendVary(res.headers, "accept-encoding")
+
+  if (!acceptsGzip(ctx.req.headers.get("accept-encoding"))) return res
+
+  return compressBody(res, knownLength, threshold, maxSize)
+}
+
+async function compressBody(
+  res: Response,
+  knownLength: number | undefined,
+  threshold: number,
+  maxSize: number,
+): Promise<Response> {
+  // Peek: below `threshold` the response is returned as identity (rebuilt
+  // with an accurate length); at/above it we stream-compress. Unknown
+  // lengths are buffered only up to `maxSize` so oversized bodies can
+  // still pass through untouched for the CDN.
+  const reader = res.body!.getReader()
+  const buffered: Uint8Array[] = []
+  let total = 0
+  let done = false
+  while (!done) {
+    if (knownLength !== undefined && total >= threshold) break
+    if (total > maxSize) break
+    const chunk = await reader.read()
+    if (chunk.done) {
+      done = true
+      break
+    }
+    buffered.push(chunk.value)
+    total += chunk.value.byteLength
+  }
+
+  if (total > maxSize) {
+    reader.releaseLock()
+    const headers = new Headers(res.headers)
+    return new Response(continueStream(buffered, res.body!), {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    })
+  }
+
+  if (done && total < threshold) {
+    const bytes = concat(buffered, total)
+    const headers = new Headers(res.headers)
+    headers.set("content-length", String(bytes.byteLength))
+    return new Response(bytes, {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    })
+  }
+
+  const source = done
+    ? singleShot(concat(buffered, total))
+    : bufferedThenRest(buffered, reader)
+  return gzipResponse(res, source)
 }
 
 function singleShot(bytes: Uint8Array): ReadableStream<Uint8Array> {
