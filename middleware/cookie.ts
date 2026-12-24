@@ -19,13 +19,51 @@ export type SetCookieOptions = {
   sameSite?: "strict" | "lax" | "none"
 }
 
+// RFC 6265 cookie-name is a token; percent-encoding a name would change
+// its wire identity (and defeat __Host-/__Secure- prefix checks, which
+// apply to the literal name), so invalid names are rejected instead.
+const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const DOMAIN = /^\.?[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/
+
 export function setCookie(
   response: Response,
   name: string,
   value: string,
   options: SetCookieOptions = {},
-): void {
-  const parts = [`${encodeURIComponent(name)}=${encodeURIComponent(value)}`]
+): Response {
+  if (!COOKIE_NAME.test(name)) {
+    throw new TypeError(`invalid cookie name: ${JSON.stringify(name)}`)
+  }
+  if (options.path !== undefined && /[;\u0000-\u0020\u007f]/.test(options.path)) {
+    throw new TypeError(`invalid cookie path: ${JSON.stringify(options.path)}`)
+  }
+  if (options.domain !== undefined && !DOMAIN.test(options.domain)) {
+    throw new TypeError(`invalid cookie domain: ${JSON.stringify(options.domain)}`)
+  }
+  if (
+    options.maxAge !== undefined &&
+    (!Number.isFinite(options.maxAge) || Math.abs(options.maxAge) > Number.MAX_SAFE_INTEGER)
+  ) {
+    throw new TypeError("cookie maxAge must be a finite number")
+  }
+  if (options.expires !== undefined && Number.isNaN(options.expires.getTime())) {
+    throw new TypeError("cookie expires must be a valid Date")
+  }
+  if (options.sameSite === "none" && !options.secure) {
+    // Browsers reject SameSite=None without Secure (RFC 6265bis).
+    throw new TypeError("cookie sameSite \"none\" requires secure: true")
+  }
+  if (name.startsWith("__Secure-") && !options.secure) {
+    throw new TypeError("__Secure- cookies require secure: true")
+  }
+  if (
+    name.startsWith("__Host-") &&
+    (!options.secure || options.path !== "/" || options.domain !== undefined)
+  ) {
+    throw new TypeError("__Host- cookies require secure: true, path: \"/\", and no domain")
+  }
+
+  const parts = [`${name}=${encodeURIComponent(value.toWellFormed())}`]
   if (options.path) parts.push(`Path=${options.path}`)
   if (options.domain) parts.push(`Domain=${options.domain}`)
   if (options.maxAge !== undefined) parts.push(`Max-Age=${Math.floor(options.maxAge)}`)
@@ -33,29 +71,57 @@ export function setCookie(
   if (options.httpOnly) parts.push("HttpOnly")
   if (options.secure) parts.push("Secure")
   if (options.sameSite) parts.push(`SameSite=${options.sameSite[0]!.toUpperCase() + options.sameSite.slice(1)}`)
-  response.headers.append("set-cookie", parts.join("; "))
+
+  try {
+    response.headers.append("set-cookie", parts.join("; "))
+    return response
+  } catch {
+    // Immutable headers (spec-compliant redirect/fetch responses; Bun's
+    // are mutable). Return a rebuilt response — callers that may hold
+    // such a response should use the return value.
+    const headers = new Headers(response.headers)
+    headers.append("set-cookie", parts.join("; "))
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
+  }
 }
 
-function parseCookies(header: string | null): Record<string, string> {
-  const out: Record<string, string> = {}
+/** Shared with session(); not part of the public index exports. */
+export function parseCookies(header: string | null): Record<string, string> {
+  // Null-prototype map: "__proto__"/"hasOwnProperty" are data, not
+  // inherited Object.prototype members.
+  const out: Record<string, string> = Object.create(null)
   if (!header) return out
 
   for (const part of header.split(";")) {
     const idx = part.indexOf("=")
     if (idx === -1) continue
+    // Cookie names are literal tokens and are NOT percent-decoded:
+    // "%5F%5FHost-sid" must not alias "__Host-sid".
     const name = part.slice(0, idx).trim()
     if (!name) continue
-    // Never throw on client garbage: keep the raw value when decoding fails.
-    out[safeDecode(name)] = safeDecode(part.slice(idx + 1).trim())
+    // First occurrence wins: browsers send longer-path (more specific)
+    // cookies first (RFC 6265 §5.4).
+    if (Object.hasOwn(out, name)) continue
+    let value = part.slice(idx + 1).trim()
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+      value = value.slice(1, -1)
+    }
+    out[name] = safeDecode(value)
   }
 
   return out
 }
 
-function safeDecode(s: string): string {
+function safeDecode(value: string): string {
+  // Values set via setCookie() are percent-encoded, so decode them; but
+  // a raw "%" is a legal cookie-octet and must not throw URIError.
   try {
-    return decodeURIComponent(s)
+    return decodeURIComponent(value)
   } catch {
-    return s
+    return value
   }
 }

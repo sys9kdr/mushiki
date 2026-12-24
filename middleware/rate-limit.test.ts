@@ -34,9 +34,21 @@ describe("rateLimit", () => {
     })
   })
 
-  test("keys by forwarded IP header", async () => {
+  test("keys by socket IP by default; spoofed XFF does not rotate buckets", async () => {
     const app = createApp()
       .use(rateLimit({ windowMs: 60_000, limit: 1 }))
+      .get("/", () => new Response("ok"))
+    await withApp(app, async (base) => {
+      expect((await fetch(base + "/", { headers: { "x-forwarded-for": "1.2.3.4" } })).status).toBe(200)
+      expect((await fetch(base + "/", { headers: { "x-forwarded-for": "1.2.3.4" } })).status).toBe(429)
+      // A different spoofed XFF from the same socket is the same bucket.
+      expect((await fetch(base + "/", { headers: { "x-forwarded-for": "5.6.7.8" } })).status).toBe(429)
+    })
+  })
+
+  test("legacy trustForwardedFor keys by forwarded IP header", async () => {
+    const app = createApp()
+      .use(rateLimit({ windowMs: 60_000, limit: 1, trustForwardedFor: true }))
       .get("/", () => new Response("ok"))
     await withApp(app, async (base) => {
       expect((await fetch(base + "/", { headers: { "x-forwarded-for": "1.2.3.4" } })).status).toBe(200)

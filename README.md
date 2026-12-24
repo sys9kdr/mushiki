@@ -120,7 +120,8 @@ type Context<State = {}> = {
   req: Request
   params: Record<string, string>
   state: State
-  server: Bun.Server<any>
+  clientIp?: string
+  server?: Bun.Server<any> // the Bun server handling this request
 }
 ```
 
@@ -233,7 +234,7 @@ const logger: Middleware = async (ctx, next) => {
 app.use(logger)
 ```
 
-Middleware share a single per-request context. Call `next(ctx)` to continue (or `next()` — the same context is forwarded). Middleware can read and write `ctx.state`:
+Middleware share a single per-request context. Call `next(ctx)` to continue (or `next()` — the same context is forwarded; `next(newCtx)` replaces the context for everything downstream). Call `next` at most once per middleware, and always return (or `await`) its result: returning `undefined` or any non-`Response` is an error routed to the error handler, not a silent pass-through. Middleware can read and write `ctx.state`:
 
 ```ts
 const requestId: Middleware<{ requestId: string }> = (ctx, next) => {
@@ -249,6 +250,8 @@ Type the app's state once and it flows to every handler:
 ```ts
 const app = createApp<{ user?: User }>()
 ```
+
+State starts empty per request unless you seed it: `createApp(initialState)` accepts a value (shallow-cloned per request) or a factory called per request. Middleware that provides state widens the app type when chained, so `createApp().use(logger()).get("/", ({ state }) => ...)` knows `state.requestId` is a `string`.
 
 Authentication is the same mechanism:
 
@@ -339,8 +342,8 @@ Application definition
 Global middleware:
 
 ```ts
-app.use(logger)
-app.use(cors)
+app.use(logger())
+app.use(cors())
 ```
 
 Path-scoped middleware:
@@ -352,8 +355,8 @@ app.use("/api", auth)
 A typical application:
 
 ```ts
-app.use(logger)
-app.use(cors)
+app.use(logger())
+app.use(cors())
 
 app.use("/api", auth)
 
@@ -370,6 +373,8 @@ app.post("/users", validate(userSchema), createUser)
 ```
 
 Global and path-scoped middleware run first (outermost); route-level middleware run inside them, just before the handler.
+
+Path scopes match the **request pathname**, not the declared route pattern: `app.use("/api", auth)` also protects a `/:tenant/admin` or `/*` route when the request is under `/api`, and does not run for requests outside it. `use("/", mw)` matches every path; `use("/api/", mw)` and `use("/api/*", mw)` both mean the `/api` subtree. A scope must start with `/` — anything else throws at registration instead of silently never matching. Registration order between `use()` and routes does not matter: relationships are resolved when `toBun()` is called, so middleware registered after a route still applies to it.
 
 Seiro's middleware API is deliberately small.
 
@@ -388,7 +393,7 @@ Request → Response
 A plugin operates on the application definition:
 
 ```text
-App → App
+App → void   (mutates the definition; synchronous)
 ```
 
 A minimal plugin can therefore look like:
@@ -400,7 +405,7 @@ type Plugin = (app: App) => void
 For example:
 
 ```ts
-const health = (): Plugin => app => {
+const healthPlugin = (): Plugin => app => {
   app.get("/health", () =>
     Response.json({
       status: "ok",
@@ -408,10 +413,10 @@ const health = (): Plugin => app => {
   )
 }
 
-app.plugin(health())
+app.plugin(healthPlugin())
 ```
 
-Plugins are intended for application-level extensions that need to inspect or modify the application definition.
+Plugins are intended for application-level extensions that need to inspect or modify the application definition. They must be synchronous: returning a promise throws, because async registrations would race `toBun()`.
 
 Most request-time concerns should simply be middleware.
 
@@ -451,7 +456,7 @@ Conceptually:
            Bun.serve()
 ```
 
-The transformation happens during application setup.
+The transformation happens during application setup. `toBun()` returns a snapshot: registering routes or middleware, or replacing the error/fallback handlers, afterwards does not mutate an already-produced configuration.
 
 The server itself remains entirely Bun's responsibility.
 
@@ -476,16 +481,21 @@ app.onShutdown(async () => {
 await app.start({ port: 3000 })
 ```
 
-* `onStart(hook)` — `(server: Bun.Server) => void | Promise<void>`, called after the server is up.
-* `onShutdown(hook)` — `() => void | Promise<void>`, called in order on `SIGINT`/`SIGTERM` before the server stops.
-* `start(options)` — returns the running `Bun.Server`; `SIGINT`/`SIGTERM` run shutdown hooks and stop the server (no forced `process.exit`). Pass `handleSignals: false` to manage signals yourself.
-* `websocket(handler)` / `ws(handler)` — registers `Bun.serve`'s `websocket` handler; `idleTimeout` and other server options pass through `start()`.
+* `onStart(hook)` — `(server: Bun.Server) => void | Promise<void>`, called in order after the server is up. If a hook throws, `start()` rejects and the server is stopped again — nothing is left listening.
+* `onShutdown(hook)` — `() => void | Promise<void>`, called in order before the server stops. Hooks are isolated: one failing hook does not skip the rest.
+* `start(options)` — returns the running `Bun.Server` and installs `SIGINT`/`SIGTERM` handlers that run the shutdown hooks, stop the server, and exit (`0`, or `1` if a hook failed). Starting an already-started app throws. Pass `handleSignals: false` to manage signals yourself. `options` is `Bun.serve()` options minus `routes`/`fetch`/`error`, which Seiro owns — so `port`, `hostname`, `tls`, `idleTimeout`, `websocket`, etc. all pass through.
+* `stop()` — runs the shutdown hooks, stops the server, and removes the signal handlers, so the app can be started again. Prefer it over `server.stop()`, which cannot remove Seiro's signal handlers.
+* `websocket(handler)` / `ws(handler)` — registers `Bun.serve`'s `websocket` handler in the config returned by `toBun()`.
 
-The `health()` middleware turns the readiness signal into an endpoint:
+The `health()` plugin turns the readiness signal into an endpoint:
 
 ```ts
-app.use(health()) // GET /healthz → 200 while up, 503 while shutting down
+app.plugin(health()) // GET /health → 200 while ready, 503 while shutting down
+app.plugin(health({ path: "/healthz", readiness: () => db.connected }))
 ```
+
+A `readiness` check that returns `false` or throws yields `503`; responses
+carry `Cache-Control: no-store`.
 
 ---
 
@@ -494,19 +504,31 @@ app.use(health()) // GET /healthz → 200 while up, 503 while shutting down
 A thrown error inside a handler or middleware is caught and routed to Seiro's error handler with the request context. The default returns a JSON `500` (`Internal server error` in production, message+stack otherwise):
 
 ```ts
+{
+  "error": "Internal server error"
+}
+```
+
+In non-production environments the message and stack are included to aid debugging.
+
+Customize it. The handler receives the request context when the error came from a handler, middleware, or the fallback:
+
+```ts
 app.onError((error, ctx) =>
   Response.json(
-    { message: (error as Error).message, path: ctx?.req.url },
+    { message: (error as Error).message, path: ctx && new URL(ctx.req.url).pathname },
     { status: 503 },
   ),
 )
 ```
 
+If the custom handler itself throws, rejects, or returns a non-`Response`, Seiro falls back to the default `500` instead of leaking Bun's HTML error page.
+
 ---
 
 # Not Found
 
-Unmatched routes return Bun's default `404`.
+Unmatched routes — and method mismatches on matched paths (there is no `405`) — return `404`.
 
 Customize the fallback with `notFound()`:
 
@@ -516,7 +538,7 @@ app.notFound(() =>
 )
 ```
 
-The fallback runs through global (unscoped) middleware, so logging and CORS still apply to 404s.
+The fallback (including the default `404`) runs through global middleware and any path-scoped middleware matching the request path, so logging, CORS, and scoped auth still apply to 404s.
 
 ---
 
@@ -602,6 +624,20 @@ Bun.serve({
 })
 ```
 
+WebSocket upgrade works through the context's server reference, with the `websocket` handlers passed to `start()`:
+
+```ts
+const app = createApp().get("/ws", ({ req, server }) => {
+  if (server?.upgrade(req)) return undefined as unknown as Response
+  return new Response("upgrade failed", { status: 400 })
+})
+
+await app.start({
+  port: 3000,
+  websocket: { message: (ws, msg) => ws.send(msg) },
+})
+```
+
 Seiro's purpose is not to make Bun look like another runtime.
 
 It is to make Bun pleasant to build applications with.
@@ -621,24 +657,24 @@ app.use(logger())
 app.use(body())
 ```
 
-`cors()` supports `origin` (string, `RegExp`, array, `true` to reflect, or a function), `methods`, `allowedHeaders`, `exposedHeaders`, `credentials`, and `maxAge`. Preflight (`OPTIONS`) requests are short-circuited with a `204`.
+`cors()` supports `origin` (string, `RegExp`, array, `true` to reflect, or a function), `methods`, `allowedHeaders`, `exposedHeaders`, `credentials`, and `maxAge`. Preflight (`OPTIONS`) requests are short-circuited with a `204`. `credentials: true` requires an explicit origin policy (allowlist, `true`, or a function) — combining it with the default `origin: "*"` throws instead of silently reflecting every origin. Anchor `RegExp` origins yourself (e.g. `/^https:\/\/app\.example\.com$/`); they are matched with `test()` as written.
 
-`helmet()` sets security headers like `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `Strict-Transport-Security`, with options to tweak or disable each one.
+`helmet()` sets security headers like `Content-Security-Policy`, `Permissions-Policy` (camera/microphone/geolocation/payment/usb and similar disabled by default; `permissionsPolicy: { camera: ["self"] }` to allow, `false` to drop the header), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `Strict-Transport-Security`, with options to tweak or disable each one. `crossOriginEmbedderPolicy` accepts `true`/`"require-corp"` or `"credentialless"`. A header a handler sets explicitly wins over the helmet default. Headers are applied to responses the downstream chain returns; if the chain throws, the error handler's `500` response does not pass back through `helmet()`.
 
-`logger()` writes one JSON line per request (method, path, status, duration, request ID) and adds a `x-request-id` header to the response.
+`logger()` writes one JSON line per request (method, path, status, duration, request ID) and adds a `x-request-id` header to the response. An incoming request ID is forwarded when it is a plausible ID (non-empty, printable, at most 256 chars); otherwise a UUID is generated. When the chain throws, the error is rethrown for the error handler, so that `500` response carries no `x-request-id` header (the log entry does).
 
-`body()` parses JSON, URL-encoded, and text bodies into `state.body`, enforcing a size limit (`413` past it, `400` on invalid JSON).
+`body()` parses JSON (including `+json` media types), URL-encoded, and text bodies into `state.body`, enforcing a size limit while streaming (`413` past it, `400` on invalid JSON or invalid UTF-8). Duplicate URL-encoded keys become arrays; an empty body leaves `state.body` undefined. `authenticate` reads a case-insensitive `Bearer` scheme and answers `401` with a `WWW-Authenticate: Bearer` challenge; `verify` signals an invalid token by returning `null`/`undefined` (throwing is a server error). `setCookie()` validates the cookie name and attributes (`SameSite=None` requires `secure: true`, `__Host-`/`__Secure-` prefixes are enforced) and returns the response. `compress()` streams gzip past its threshold, honors `Accept-Encoding` q-values and `Cache-Control: no-transform`, and skips `text/event-stream` and range responses.
 
 Every route path also gets automatic `HEAD` and `OPTIONS` handlers:
 
-* `HEAD` mirrors the `GET` handler (body stripped by Bun) when no explicit `HEAD` is registered.
-* `OPTIONS` runs the same middleware chain, otherwise returning `404` — so preflight requests pass through middleware like `cors()`.
+* `HEAD` mirrors the `GET` route — same handler (body stripped by Bun) and same middleware chain, including route-level middleware — when no explicit `HEAD` is registered.
+* `OPTIONS` runs the path's middleware chain (global, path-scoped, and route-level), otherwise returning `404` — so preflight requests pass through middleware like `cors()` even when it is registered at route level. An explicit `OPTIONS` handler wins over the automatic one.
 
 More policies ship alongside:
 
 | Middleware     | What it does                                                             |
 | -------------- | ------------------------------------------------------------------------ |
-| `health()`     | `/healthz` readiness endpoint, `503` while the app is shutting down      |
+| `health()`     | plugin: `/health` readiness endpoint, `503` while shutting down / not ready |
 | `validate()`   | Standard Schema (V1) validation of `body`/`query` into `state.body`      |
 | `authenticate` | `verify(token, req)` → user, `401` when missing/invalid                  |
 | `authorize`    | role checks against the authenticated user, `401`/`403`                  |
@@ -647,6 +683,21 @@ More policies ship alongside:
 | `compress()`   | gzip-compresses compressible responses past a threshold (`Vary` handled) |
 | `rateLimit()`  | in-memory (or pluggable-store) fixed-window limiter, `429` on excess     |
 | `timeout()`    | aborts slow chains with `408` and exposes an `AbortSignal` on state      |
+| `csrf()`       | Origin / Fetch-Metadata CSRF check for cookie-authenticated routes       |
+| `session()`    | signed-cookie sessions with a pluggable server-side store                |
+| `clientIp()`   | resolves `ctx.clientIp` from the socket IP and trusted `X-Forwarded-For` |
+
+`validate()` writes the validated value to `state.body` (for `source: "query"` too); pass `stateKey` to validate body and query on one route without overwriting. Repeated query keys arrive as `string[]`, single keys as `string`.
+
+Every context carries `ctx.clientIp`: the socket address from `server.requestIP(req)`, never a header. Behind proxies, register `clientIp({ trustProxy })` first to interpret `X-Forwarded-For` in exactly one place — `trustProxy: 1` trusts one hop (entries a client prepends are ignored), `true` trusts the whole chain and takes the leftmost entry, the default `false` ignores the header. With numeric `trustProxy`, entries a client prepends are ignored and a malformed entry in the trusted suffix discards the header; if the chain is shorter than the trusted hop count, the socket IP wins. Downstream middleware should read `ctx.clientIp`, not the header.
+
+`rateLimit()` keys by `ctx.clientIp` by default, so spoofed `X-Forwarded-For` cannot rotate buckets. (Earlier versions trusted the first XFF entry by default; `trustForwardedFor: true` restores that legacy behavior.) Responses carry `x-ratelimit-limit`/`-remaining`/`-reset` (seconds until reset); `429` also carries `Retry-After`. Use `prefix` to share one store between limiters and `skip` to bypass (e.g. health checks). Invalid options throw at construction instead of silently disabling the limit.
+
+`session({ secret })` is the cookie-authentication base: the cookie carries only a signed opaque id (`id.HMAC-SHA256`, WebCrypto), data lives in a pluggable store (`memorySessionStore()` by default, single-instance only). `secret` is required, at least 32 bytes, loaded from the environment; pass an array to rotate (sign with the first, verify against any, old cookies are re-issued). Defaults: `sid` cookie, `HttpOnly`, `SameSite=Lax`, `Secure`, `Path=/`, 7-day absolute expiry (`rolling: true` extends on each request), and no cookie/store entry until the handler writes data (`saveUninitialized: true` to change that). A tampered, expired, or unknown id silently starts a fresh anonymous session — a client-chosen id is never adopted. Call `state.session.regenerate()` after login and `state.session.destroy()` at logout. Data must stay structured-cloneable; concurrent requests on one session are last-write-wins; if the chain throws, nothing is saved.
+
+`csrf()` guards cookie-authenticated state-changing routes without tokens: safe methods pass, unsafe ones are judged by `Origin` (must equal the request origin or an `allowedOrigins` entry — a sibling subdomain is a different origin and is rejected unless allowlisted), then `Sec-Fetch-Site`, then `Referer`, failing closed with `403` when no signal is present (`allowMissingOrigin: true` for non-browser clients). Behind a TLS-terminating proxy the request URL's origin is the internal one, so allowlist the public origin. Pair it with `session()`; `SameSite=Lax` alone does not cover same-site attackers or `SameSite=None` deployments.
+
+`timeout(ms)` bounds the time until the downstream chain returns a `Response`; it does not stop a streaming body, and a handler that ignores `state.signal` keeps running after the `408`. The signal composes with any earlier middleware's signal and the client-disconnect signal.
 
 Authentication, authorization, sessions, and similar policies remain independent middleware.
 

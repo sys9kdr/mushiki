@@ -2,7 +2,15 @@ export type Context<State = {}> = {
   req: Request
   params: Record<string, string>
   state: State
-  server: Bun.Server<any>
+  /**
+   * Client IP. Initially the socket address from `server.requestIP(req)`
+   * (never a header, so it cannot be spoofed by direct clients);
+   * `clientIp({ trustProxy })` middleware may rewrite it by interpreting
+   * `X-Forwarded-For`. Undefined when no server/socket is available.
+   */
+  clientIp?: string
+  /** The Bun server handling this request (e.g. for `server.upgrade(req)`). */
+  server?: Bun.Server<any>
 }
 
 export type Handler<State = {}> = (ctx: Context<State>) => Response | Promise<Response>
@@ -19,11 +27,28 @@ export type Plugin<State = {}> = (app: App<State>) => void
 /** Single source of truth: Bun's method union. `ALL_METHODS` below must stay exhaustive. */
 export type Method = Bun.Serve.HTTPMethod
 
-export type ErrorHandler = (error: unknown, ctx?: Context<any>) => Response | Promise<Response>
+/**
+ * Receives errors thrown by handlers, middleware, and the fallback, along
+ * with the request context when one exists. Errors raised outside a request
+ * (routed through Bun's `error` callback) have no context.
+ */
+export type ErrorHandler<State = {}> = (
+  error: unknown,
+  ctx?: Context<State>,
+) => Response | Promise<Response>
 
-export type FallbackHandler = (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
+export type FallbackHandler = (
+  req: Request,
+  server?: Bun.Server<any>,
+) => Response | Promise<Response>
 
-type RouteHandler = Bun.Serve.Handler<Request, Bun.Server<any>, Response>
+/** Initial per-request state: a value (shallow-cloned per request) or a factory. */
+export type InitialState<State> = State | (() => State)
+
+export type RouteHandler = (
+  req: Request,
+  server?: Bun.Server<any>,
+) => Response | Promise<Response>
 
 export type StaticRouteValue = Response | Bun.BunFile | Bun.HTMLBundle
 
@@ -35,18 +60,27 @@ export type ServeConfigWithoutWebSocket = {
   // and narrows per-method statics to `Response` only).
   routes: Record<string, any>
   error: (error: unknown) => Response | Promise<Response>
-  fetch?: (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
+  fetch: RouteHandler
   websocket?: never
 }
 
 export type ServeConfigWithWebSocket = {
   routes: Record<string, any>
   error: (error: unknown) => Response | Promise<Response>
-  fetch?: (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
+  fetch: RouteHandler
   websocket: Bun.WebSocketHandler<any>
 }
 
 export type ServeConfig = ServeConfigWithoutWebSocket | ServeConfigWithWebSocket
+
+export type LifecycleHook = (server: Bun.Server<any>) => void | Promise<void>
+export type ShutdownHook = () => void | Promise<void>
+
+/** `Bun.serve()` options Seiro does not own; `routes`/`fetch`/`error` come from `toBun()`. */
+export type ServeOptions = Omit<
+  Parameters<typeof Bun.serve>[0],
+  "routes" | "fetch" | "error"
+>
 
 const ALL_METHODS = [
   "GET",
@@ -76,14 +110,7 @@ type MiddlewareEntry<State> = {
 
 type RouteArgs<State> = [...Middleware<any>[], Handler<State> | StaticRouteValue]
 
-type LifecycleHook = (server: Bun.Server<any>) => void | Promise<void>
-type ShutdownHook = () => void | Promise<void>
-type ServeOptions = Omit<
-  Parameters<typeof Bun.serve>[0],
-  "routes" | "fetch" | "error"
->
-
-const defaultErrorHandler: ErrorHandler = (error, _ctx) => {
+const defaultErrorHandler: ErrorHandler<any> = (error, _ctx) => {
   console.error(error)
 
   if (process.env.NODE_ENV === "production") {
@@ -99,69 +126,143 @@ const defaultErrorHandler: ErrorHandler = (error, _ctx) => {
 export class App<State = {}> {
   private routes: Route<State>[] = []
   private middlewares: MiddlewareEntry<State>[] = []
-  private errorHandler: ErrorHandler = defaultErrorHandler
+  private errorHandler: ErrorHandler<State> = defaultErrorHandler
   private fallback?: FallbackHandler
   private wsHandler?: Bun.WebSocketHandler<any>
   private startHooks: LifecycleHook[] = []
   private shutdownHooks: ShutdownHook[] = []
+  private readonly initialState: () => State
+  private server?: Bun.Server<any>
+  private shutdownPromise?: Promise<boolean>
+  private readonly signalShutdown = () => {
+    void this.shutdown().then((ok) => process.exit(ok ? 0 : 1))
+  }
 
-  use(...middlewares: Middleware<any>[]): this
-  use(scope: string, ...middlewares: Middleware<any>[]): this
+  constructor(initialState?: InitialState<State>) {
+    if (typeof initialState === "function") {
+      this.initialState = initialState as () => State
+    } else if (initialState !== undefined) {
+      this.initialState = () => ({ ...initialState })
+    } else {
+      this.initialState = () => ({}) as State
+    }
+  }
+
+  use(...middlewares: [Middleware<State>, ...Middleware<State>[]]): this
+  use<S extends object>(
+    ...middlewares: [Middleware<S>, ...Middleware<S>[]]
+  ): App<State & S>
+  use(
+    scope: string,
+    ...middlewares: [Middleware<State>, ...Middleware<State>[]]
+  ): this
+  use<S extends object>(
+    scope: string,
+    ...middlewares: [Middleware<S>, ...Middleware<S>[]]
+  ): App<State & S>
   use(
     scope: string | Middleware<any>,
     ...middlewares: Middleware<any>[]
   ): this {
     if (typeof scope === "string") {
+      if (middlewares.length === 0) {
+        throw new TypeError(`app.use("${scope}") requires at least one middleware`)
+      }
       const normalized = normalizeScope(scope)
       for (const middleware of middlewares) {
+        assertFunction(middleware, "middleware")
         this.middlewares.push({ scope: normalized, fn: middleware })
       }
     } else {
-      for (const middleware of [scope, ...middlewares]) {
+      const all = [scope, ...middlewares]
+      for (const middleware of all) {
+        assertFunction(middleware, "middleware")
         this.middlewares.push({ fn: middleware })
       }
     }
     return this
   }
 
-  get(path: string, ...args: RouteArgs<State>): this {
+  get(path: string, ...args: RouteArgs<State>): this
+  get<S extends object>(
+    path: string,
+    ...args: [...Middleware<S>[], Handler<State & S>]
+  ): this
+  get(path: string, ...args: any[]): this {
     return this.add(["GET"], path, args)
   }
 
-  post(path: string, ...args: RouteArgs<State>): this {
+  post(path: string, ...args: RouteArgs<State>): this
+  post<S extends object>(
+    path: string,
+    ...args: [...Middleware<S>[], Handler<State & S>]
+  ): this
+  post(path: string, ...args: any[]): this {
     return this.add(["POST"], path, args)
   }
 
-  put(path: string, ...args: RouteArgs<State>): this {
+  put(path: string, ...args: RouteArgs<State>): this
+  put<S extends object>(
+    path: string,
+    ...args: [...Middleware<S>[], Handler<State & S>]
+  ): this
+  put(path: string, ...args: any[]): this {
     return this.add(["PUT"], path, args)
   }
 
-  patch(path: string, ...args: RouteArgs<State>): this {
+  patch(path: string, ...args: RouteArgs<State>): this
+  patch<S extends object>(
+    path: string,
+    ...args: [...Middleware<S>[], Handler<State & S>]
+  ): this
+  patch(path: string, ...args: any[]): this {
     return this.add(["PATCH"], path, args)
   }
 
-  delete(path: string, ...args: RouteArgs<State>): this {
+  delete(path: string, ...args: RouteArgs<State>): this
+  delete<S extends object>(
+    path: string,
+    ...args: [...Middleware<S>[], Handler<State & S>]
+  ): this
+  delete(path: string, ...args: any[]): this {
     return this.add(["DELETE"], path, args)
   }
 
-  head(path: string, ...args: RouteArgs<State>): this {
+  head(path: string, ...args: RouteArgs<State>): this
+  head<S extends object>(
+    path: string,
+    ...args: [...Middleware<S>[], Handler<State & S>]
+  ): this
+  head(path: string, ...args: any[]): this {
     return this.add(["HEAD"], path, args)
   }
 
-  options(path: string, ...args: RouteArgs<State>): this {
+  options(path: string, ...args: RouteArgs<State>): this
+  options<S extends object>(
+    path: string,
+    ...args: [...Middleware<S>[], Handler<State & S>]
+  ): this
+  options(path: string, ...args: any[]): this {
     return this.add(["OPTIONS"], path, args)
   }
 
-  all(path: string, ...args: RouteArgs<State>): this {
+  all(path: string, ...args: RouteArgs<State>): this
+  all<S extends object>(
+    path: string,
+    ...args: [...Middleware<S>[], Handler<State & S>]
+  ): this
+  all(path: string, ...args: any[]): this {
     return this.add([...ALL_METHODS], path, args)
   }
 
-  onError(handler: ErrorHandler): this {
+  onError(handler: ErrorHandler<State>): this {
+    assertFunction(handler, "error handler")
     this.errorHandler = handler
     return this
   }
 
   notFound(handler: FallbackHandler): this {
+    assertFunction(handler, "notFound handler")
     this.fallback = handler
     return this
   }
@@ -177,65 +278,142 @@ export class App<State = {}> {
   }
 
   plugin(plugin: Plugin<State>): this {
-    plugin(this)
+    assertFunction(plugin, "plugin")
+    const result: unknown = plugin(this)
+    if (
+      result !== null &&
+      (typeof result === "object" || typeof result === "function") &&
+      typeof (result as { then?: unknown }).then === "function"
+    ) {
+      throw new TypeError(
+        "plugins must be synchronous; an async plugin's registrations would race toBun()/start()",
+      )
+    }
     return this
   }
 
   onStart(hook: LifecycleHook): this {
+    assertFunction(hook, "onStart hook")
     this.startHooks.push(hook)
     return this
   }
 
   onShutdown(hook: ShutdownHook): this {
+    assertFunction(hook, "onShutdown hook")
     this.shutdownHooks.push(hook)
     return this
   }
 
-  async start(options: ServeOptions & { handleSignals?: boolean } = {}): Promise<Bun.Server<any>> {
+  async start(
+    options: ServeOptions & { handleSignals?: boolean } = {},
+  ): Promise<Bun.Server<any>> {
+    if (this.server) {
+      throw new Error("app is already started; call app.stop() before starting it again")
+    }
     const { handleSignals = true, ...serveOptions } = options
     const server = Bun.serve({ ...serveOptions, ...this.toBun() } as Parameters<typeof Bun.serve>[0])
-
-    for (const hook of this.startHooks) {
-      await hook(server)
+    this.server = server
+    this.shutdownPromise = undefined
+    if (handleSignals) {
+      process.once("SIGINT", this.signalShutdown)
+      process.once("SIGTERM", this.signalShutdown)
     }
 
-    if (handleSignals) {
-      let shuttingDown = false
-      const shutdown = async () => {
-        if (shuttingDown) return
-        shuttingDown = true
-        try {
-          for (const hook of this.shutdownHooks) {
-            await hook()
-          }
-        } finally {
-          await server.stop(true)
-        }
+    try {
+      for (const hook of this.startHooks) {
+        await hook(server)
       }
-
-      process.once("SIGINT", shutdown)
-      process.once("SIGTERM", shutdown)
+    } catch (error) {
+      this.removeSignalHandlers()
+      this.server = undefined
+      server.stop(true)
+      throw error
     }
 
     return server
   }
 
+  /**
+   * Run shutdown hooks (each isolated: one failing hook does not skip the
+   * rest), stop the server, and remove the signal handlers installed by
+   * `start()`. Throws an `AggregateError` if any hook failed, after cleanup.
+   */
+  async stop(): Promise<void> {
+    if (!this.server && !this.shutdownPromise) return
+    const ok = await this.shutdown()
+    if (!ok) {
+      throw new AggregateError(this.shutdownErrors, "one or more shutdown hooks failed")
+    }
+  }
+
+  private shutdownErrors: unknown[] = []
+
+  private removeSignalHandlers(): void {
+    process.removeListener("SIGINT", this.signalShutdown)
+    process.removeListener("SIGTERM", this.signalShutdown)
+  }
+
+  /** Idempotent: concurrent SIGINT/SIGTERM/stop() share one shutdown. */
+  private shutdown(): Promise<boolean> {
+    this.shutdownPromise ??= (async () => {
+      this.removeSignalHandlers()
+      const server = this.server
+      this.server = undefined
+      this.shutdownErrors = []
+      for (const hook of this.shutdownHooks) {
+        try {
+          await hook()
+        } catch (error) {
+          console.error(error)
+          this.shutdownErrors.push(error)
+        }
+      }
+      server?.stop(true)
+      return this.shutdownErrors.length === 0
+    })()
+    return this.shutdownPromise
+  }
+
   toBun(): ServeConfig {
+    // Snapshot: later onError()/notFound()/use()/route registrations do not
+    // mutate an already-produced config.
+    const errorHandler = this.errorHandler
+    const fallback = this.fallback
+    const wsHandler = this.wsHandler
+    const handleError = makeErrorHandler(errorHandler)
     const routes: Routes = {}
-    const info = new Map<string, { chain: Middleware<State>[]; getValue?: RouteHandler | StaticRouteValue }>()
-    const onError = (err: unknown, ctx: Context<State>) => this.errorHandler(err, ctx)
+    const info = new Map<
+      string,
+      {
+        chain: Middleware<State>[]
+        getValue?: RouteHandler | StaticRouteValue
+        routeMiddlewares: Middleware<State>[]
+      }
+    >()
 
     for (const route of this.routes) {
       let pathInfo = info.get(route.path)
       if (!pathInfo) {
         pathInfo = {
-          chain: this.middlewares.filter((entry) => inScope(entry, route.path)).map((entry) => entry.fn),
+          chain: this.middlewares
+            .filter(
+              (entry) =>
+                entry.scope === undefined || patternMayMatchScope(entry.scope, route.path),
+            )
+            .map((entry) => scoped(entry)),
+          routeMiddlewares: [],
         }
         info.set(route.path, pathInfo)
       }
 
+      for (const middleware of route.middlewares) {
+        if (!pathInfo.routeMiddlewares.includes(middleware)) {
+          pathInfo.routeMiddlewares.push(middleware)
+        }
+      }
+
       const chain = [...pathInfo.chain, ...route.middlewares]
-      const value = toRouteValue(route.handler, chain, onError)
+      const value = toRouteValue(route.handler, chain, handleError, this.initialState)
       const entry = (routes[route.path] ??= {})
       for (const method of route.methods) {
         entry[method] = value
@@ -243,91 +421,259 @@ export class App<State = {}> {
       }
     }
 
-    for (const [path, { chain, getValue }] of info) {
+    for (const [path, pathInfo] of info) {
       const entry = (routes[path] ??= {})
 
-      if (!entry.HEAD && getValue) {
-        entry.HEAD = getValue
+      // Auto HEAD mirrors the GET route, including its route-level middleware.
+      if (!entry.HEAD && pathInfo.getValue) {
+        entry.HEAD = pathInfo.getValue
       }
 
+      // Auto OPTIONS runs the path's middleware chain (global, scoped, and
+      // route-level) so e.g. a route-level cors() can answer preflight;
+      // the terminal is 404 when nothing short-circuits.
       if (!entry.OPTIONS) {
-        entry.OPTIONS = compose(() => new Response("Not Found", { status: 404 }), chain, onError)
+        entry.OPTIONS = compose(
+          () => new Response("Not Found", { status: 404 }),
+          [...pathInfo.chain, ...pathInfo.routeMiddlewares],
+          handleError,
+          this.initialState,
+        )
       }
     }
 
-    const base: ServeConfigWithoutWebSocket = { routes, error: (error) => this.errorHandler(error) }
+    // Always provide fetch: unmatched paths and method mismatches run the
+    // fallback (or a default 404) through global middleware and any
+    // path-scoped middleware matching the request path. This also keeps an
+    // app with no routes servable instead of failing inside Bun.serve().
+    const fetch = compose(
+      (ctx) =>
+        fallback ? fallback(ctx!.req, ctx!.server) : new Response("Not Found", { status: 404 }),
+      this.middlewares.map((entry) => scoped(entry)),
+      handleError,
+      this.initialState,
+    )
 
-    if (this.fallback) {
-      const chain = this.middlewares
-        .filter((entry) => entry.scope === undefined)
-        .map((entry) => entry.fn)
-      base.fetch = compose((ctx: Context<State>) => this.fallback!(ctx.req, ctx.server), chain, onError)
+    const base: ServeConfigWithoutWebSocket = {
+      routes,
+      error: (error) => handleError(error),
+      fetch,
     }
 
-    if (this.wsHandler) {
-      return { ...base, websocket: this.wsHandler }
+    if (wsHandler) {
+      return { ...base, websocket: wsHandler }
     }
 
     return base
   }
 
-  private add(methods: Method[], path: string, args: RouteArgs<State>): this {
+  /**
+   * Dispatch a request in-process, without starting a server — the test
+   * harness entry point (like Hono's `app.request`). The request runs
+   * through the same composed chains `toBun()` produces, including the
+   * automatic HEAD/OPTIONS entries, so middleware, error handling, and the
+   * fallback behave as they do under `Bun.serve()`. Each call takes a
+   * fresh `toBun()` snapshot, so routes registered between calls apply.
+   *
+   * Route matching mirrors Bun's native router (verified against a real
+   * server): exact segments beat `:param` segments, which beat a trailing
+   * `/*` wildcard, compared segment by segment; patterns of identical
+   * shape resolve to the later registration, as in Bun. A `:param` matches
+   * one non-empty segment and is percent-decoded (lossily, like Bun); the
+   * wildcard consumes the remaining segments (possibly one empty segment,
+   * so `/files/*` matches `/files/` but not `/files`) and, like Bun,
+   * contributes no entry to `ctx.params`. A path whose pattern matches but
+   * has no handler for the method — and any unmatched path — goes to the
+   * `fetch` fallback, exactly as Bun falls through to `fetch`.
+   *
+   * Relative inputs resolve against `http://localhost`. `ctx.server` and
+   * `ctx.clientIp` are undefined (there is no socket). HEAD responses have
+   * their body stripped with `content-length` preserved, as Bun does on
+   * the wire. Other wire-only headers Bun synthesizes when sending
+   * (`date`, `content-length`, and a default `content-type` for
+   * string/binary bodies, which Bun's `Response` constructor leaves
+   * unset) are absent in-process. WebSocket upgrades are not supported
+   * in-process.
+   */
+  async request(input: string | Request, init?: RequestInit): Promise<Response> {
+    const req =
+      typeof input === "string"
+        ? new Request(new URL(input, "http://localhost").href, init)
+        : init
+          ? new Request(input, init)
+          : input
+    const { routes, fetch } = this.toBun()
+    let pathname: string
+    try {
+      pathname = new URL(req.url).pathname
+    } catch {
+      pathname = req.url
+    }
+    const match = matchRoute(routes, req.method, pathname)
+    // makeContext() reads params off the request, as Bun's router sets them.
+    ;(req as Request & { params?: Record<string, string> }).params =
+      match?.params ?? {}
+    const response = await (match ? invokeRouteValue(match.handler, req) : fetch(req))
+    return req.method === "HEAD" ? stripHeadBody(response) : response
+  }
+
+  private add(methods: Method[], path: string, args: any[]): this {
+    if (typeof path !== "string" || !path.startsWith("/")) {
+      throw new TypeError(`route path must start with "/": ${JSON.stringify(path)}`)
+    }
+    if (args.length === 0) {
+      throw new TypeError(`route ${path} requires a handler`)
+    }
+    for (let i = 0; i < args.length - 1; i++) {
+      assertFunction(args[i], `middleware for route ${path}`)
+    }
     const handler = args.at(-1) as Handler<State> | StaticRouteValue
+    if (
+      typeof handler !== "function" &&
+      !(handler instanceof Response) &&
+      !(handler instanceof Blob) &&
+      (typeof handler !== "object" || handler === null)
+    ) {
+      throw new TypeError(`route ${path} handler must be a function or static route value`)
+    }
     const middlewares = args.slice(0, -1) as Middleware<State>[]
     this.routes.push({ path, methods, handler, middlewares })
     return this
   }
 }
 
-export function createApp<State = {}>(): App<State> {
-  return new App<State>()
+export function createApp<State extends object = {}>(
+  initialState?: InitialState<State>,
+): App<State> {
+  return new App<State>(initialState)
+}
+
+type ErrorSink<State> = (
+  error: unknown,
+  ctx?: Context<State>,
+) => Response | Promise<Response>
+
+/** A throwing/rejecting (or non-Response-returning) onError falls back to the default handler. */
+function makeErrorHandler<State>(handler: ErrorHandler<State>): ErrorSink<State> {
+  return (error, ctx) => {
+    try {
+      const result = handler(error, ctx)
+      if (isThenable(result)) {
+        return Promise.resolve(result).then(
+          (response) => assertResponse(response, "error handler"),
+          (handlerError) => defaultErrorHandler(handlerError),
+        )
+      }
+      return assertResponse(result, "error handler")
+    } catch (handlerError) {
+      return defaultErrorHandler(handlerError)
+    }
+  }
 }
 
 function compose<State>(
-  terminal: Next<State> | Handler<State>,
+  terminal: Next<State>,
   chain: Middleware<State>[],
-  onError?: (err: unknown, ctx: Context<State>) => Response | Promise<Response>,
+  handleError: ErrorSink<State>,
+  initialState: () => State,
 ): RouteHandler {
-  // Invariant: the chain always invokes the terminal with a context
-  // (`inner(c ?? ctx)` below), so a Handler is safe where Next is expected.
-  let next: Next<State> = terminal as Next<State>
+  let next: Next<State> = terminal
 
   for (let i = chain.length - 1; i >= 0; i--) {
     const middleware = chain[i]!
     const inner = next
-    next = (ctx?) => middleware(ctx!, (c?) => inner(c ?? ctx))
+    next = (ctx) => {
+      let called = false
+      return middleware(ctx!, (c?) => {
+        if (called) {
+          throw new Error("next() called multiple times in the same middleware")
+        }
+        called = true
+        return inner(c ?? ctx)
+      })
+    }
   }
 
   return (req, server) => {
-    const ctx = makeContext<State>(req, server)
-    let out: Response | Promise<Response>
+    const ctx = makeContext<State>(req, server, initialState)
     try {
-      out = next(ctx)
-    } catch (err) {
-      return onError ? onError(err, ctx) : Promise.reject(err)
+      const result = next(ctx)
+      if (isThenable(result)) {
+        return Promise.resolve(result)
+          .then((response) => assertResponse(response, "handler/middleware", req))
+          .catch((error) => handleError(error, ctx))
+      }
+      return assertResponse(result, "handler/middleware", req)
+    } catch (error) {
+      return handleError(error, ctx)
     }
-    if (out instanceof Promise) {
-      return onError ? out.then(undefined, (err) => onError(err, ctx)) : out
-    }
-    return out
   }
 }
 
-function makeContext<State>(req: Request, server: Bun.Server<any>): Context<State> {
-  const params = (req as Request & { params?: Record<string, string> }).params ?? {}
-  return { req, params, state: {} as State, server }
+function assertResponse(response: unknown, who: string, req?: Request): Response {
+  // Bun WebSocket upgrade: after server.upgrade(req) the handler returns
+  // undefined and Bun owns the socket; that is not a forgotten return.
+  if (
+    response === undefined &&
+    req?.headers.get("upgrade")?.toLowerCase() === "websocket"
+  ) {
+    return undefined as unknown as Response
+  }
+  if (!(response instanceof Response)) {
+    throw new TypeError(`${who} must return a Response (got ${typeof response})`)
+  }
+  return response
+}
+
+function isThenable(value: unknown): value is PromiseLike<Response> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  )
+}
+
+function assertFunction(value: unknown, who: string): void {
+  if (typeof value !== "function") {
+    throw new TypeError(`${who} must be a function (got ${typeof value})`)
+  }
+}
+
+function makeContext<State>(
+  req: Request,
+  server: Bun.Server<any> | undefined,
+  initialState: () => State,
+): Context<State> {
+  const params = (req as Request & { params?: Record<string, string> }).params
+  let clientIp: string | undefined
+  try {
+    const address = server?.requestIP(req)?.address
+    if (typeof address === "string" && address) clientIp = address
+  } catch {
+    // A server-like object without a working requestIP (tests, adapters)
+    // must not break request handling; clientIp stays undefined.
+  }
+  // Clone so mutating ctx.params cannot rewrite req.params.
+  return { req, params: params ? { ...params } : {}, state: initialState(), clientIp, server }
+}
+
+function handlerTerminal<State>(handler: Handler<State>): Next<State> {
+  return (ctx) => handler(ctx!)
 }
 
 function toRouteValue<State>(
   handler: Handler<State> | StaticRouteValue,
   chain: Middleware<State>[],
-  onError?: (err: unknown, ctx: Context<State>) => Response | Promise<Response>,
+  handleError: ErrorSink<State>,
+  initialState: () => State,
 ): RouteHandler | StaticRouteValue {
-  if (typeof handler === "function") return compose(handler, chain, onError)
+  if (typeof handler === "function") {
+    return compose(handlerTerminal(handler), chain, handleError, initialState)
+  }
   // Bun-native fast path: no middleware, Bun serves the value directly
   // (zero-copy files, HTML live reload).
   if (chain.length === 0) return handler
-  return compose(staticTerminal(handler), chain, onError)
+  return compose(staticTerminal(handler), chain, handleError, initialState)
 }
 
 // A static value as a per-request factory, so middleware still runs.
@@ -346,14 +692,212 @@ function staticTerminal<State>(value: StaticRouteValue): Next<State> {
   throw new Error("Static HTMLBundle routes cannot have middleware; use a function handler instead")
 }
 
-function inScope(entry: MiddlewareEntry<any>, path: string): boolean {
-  if (entry.scope === undefined) return true
+const PATHNAME = Symbol("seiro.pathname")
+
+function pathnameOf(ctx: Context<any>): string {
+  const cached = (ctx as Record<symbol, string | undefined>)[PATHNAME]
+  if (cached !== undefined) return cached
+  let pathname: string
+  try {
+    pathname = new URL(ctx.req.url).pathname
+  } catch {
+    pathname = ctx.req.url
+  }
+  ;(ctx as Record<symbol, string>)[PATHNAME] = pathname
+  return pathname
+}
+
+function inScopePath(scope: string, pathname: string): boolean {
+  return scope === "/" || pathname === scope || pathname.startsWith(scope + "/")
+}
+
+/**
+ * Wrap a path-scoped middleware with a request-path check. Scope is matched
+ * against the actual request pathname, not the declared route pattern, so
+ * dynamic/wildcard routes (e.g. `/:tenant/admin`, `/*`) cannot bypass
+ * `use("/api", auth)` when the request is under `/api`.
+ */
+function scoped<State>(entry: MiddlewareEntry<State>): Middleware<State> {
+  if (entry.scope === undefined) return entry.fn
   const scope = entry.scope
-  return path === scope || path.startsWith(scope + "/")
+  const fn = entry.fn
+  return (ctx, next) => (inScopePath(scope, pathnameOf(ctx)) ? fn(ctx, next) : next(ctx))
+}
+
+/**
+ * Compile-time pruning: can this route pattern ever match a request path
+ * under `scope`? If not, the scoped middleware is left out of the chain
+ * entirely; if yes, the runtime check in `scoped()` decides per request.
+ */
+function patternMayMatchScope(scope: string, routePath: string): boolean {
+  if (scope === "/") return true
+  const scopeSegments = scope.split("/").filter(Boolean)
+  const routeSegments = routePath.split("/").filter(Boolean)
+  for (let i = 0; i < scopeSegments.length; i++) {
+    const segment = routeSegments[i]
+    if (segment === undefined) return false
+    if (segment === "*") return true
+    if (segment.startsWith(":")) continue
+    if (segment !== scopeSegments[i]) return false
+  }
+  return true
 }
 
 function normalizeScope(scope: string): string {
-  return scope.length > 1 && scope.endsWith("/") ? scope.replace(/\/+$/, "") : scope
+  if (!scope.startsWith("/")) {
+    throw new TypeError(`middleware scope must start with "/": ${JSON.stringify(scope)}`)
+  }
+  // "/api/*" and "/api/" both mean the "/api" subtree; "///" means root.
+  let normalized = scope.replace(/\/{2,}/g, "/").replace(/\/\*$/, "")
+  normalized = normalized.replace(/\/+$/, "")
+  return normalized === "" ? "/" : normalized
+}
+
+// --- In-process route matching for App.request() -------------------------
+//
+// Only used by request(): under Bun.serve() Bun's own router matches. The
+// rules below reproduce Bun's observable behavior (see App.request docs):
+// segment kinds rank exact < :param < trailing /*, compared left to right,
+// and identical shapes resolve to the later registration.
+
+type SegmentKind = 0 | 1 | 2 // exact, param, wildcard
+
+type RouteMatch = {
+  handler: RouteHandler | StaticRouteValue
+  params: Record<string, string>
+  kinds: SegmentKind[]
+}
+
+function matchRoute(
+  routes: Routes,
+  method: string,
+  pathname: string,
+): RouteMatch | undefined {
+  const pathSegments = pathname.split("/")
+  let best: RouteMatch | undefined
+  for (const [pattern, entry] of Object.entries(routes)) {
+    const handler = entry[method as Method]
+    if (!handler) continue
+    const matched = matchPattern(pattern.split("/"), pathSegments)
+    if (!matched) continue
+    const candidate: RouteMatch = { handler, ...matched }
+    // `<=` (not `<`): on an identical shape the later registration wins,
+    // matching both Bun's router and toBun()'s same-path overwrite.
+    if (!best || compareKinds(candidate.kinds, best.kinds) <= 0) {
+      best = candidate
+    }
+  }
+  return best
+}
+
+function matchPattern(
+  patternSegments: string[],
+  pathSegments: string[],
+): { params: Record<string, string>; kinds: SegmentKind[] } | undefined {
+  const params: Record<string, string> = {}
+  const kinds: SegmentKind[] = []
+  for (let i = 0; i < patternSegments.length; i++) {
+    const segment = patternSegments[i]!
+    const isLast = i === patternSegments.length - 1
+    if (segment === "*" && isLast) {
+      // Trailing wildcard: consumes the remaining segments, but at least
+      // one must be present — "/files/*" matches "/files/" (one empty
+      // segment) and "/files/a/b", never "/files". Like Bun, the consumed
+      // rest is not exposed in params.
+      if (pathSegments.length <= i) return undefined
+      kinds.push(2)
+      return { params, kinds }
+    }
+    const actual = pathSegments[i]
+    if (actual === undefined) return undefined
+    if (segment.startsWith(":")) {
+      // A param is a whole segment starting with ":"; the name is the rest
+      // of the segment (Bun: "/:id.json" captures under "id.json"). It
+      // matches exactly one non-empty segment.
+      if (actual === "") return undefined
+      const name = segment.slice(1)
+      if (name !== "") params[name] = decodeParam(actual)
+      kinds.push(1)
+    } else {
+      // Exact segments compare against the raw (percent-encoded) pathname,
+      // so a route registered as "/a%20b" matches "/a%20b", not "/a b".
+      if (segment !== actual) return undefined
+      kinds.push(0)
+    }
+  }
+  if (pathSegments.length !== patternSegments.length) return undefined
+  return { params, kinds }
+}
+
+function compareKinds(a: SegmentKind[], b: SegmentKind[]): number {
+  const length = Math.min(a.length, b.length)
+  for (let i = 0; i < length; i++) {
+    if (a[i] !== b[i]) return a[i]! - b[i]!
+  }
+  return a.length - b.length
+}
+
+/**
+ * Percent-decode a param segment the way Bun's router does: valid `%XX`
+ * sequences become bytes decoded as UTF-8, and anything malformed (bad
+ * hex, truncated sequences, invalid UTF-8) becomes U+FFFD instead of
+ * throwing the way `decodeURIComponent` does.
+ */
+function decodeParam(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    const bytes: number[] = []
+    const encoder = new TextEncoder()
+    for (let i = 0; i < segment.length; i++) {
+      const char = segment[i]!
+      if (char !== "%") {
+        for (const byte of encoder.encode(char)) bytes.push(byte)
+        continue
+      }
+      const hex = segment.slice(i + 1, i + 3)
+      if (hex.length === 2) {
+        // Bun consumes "%" plus the following two characters even when
+        // they are not hex ("%zz" decodes to a single U+FFFD).
+        const byte = /^[0-9a-fA-F]{2}$/.test(hex) ? parseInt(hex, 16) : 0xff
+        bytes.push(byte)
+        i += 2
+      } else {
+        // Truncated escape at the end ("%2", "%"): only "%" is consumed.
+        bytes.push(0xff)
+      }
+    }
+    return new TextDecoder().decode(new Uint8Array(bytes))
+  }
+}
+
+function invokeRouteValue(
+  value: RouteHandler | StaticRouteValue,
+  req: Request,
+): Response | Promise<Response> {
+  if (typeof value === "function") return value(req)
+  if (value instanceof Response) return value.clone()
+  if (value instanceof Blob) return new Response(value as Bun.BunFile)
+  throw new Error("Static HTMLBundle routes are not supported by app.request()")
+}
+
+/**
+ * Bun strips HEAD response bodies on the wire while preserving headers,
+ * including a `content-length` describing the body a GET would have sent.
+ * Mirror that in-process so tests observe the same response shape.
+ */
+async function stripHeadBody(response: Response): Promise<Response> {
+  if (!(response instanceof Response) || response.body === null) return response
+  const headers = new Headers(response.headers)
+  if (!headers.has("content-length")) {
+    const body = await response.clone().arrayBuffer()
+    headers.set("content-length", String(body.byteLength))
+  }
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  })
 }
 
 export { cors } from "./middleware/cors.ts"
@@ -384,9 +928,25 @@ export { compress } from "./middleware/compress.ts"
 export type { CompressOptions } from "./middleware/compress.ts"
 export { memoryStore, rateLimit } from "./middleware/rate-limit.ts"
 export type {
+  MemoryStoreOptions,
   RateLimitBucket,
+  RateLimitInfo,
   RateLimitOptions,
   RateLimitStore,
 } from "./middleware/rate-limit.ts"
 export { timeout } from "./middleware/timeout.ts"
 export type { TimeoutState } from "./middleware/timeout.ts"
+export { csrf } from "./middleware/csrf.ts"
+export type { CsrfOptions } from "./middleware/csrf.ts"
+export { memorySessionStore, session } from "./middleware/session.ts"
+export type {
+  MemorySessionStoreOptions,
+  Session,
+  SessionData,
+  SessionOptions,
+  SessionRecord,
+  SessionState,
+  SessionStore,
+} from "./middleware/session.ts"
+export { clientIp, resolveClientIp } from "./middleware/client-ip.ts"
+export type { ClientIpOptions, TrustProxy } from "./middleware/client-ip.ts"

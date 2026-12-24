@@ -1,10 +1,15 @@
-import { createApp, cors, helmet, type App, type Middleware } from "../index.ts"
+import { createApp, cors, health, helmet, type Middleware } from "../index.ts"
 
 const logger: Middleware = async (ctx, next) => {
   const start = performance.now()
-  const res = await next(ctx)
-  console.log(ctx.req.method, ctx.req.url, res.status, `${(performance.now() - start).toFixed(2)}ms`)
-  return res
+  let status = 500
+  try {
+    const res = await next(ctx)
+    status = res.status
+    return res
+  } finally {
+    console.log(ctx.req.method, ctx.req.url, status, `${(performance.now() - start).toFixed(2)}ms`)
+  }
 }
 
 const auth: Middleware = (ctx, next) => {
@@ -12,10 +17,6 @@ const auth: Middleware = (ctx, next) => {
     return new Response("Unauthorized", { status: 401 })
   }
   return next(ctx)
-}
-
-const health = () => (app: App<any>) => {
-  app.get("/health", () => Response.json({ status: "ok" }))
 }
 
 const app = createApp()

@@ -1,0 +1,116 @@
+import { describe, expect, test } from "bun:test"
+import { createApp, csrf, session, type App, type SessionState } from "../index.ts"
+
+const SECRET = "test-secret-with-plenty-of-entropy-0123456789"
+
+async function withApp<State>(app: App<State>, fn: (base: string) => Promise<void>) {
+  const server = Bun.serve({ port: 0, ...app.toBun() })
+  try {
+    await fn(`http://localhost:${server.port}`)
+  } finally {
+    server.stop()
+  }
+}
+
+type Data = { userId?: string; count?: number }
+
+function sessionApp(options: Partial<Parameters<typeof session<Data>>[0]> = {}) {
+  return createApp<SessionState<Data>>()
+    .use(session<Data>({ secret: SECRET, cookie: { secure: false }, ...options }))
+    .post("/login", ({ state }) => {
+      state.session!.data.userId = "u1"
+      return new Response("ok")
+    })
+    .get("/me", ({ state }) => Response.json({ userId: state.session!.data.userId ?? null }))
+    .post("/logout", async ({ state }) => {
+      await state.session!.destroy()
+      return new Response("ok")
+    })
+}
+
+function cookiePair(res: Response): string {
+  const header = res.headers.getSetCookie()[0]
+  if (!header) throw new Error("expected a set-cookie header")
+  return header.split(";")[0]!
+}
+
+describe("session", () => {
+  test("login sets a signed cookie and the next request reads the data back", async () => {
+    await withApp(sessionApp(), async (base) => {
+      const login = await fetch(base + "/login", { method: "POST" })
+      const setCookie = login.headers.getSetCookie()[0]!
+      expect(setCookie).toContain("sid=")
+      expect(setCookie).toContain("HttpOnly")
+      expect(setCookie).toContain("SameSite=Lax")
+      expect(setCookie).toContain("Path=/")
+      expect(setCookie).toContain("Max-Age=604800")
+
+      const me = await fetch(base + "/me", { headers: { cookie: cookiePair(login) } })
+      expect(await me.json()).toEqual({ userId: "u1" })
+      // Unchanged existing session: no cookie re-issue by default.
+      expect(me.headers.getSetCookie()).toEqual([])
+    })
+  })
+
+  test("anonymous request that writes nothing gets no cookie", async () => {
+    await withApp(sessionApp(), async (base) => {
+      const res = await fetch(base + "/me")
+      expect(await res.json()).toEqual({ userId: null })
+      expect(res.headers.getSetCookie()).toEqual([])
+    })
+  })
+
+  test("saveUninitialized sets a cookie even without writes", async () => {
+    await withApp(sessionApp({ saveUninitialized: true }), async (base) => {
+      const res = await fetch(base + "/me")
+      expect(res.headers.getSetCookie()[0]).toContain("sid=")
+    })
+  })
+
+  test("secure cookie by default", async () => {
+    const app = createApp<SessionState<Data>>()
+      .use(session<Data>({ secret: SECRET }))
+      .post("/login", ({ state }) => {
+        state.session!.data.userId = "u1"
+        return new Response("ok")
+      })
+    await withApp(app, async (base) => {
+      const res = await fetch(base + "/login", { method: "POST" })
+      expect(res.headers.getSetCookie()[0]).toContain("Secure")
+    })
+  })
+
+  test("logout destroys the session and expires the cookie", async () => {
+    await withApp(sessionApp(), async (base) => {
+      const login = await fetch(base + "/login", { method: "POST" })
+      const cookie = cookiePair(login)
+      const logout = await fetch(base + "/logout", { method: "POST", headers: { cookie } })
+      expect(logout.headers.getSetCookie()[0]).toContain("Max-Age=0")
+
+      const me = await fetch(base + "/me", { headers: { cookie } })
+      expect(await me.json()).toEqual({ userId: null })
+    })
+  })
+
+  test("works together with csrf for cookie-authenticated POSTs", async () => {
+    const app = createApp<SessionState<Data>>()
+      .use(session<Data>({ secret: SECRET, cookie: { secure: false } }))
+      .use(csrf())
+      .post("/login", ({ state }) => {
+        state.session!.data.userId = "u1"
+        return new Response("ok")
+      })
+    await withApp(app, async (base) => {
+      const crossSite = await fetch(base + "/login", {
+        method: "POST",
+        headers: { origin: "https://evil.example.com" },
+      })
+      expect(crossSite.status).toBe(403)
+      const sameOrigin = await fetch(base + "/login", {
+        method: "POST",
+        headers: { origin: base },
+      })
+      expect(sameOrigin.status).toBe(200)
+    })
+  })
+})

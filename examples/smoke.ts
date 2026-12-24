@@ -14,14 +14,14 @@ const auth: Middleware = (ctx, next) => {
   return next(ctx)
 }
 
-const health = (): ((app: App<any>) => void) => (app) => {
+const healthPlugin = (): ((app: App<any>) => void) => (app) => {
   app.get("/health", () => Response.json({ status: "ok" }))
 }
 
 const app = createApp()
   .use(logger)
   .use("/api", auth)
-  .plugin(health())
+  .plugin(healthPlugin())
   .get("/", () => new Response("hello"))
   .get("/api/users/:id", ({ params }) => Response.json({ id: params.id }))
 

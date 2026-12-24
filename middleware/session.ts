@@ -1,0 +1,499 @@
+import type { Middleware } from "../index.ts"
+import { parseCookies, setCookie, type SetCookieOptions } from "./cookie.ts"
+
+export type SessionData = Record<string, unknown>
+
+export type SessionRecord = {
+  data: SessionData
+  /** Absolute expiry, ms since epoch. Enforced by the middleware and stores. */
+  expiresAt: number
+}
+
+/**
+ * Server-side session storage, same pluggable shape as the rate-limit
+ * store. Methods may be sync or async. Implementations should treat
+ * records as values (clone on read/write) so callers cannot mutate stored
+ * state by reference.
+ */
+export type SessionStore = {
+  get: (id: string) => SessionRecord | undefined | Promise<SessionRecord | undefined>
+  set: (id: string, record: SessionRecord) => void | Promise<void>
+  destroy: (id: string) => void | Promise<void>
+}
+
+export type MemorySessionStoreOptions = {
+  /** Maximum sessions kept; soonest-expiring are evicted past this. Default 10000. */
+  maxEntries?: number
+}
+
+export function memorySessionStore(options: MemorySessionStoreOptions = {}): SessionStore {
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("memorySessionStore options must be an object")
+  }
+  const maxEntries = options.maxEntries ?? 10_000
+  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+    throw new TypeError("memorySessionStore maxEntries must be a positive integer")
+  }
+
+  const records = new Map<string, SessionRecord>()
+  let setsSinceSweep = 0
+
+  const sweepExpired = (now: number) => {
+    for (const [id, record] of records) {
+      if (record.expiresAt <= now) records.delete(id)
+    }
+  }
+
+  return {
+    get(id) {
+      const record = records.get(id)
+      if (!record) return undefined
+      if (record.expiresAt <= Date.now()) {
+        records.delete(id)
+        return undefined
+      }
+      return { data: structuredClone(record.data), expiresAt: record.expiresAt }
+    },
+    set(id, record) {
+      const now = Date.now()
+      // Bound memory: abandoned sessions (ids are server-generated, but a
+      // client can mint fresh ones at will) must not accumulate forever.
+      if (++setsSinceSweep >= 1024) {
+        setsSinceSweep = 0
+        sweepExpired(now)
+      }
+      if (!records.has(id) && records.size >= maxEntries) {
+        sweepExpired(now)
+        if (records.size >= maxEntries) {
+          const evictCount = Math.max(1, Math.floor(maxEntries / 10))
+          const oldest = [...records.entries()]
+            .sort((a, b) => a[1].expiresAt - b[1].expiresAt)
+            .slice(0, evictCount)
+          for (const [oldId] of oldest) records.delete(oldId)
+        }
+      }
+      records.set(id, { data: structuredClone(record.data), expiresAt: record.expiresAt })
+    },
+    destroy(id) {
+      records.delete(id)
+    },
+  }
+}
+
+export type Session<Data extends SessionData = SessionData> = {
+  /** Current session id. Changes after `regenerate()`. */
+  readonly id: string
+  /** True when this request created the session (no valid cookie/store hit). */
+  readonly isNew: boolean
+  /**
+   * Mutable session data, persisted after the handler returns if it
+   * changed. Must stay structured-cloneable (plain JSON-like values).
+   */
+  data: Data
+  /**
+   * Issue a fresh id, keeping the data and destroying the old id in the
+   * store. Call after login / privilege change to defeat session fixation.
+   */
+  regenerate: () => Promise<void>
+  /** Destroy the session in the store and expire the cookie. */
+  destroy: () => Promise<void>
+}
+
+export type SessionState<Data extends SessionData = SessionData> = {
+  session?: Session<Data>
+}
+
+export type SessionOptions<Data extends SessionData = SessionData> = {
+  /**
+   * Signing secret(s), at least 32 bytes each. Required — there is no safe
+   * default. Pass an array to rotate: cookies are signed with the first
+   * secret and verified against any; a cookie verified under an old secret
+   * is re-issued under the new one. Generate with e.g.
+   * `crypto.getRandomValues(new Uint8Array(32))` base64-encoded, and load
+   * from the environment, never commit it.
+   */
+  secret: string | string[]
+  /** Cookie name. Default `"sid"`. */
+  name?: string
+  /** Default: `memorySessionStore()` (single instance only). */
+  store?: SessionStore
+  /**
+   * Session lifetime in seconds, also the cookie Max-Age. Default 7 days.
+   * With `rolling: false` (default) this is an absolute expiry from
+   * creation; data writes do not extend it.
+   */
+  maxAge?: number
+  /** Extend expiry (and re-issue the cookie) on every request. Default false. */
+  rolling?: boolean
+  /**
+   * Store and set a cookie for brand-new sessions even when the handler
+   * wrote no data. Default false, so anonymous traffic that never touches
+   * the session mints no sessions (and cannot exhaust the store).
+   */
+  saveUninitialized?: boolean
+  cookie?: {
+    /** Default true. Browsers accept Secure cookies on http://localhost. */
+    secure?: boolean
+    /** Default true. */
+    httpOnly?: boolean
+    /** Default `"lax"`. */
+    sameSite?: "strict" | "lax" | "none"
+    /** Default `"/"`. */
+    path?: string
+    domain?: string
+  }
+}
+
+const ID_BYTES = 32
+const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/
+const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+
+/**
+ * Cookie session middleware: the cookie carries only a signed opaque id
+ * (`id.base64url(HMAC-SHA256(secret, id))`, WebCrypto), data lives in the
+ * store. A missing, tampered, expired, or unknown id silently starts a
+ * fresh anonymous session — never an error, and never adopts a
+ * client-chosen id (fixation).
+ *
+ * `ctx.state.session.data` is persisted after the handler returns, only
+ * when it changed (or per `rolling`/`saveUninitialized`). If the chain
+ * throws, nothing is saved and no cookie is set, matching how other
+ * post-processing middleware behave here. Concurrent requests on one
+ * session are last-write-wins.
+ *
+ * Pair with `csrf()` for cookie-authenticated state-changing routes, and
+ * call `session.regenerate()` after login.
+ */
+export function session<Data extends SessionData = SessionData>(
+  options: SessionOptions<Data>,
+): Middleware<SessionState<Data>> {
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("session options must be an object")
+  }
+  const secrets = Array.isArray(options.secret) ? options.secret : [options.secret]
+  if (secrets.length === 0) {
+    throw new TypeError("session secret is required (at least 32 bytes, from the environment)")
+  }
+  for (const secret of secrets) assertSecret(secret)
+
+  const name = options.name ?? "sid"
+  if (typeof name !== "string" || !COOKIE_NAME.test(name)) {
+    throw new TypeError(`invalid session cookie name: ${JSON.stringify(name)}`)
+  }
+  const maxAge = options.maxAge ?? 7 * 24 * 60 * 60
+  if (typeof maxAge !== "number" || !Number.isFinite(maxAge) || maxAge <= 0) {
+    throw new TypeError("session maxAge must be a finite number of seconds > 0")
+  }
+  const rolling = options.rolling ?? false
+  const saveUninitialized = options.saveUninitialized ?? false
+  if (typeof rolling !== "boolean") throw new TypeError("session rolling must be a boolean")
+  if (typeof saveUninitialized !== "boolean") {
+    throw new TypeError("session saveUninitialized must be a boolean")
+  }
+  const store = options.store ?? memorySessionStore()
+  if (
+    !store ||
+    typeof store.get !== "function" ||
+    typeof store.set !== "function" ||
+    typeof store.destroy !== "function"
+  ) {
+    throw new TypeError("session store must have get, set, and destroy functions")
+  }
+
+  const cookieOptions: SetCookieOptions = {
+    secure: options.cookie?.secure ?? true,
+    httpOnly: options.cookie?.httpOnly ?? true,
+    sameSite: options.cookie?.sameSite ?? "lax",
+    path: options.cookie?.path ?? "/",
+    domain: options.cookie?.domain,
+  }
+  // Fail fast on attribute combinations setCookie() would reject per
+  // request (SameSite=None without Secure, __Host-/__Secure- prefixes).
+  setCookie(new Response(null), name, "probe", cookieOptions)
+
+  const keyPromises = secrets.map((secret) =>
+    crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign", "verify"],
+    ),
+  )
+
+  const sign = async (id: string): Promise<string> => {
+    const signature = await crypto.subtle.sign(
+      "HMAC",
+      await keyPromises[0]!,
+      new TextEncoder().encode(id),
+    )
+    return `${id}.${base64UrlEncode(new Uint8Array(signature))}`
+  }
+
+  /** Returns which secret verified, or -1. */
+  const verify = async (value: string): Promise<{ id: string; secretIndex: number } | null> => {
+    const dot = value.lastIndexOf(".")
+    if (dot === -1) return null
+    const id = value.slice(0, dot)
+    if (!ID_PATTERN.test(id)) return null
+    const signature = base64UrlDecode(value.slice(dot + 1))
+    if (!signature || signature.length !== 32) return null
+    for (let i = 0; i < keyPromises.length; i++) {
+      const ok = await crypto.subtle.verify(
+        "HMAC",
+        await keyPromises[i]!,
+        signature.buffer as ArrayBuffer,
+        new TextEncoder().encode(id),
+      )
+      if (ok) return { id, secretIndex: i }
+    }
+    return null
+  }
+
+  // Ids invalidated by regenerate()/destroy() in this process. A
+  // concurrent request that loaded the old record before invalidation
+  // must not resurrect it by saving afterwards (logout/fixation race).
+  // Single-process only: with a shared external store, other instances
+  // cannot see these tombstones.
+  const tombstones = new Map<string, number>()
+  const tombstone = (id: string) => {
+    const now = Date.now()
+    for (const [oldId, until] of tombstones) {
+      if (until <= now) tombstones.delete(oldId)
+    }
+    tombstones.set(id, now + maxAge * 1000)
+    while (tombstones.size > 10_000) {
+      tombstones.delete(tombstones.keys().next().value!)
+    }
+  }
+  const isTombstoned = (id: string) => {
+    const until = tombstones.get(id)
+    if (until === undefined) return false
+    if (until <= Date.now()) {
+      tombstones.delete(id)
+      return false
+    }
+    return true
+  }
+
+  return async (ctx, next) => {
+    const now = Date.now()
+    let id = newSessionId()
+    let data = {} as Data
+    let isNew = true
+    let expiresAt = now + maxAge * 1000
+    let verifiedUnderOldSecret = false
+
+    const cookieHeader = ctx.req.headers.get("cookie")
+    // Duplicate occurrences of the session cookie (e.g. a sibling
+    // subdomain tossing a Domain=parent cookie ahead of the host-only
+    // one) are ambiguous: adopt neither, start fresh. This blocks
+    // session fixation/hijack via cookie tossing at the cost of a
+    // fresh anonymous session while the duplicate persists.
+    const cookieValue =
+      countCookieOccurrences(cookieHeader, name) > 1
+        ? undefined
+        : parseCookies(cookieHeader)[name]
+    if (cookieValue) {
+      const verified = await verify(cookieValue)
+      if (verified && isTombstoned(verified.id)) {
+        await store.destroy(verified.id)
+      } else if (verified) {
+        const record = await store.get(verified.id)
+        if (record && record.expiresAt > now && isPlainRecord(record.data)) {
+          id = verified.id
+          data = structuredClone(record.data) as Data
+          expiresAt = record.expiresAt
+          isNew = false
+          verifiedUnderOldSecret = verified.secretIndex > 0
+        } else if (record) {
+          // Expired (or malformed) record: clean it up, start fresh.
+          await store.destroy(verified.id)
+        }
+      }
+    }
+
+    const snapshot = cloneSessionData(data)
+    let destroyed = false
+    let mustSave = false
+    let regenerated = false
+
+    const sessionObject: Session<Data> = {
+      get id() {
+        return id
+      },
+      get isNew() {
+        return isNew
+      },
+      get data() {
+        return data
+      },
+      set data(value: Data) {
+        if (!isPlainRecord(value)) {
+          throw new TypeError("session data must be a plain object")
+        }
+        data = value
+      },
+      async regenerate() {
+        tombstone(id)
+        await store.destroy(id)
+        id = newSessionId()
+        isNew = true
+        destroyed = false
+        regenerated = true
+        mustSave = true
+        expiresAt = Date.now() + maxAge * 1000
+      },
+      async destroy() {
+        tombstone(id)
+        await store.destroy(id)
+        destroyed = true
+        mustSave = false
+        for (const key of Object.keys(data)) delete data[key]
+      },
+    }
+    ctx.state.session = sessionObject
+
+    const response = await next(ctx)
+    if (!(response instanceof Response)) {
+      throw new TypeError("session downstream must return a Response")
+    }
+
+    if (destroyed) {
+      return appendCookie(response, name, "", { ...cookieOptions, maxAge: 0 })
+    }
+
+    const dirty = !deepEqual(data, snapshot)
+    const shouldSave =
+      mustSave || dirty || (isNew ? saveUninitialized : rolling)
+    if (!shouldSave) {
+      // Still migrate a cookie signed under a rotated-out secret.
+      if (verifiedUnderOldSecret) {
+        return appendCookie(response, name, await sign(id), {
+          ...cookieOptions,
+          maxAge: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
+        })
+      }
+      return response
+    }
+
+    if (isTombstoned(id)) {
+      // Invalidated by a concurrent regenerate()/destroy() while this
+      // request was in flight: do not resurrect the id, clear the cookie.
+      return appendCookie(response, name, "", { ...cookieOptions, maxAge: 0 })
+    }
+    if (rolling && !isNew) expiresAt = Date.now() + maxAge * 1000
+    await store.set(id, { data: cloneSessionData(data), expiresAt })
+
+    const issueCookie = isNew || regenerated || rolling || verifiedUnderOldSecret
+    if (!issueCookie) return response
+    return appendCookie(response, name, await sign(id), {
+      ...cookieOptions,
+      maxAge: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
+    })
+  }
+}
+
+function assertSecret(secret: unknown): void {
+  if (typeof secret !== "string" || new TextEncoder().encode(secret).length < 32) {
+    throw new TypeError(
+      "session secret must be at least 32 bytes; generate a random one and load it from the environment",
+    )
+  }
+  // Length alone is not entropy: "aaaa…" x32 or "abcabc…" must not pass.
+  if (new Set(secret).size < 8) {
+    throw new TypeError("session secret looks low-entropy (fewer than 8 distinct characters)")
+  }
+}
+
+function newSessionId(): string {
+  return base64UrlEncode(crypto.getRandomValues(new Uint8Array(ID_BYTES)))
+}
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = ""
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
+}
+
+function base64UrlDecode(value: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null
+  try {
+    const base64 = value.replaceAll("-", "+").replaceAll("_", "/")
+    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="))
+    return Uint8Array.from(binary, (char) => char.charCodeAt(0))
+  } catch {
+    return null
+  }
+}
+
+function countCookieOccurrences(header: string | null, name: string): number {
+  if (!header) return 0
+  let count = 0
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=")
+    if (idx !== -1 && part.slice(0, idx).trim() === name) count++
+  }
+  return count
+}
+
+function cloneSessionData<T>(data: T): T {
+  try {
+    return structuredClone(data)
+  } catch {
+    throw new TypeError(
+      "session data must be structured-cloneable (plain JSON-like values, no functions/class instances)",
+    )
+  }
+}
+
+function isPlainRecord(value: unknown): value is SessionData {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function deepEqual(
+  a: unknown,
+  b: unknown,
+  seen: WeakMap<object, WeakSet<object>> = new WeakMap(),
+): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false
+  // Cycle-safe: session data may contain reference cycles (structuredClone
+  // preserves them), and comparing a reloaded cyclic record must not
+  // overflow the stack. A pair already being compared is assumed equal.
+  let partners = seen.get(a)
+  if (partners?.has(b)) return true
+  if (!partners) {
+    partners = new WeakSet()
+    seen.set(a, partners)
+  }
+  partners.add(b)
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const aKeys = Object.keys(a)
+  const bKeys = Object.keys(b)
+  if (aKeys.length !== bKeys.length) return false
+  return aKeys.every(
+    (key) =>
+      Object.hasOwn(b, key) &&
+      deepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], seen),
+  )
+}
+
+function appendCookie(
+  response: Response,
+  name: string,
+  value: string,
+  options: SetCookieOptions,
+): Response {
+  if (response.status >= 200 && response.status <= 599) {
+    return setCookie(response, name, value, options)
+  }
+  // Out-of-range statuses (Response.error() is 0) cannot be rebuilt by
+  // setCookie's fallback; mutate in place, and if even that fails return
+  // the response untouched rather than masking it with a throw.
+  try {
+    return setCookie(response, name, value, options)
+  } catch {
+    return response
+  }
+}

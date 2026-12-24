@@ -6,97 +6,143 @@ export type CompressOptions = {
   /**
    * Responses larger than this are passed through uncompressed.
    * Compression is O(n) CPU and large bodies belong on a CDN /
-   * reverse proxy, not the app event loop. Only applies when the
-   * response carries a known `content-length`.
+   * reverse proxy, not the app event loop. Applies to known and
+   * unknown-length bodies (unknown-length streams are buffered up to
+   * this bound to decide).
    */
   maxSize?: number
 }
 
 const DEFAULT_MAX_SIZE = 1024 * 1024
+const DEFAULT_TYPES = /(?:^text\/|[/+](?:json|xml)(?:[;+\s-]|$)|javascript|ecmascript|image\/svg\+xml)/i
 
 export function compress(options: CompressOptions = {}): Middleware {
-  const {
-    threshold = 1024,
-    types = /(?:^text\/|json|xml|javascript|svg)/,
-    maxSize = DEFAULT_MAX_SIZE,
-  } = options
+  const threshold = options.threshold ?? 1024
+  if (Number.isNaN(threshold) || threshold < 0) {
+    throw new TypeError("compress threshold must be a non-negative number")
+  }
+  const maxSize = options.maxSize ?? DEFAULT_MAX_SIZE
+  if (Number.isNaN(maxSize) || maxSize < 0) {
+    throw new TypeError("compress maxSize must be a non-negative number")
+  }
+  // Strip g/y: RegExp.test() is stateful for those flags and would
+  // alternate between compressing and not across requests.
+  const rawTypes = options.types ?? DEFAULT_TYPES
+  const types = new RegExp(rawTypes.source, rawTypes.flags.replace(/[gy]/g, ""))
 
   return async (ctx, next) => {
     const res = await next(ctx)
 
     if (ctx.req.method === "HEAD") return res
     if (res.status === 204 || res.status === 304) return res
-
-    const accept = ctx.req.headers.get("accept-encoding") ?? ""
-    if (!accept.includes("gzip")) return res
-
-    if (res.headers.has("content-encoding")) return res
     if (!res.body) return res
+    if (res.headers.has("content-encoding")) return res
+    // Range metadata describes the identity representation; gzipping a
+    // slice would invalidate Content-Range.
+    if (res.status === 206 || res.headers.has("content-range")) return res
+    if (hasNoTransform(res.headers.get("cache-control"))) return res
 
     const contentType = res.headers.get("content-type") ?? ""
-    if (contentType === "text/event-stream") return res
+    const essence = contentType.split(";")[0]!.trim().toLowerCase()
+    // SSE must flush incrementally; buffering it would hang the client.
+    if (essence === "text/event-stream") return res
     if (!types.test(contentType)) return res
 
-    const contentLength = Number(res.headers.get("content-length") ?? NaN)
-    if (Number.isFinite(contentLength)) {
-      if (contentLength < threshold) return res
-      if (contentLength > maxSize) return res
-      return gzipResponse(res, res.body)
-    }
+    const contentLengthHeader = res.headers.get("content-length")
+    const knownLength =
+      contentLengthHeader !== null && Number.isFinite(Number(contentLengthHeader))
+        ? Number(contentLengthHeader)
+        : undefined
+    // Over the CDN passthrough budget: never touch the body.
+    if (knownLength !== undefined && knownLength > maxSize) return res
 
-    // Unknown length: buffer up to maxSize to decide. Small bodies pass
-    // through untouched; mid-size bodies compress from the buffer;
-    // oversized bodies stream through untouched. Memory stays bounded
-    // at maxSize and the event loop never blocks on sync compression.
+    // Eligible responses vary by Accept-Encoding whether or not this
+    // request actually compresses, so caches can tell variants apart.
+    appendVary(res.headers, "accept-encoding")
+
+    if (!acceptsGzip(ctx.req.headers.get("accept-encoding"))) return res
+
+    // Peek: below `threshold` the response is returned as identity (rebuilt
+    // with an accurate length); at/above it we stream-compress. Unknown
+    // lengths are buffered only up to `maxSize` so oversized bodies can
+    // still pass through untouched for the CDN.
     const reader = res.body.getReader()
-    const prefix: Uint8Array[] = []
-    let buffered = 0
-    let oversized = false
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffered += value.byteLength
-      if (buffered > maxSize) {
-        oversized = true
-        prefix.push(value)
+    const buffered: Uint8Array[] = []
+    let total = 0
+    let done = false
+    while (!done) {
+      if (knownLength !== undefined && total >= threshold) break
+      if (total > maxSize) break
+      const chunk = await reader.read()
+      if (chunk.done) {
+        done = true
         break
       }
-      prefix.push(value)
+      buffered.push(chunk.value)
+      total += chunk.value.byteLength
     }
 
-    if (oversized) {
+    if (total > maxSize) {
       reader.releaseLock()
-      return new Response(continueStream(prefix, res.body), {
+      const headers = new Headers(res.headers)
+      return new Response(continueStream(buffered, res.body), {
         status: res.status,
         statusText: res.statusText,
-        headers: res.headers,
+        headers,
       })
     }
 
-    if (buffered < threshold) {
-      reader.releaseLock()
-      return new Response(concat(prefix, buffered), {
+    if (done && total < threshold) {
+      const bytes = concat(buffered, total)
+      const headers = new Headers(res.headers)
+      headers.set("content-length", String(bytes.byteLength))
+      return new Response(bytes, {
         status: res.status,
         statusText: res.statusText,
-        headers: res.headers,
+        headers,
       })
     }
 
-    reader.releaseLock()
-    return gzipResponse(res, singleShot(prefix, buffered))
+    const source = done
+      ? singleShot(concat(buffered, total))
+      : bufferedThenRest(buffered, reader)
+    return gzipResponse(res, source)
   }
 }
 
-/** A stream yielding already-buffered bytes once. */
-function singleShot(prefix: Uint8Array[], total: number): ReadableStream<Uint8Array> {
+function singleShot(bytes: Uint8Array): ReadableStream<Uint8Array> {
   let sent = false
   return new ReadableStream<Uint8Array>({
     pull(controller) {
       if (!sent) {
         sent = true
-        controller.enqueue(concat(prefix, total))
+        controller.enqueue(bytes)
       }
       controller.close()
+    },
+  })
+}
+
+function bufferedThenRest(
+  prefix: Uint8Array[],
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): ReadableStream<Uint8Array> {
+  let i = 0
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (i < prefix.length) {
+        controller.enqueue(prefix[i++]!)
+        return
+      }
+      const chunk = await reader.read()
+      if (chunk.done) {
+        controller.close()
+        return
+      }
+      controller.enqueue(chunk.value)
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
     },
   })
 }
@@ -123,32 +169,73 @@ function continueStream(
       controller.enqueue(value)
     },
     cancel() {
-      reader.cancel()
+      return reader.cancel()
     },
   })
 }
 
-/** Compress `body` as a stream; output length is unknown so drop `content-length`. */
 function gzipResponse(res: Response, body: ReadableStream<Uint8Array>): Response {
   const headers = new Headers(res.headers)
   headers.set("content-encoding", "gzip")
   headers.delete("content-length")
-  appendVary(headers, "accept-encoding")
-  return new Response(body.pipeThrough(new CompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>), {
+  // Representation bytes change, so strong validators and digests of the
+  // identity body no longer apply (RFC 9110 §8.8.3).
+  const etag = headers.get("etag")
+  if (etag && !etag.startsWith("W/")) headers.set("etag", `W/${etag}`)
+  for (const name of ["content-digest", "repr-digest", "digest", "content-md5"]) {
+    headers.delete(name)
+  }
+  // Cast: CompressionStream's writable side is typed as
+  // WritableStream<BufferSource>, which pipeThrough's invariant pair
+  // check rejects for a Uint8Array source; Bun accepts the writes.
+  const gzip = new CompressionStream("gzip") as unknown as ReadableWritablePair<
+    Uint8Array,
+    Uint8Array
+  >
+  return new Response(body.pipeThrough(gzip), {
     status: res.status,
     statusText: res.statusText,
     headers,
   })
 }
 
+function acceptsGzip(header: string | null): boolean {
+  if (!header) return false
+  let gzipQ: number | undefined
+  let starQ: number | undefined
+  for (const part of header.split(",")) {
+    const [name, ...params] = part.split(";")
+    const coding = (name ?? "").trim().toLowerCase()
+    let q = 1
+    for (const param of params) {
+      const eq = param.indexOf("=")
+      if (eq !== -1 && param.slice(0, eq).trim().toLowerCase() === "q") {
+        q = Number(param.slice(eq + 1).trim())
+        if (Number.isNaN(q)) q = 0
+      }
+    }
+    if (coding === "gzip" || coding === "x-gzip") gzipQ = q
+    else if (coding === "*") starQ = q
+  }
+  // An explicit gzip entry (including q=0, "not acceptable") wins over *.
+  return (gzipQ ?? starQ ?? 0) > 0
+}
+
+function hasNoTransform(cacheControl: string | null): boolean {
+  if (!cacheControl) return false
+  return cacheControl
+    .split(",")
+    .some((directive) => directive.trim().toLowerCase() === "no-transform")
+}
+
 function concat(chunks: Uint8Array[], total: number): Uint8Array {
-  const out = new Uint8Array(total)
+  const bytes = new Uint8Array(total)
   let offset = 0
   for (const chunk of chunks) {
-    out.set(chunk, offset)
+    bytes.set(chunk, offset)
     offset += chunk.byteLength
   }
-  return out
+  return bytes
 }
 
 function appendVary(headers: Headers, value: string) {
@@ -157,8 +244,7 @@ function appendVary(headers: Headers, value: string) {
     headers.set("vary", value)
     return
   }
-  const values = existing.split(",").map((part) => part.trim())
-  if (!values.includes(value)) {
-    headers.set("vary", `${existing}, ${value}`)
-  }
+  const values = existing.split(",").map((part) => part.trim().toLowerCase())
+  if (values.includes("*") || values.includes(value.toLowerCase())) return
+  headers.set("vary", `${existing}, ${value}`)
 }
