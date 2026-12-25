@@ -18,13 +18,18 @@ import {
   createApp,
   createJwtVerifier,
   createOverloadGuard,
+  endTime,
   formatSSEEvent,
   ipRestriction,
   jwt,
+  serverTiming,
   serveStatic,
   session,
+  setMetric,
   sse,
+  startTime,
   verifyJwt,
+  wrapTime,
   type ApiKeyUser,
   type App,
   type AuthState,
@@ -40,6 +45,10 @@ import {
   type MultipartFile,
   type RawBodyState,
   type ServeConfig,
+  type ServerTimingOptions,
+  type TimingData,
+  type TimingMetric,
+  type TimingState,
 } from "../index.ts"
 
 type Equal<A, B> =
@@ -366,3 +375,49 @@ ipRestriction({ allowList: "192.0.2.0/24" })
 ipRestriction({ allowMissingIp: "yes" })
 // @ts-expect-error onDenied must return a Response or Promise<Response>
 ipRestriction({ onDenied: () => "denied" })
+
+// --- server timing -----------------------------------------------------------
+
+const timingOptions: ServerTimingOptions = {
+  enabled: (ctx) => ctx.req.method === "GET",
+  total: true,
+  totalName: "app",
+  description: "total",
+  crossOrigin: ["https://example.test"],
+  timingAllowOrigin: true,
+}
+const withTiming = app.use(serverTiming(timingOptions))
+type _TimingState = Expect<
+  Equal<typeof withTiming, App<{ count: number } & TimingState>>
+>
+withTiming.get("/timing", (ctx) => {
+  const start: number = startTime(ctx, "db")
+  const elapsed: number | undefined = endTime(ctx, "db")
+  setMetric(ctx, "cache", 1.5, "hit")
+  const syncValue: string = wrapTime(ctx, "sync", () => "ok")
+  const asyncValue: Promise<number> = wrapTime(ctx, "async", async () => 1)
+  const metrics: TimingMetric[] | undefined = ctx.state.timing?.metrics
+  const timing: TimingData | undefined = ctx.state.timing
+  void start
+  void elapsed
+  void syncValue
+  void asyncValue
+  void metrics
+  void timing
+  return new Response()
+})
+
+// @ts-expect-error serverTiming enabled must be a boolean or predicate
+serverTiming({ enabled: "yes" })
+// @ts-expect-error serverTiming total must be a boolean
+serverTiming({ total: 1 })
+// @ts-expect-error serverTiming crossOrigin must be boolean, string, or string[]
+serverTiming({ crossOrigin: 1 })
+
+withTiming.get("/timing-bad", (ctx) => {
+  // @ts-expect-error setMetric value must be a number
+  setMetric(ctx, "x", "1")
+  // @ts-expect-error wrapTime requires a callback
+  wrapTime(ctx, "x", 1)
+  return new Response()
+})

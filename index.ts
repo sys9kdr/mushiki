@@ -1675,3 +1675,17 @@ export type {
   OverloadGuardOptions,
   OverloadStats,
 } from "./middleware/overload.ts"
+export {
+  endTime,
+  serverTiming,
+  setMetric,
+  startTime,
+  wrapTime,
+} from "./middleware/server-timing.ts"
+export type {
+  ServerTimingCrossOrigin,
+  ServerTimingOptions,
+  TimingData,
+  TimingMetric,
+  TimingState,
+} from "./middleware/server-timing.ts"

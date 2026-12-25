@@ -42,8 +42,10 @@ import {
   memorySessionStore,
   memoryStore,
   rateLimit,
+  serverTiming,
   session,
   setCookie,
+  setMetric,
   type RouteHandler,
   type ServeConfig,
 } from "../index.ts"
@@ -372,6 +374,47 @@ const SCENARIOS: Scenario[] = [
             headers: { "content-type": "application/json" },
             body: '{"a":1}',
           }),
+      }
+    },
+  },
+  {
+    id: "middleware-server-timing-disabled",
+    name: "Server-Timing disabled dispatch overhead",
+    expectStatus: 200,
+    setup: async () => {
+      const app = createApp()
+        .use(serverTiming({ enabled: false }))
+        .get("/timing", () => new Response("ok"))
+      return {
+        dispatch: dispatchFor(app),
+        makeRequest: () => req("/timing"),
+        verify: async (dispatch) => {
+          const res = await dispatch(req("/timing"))
+          assert(!res.headers.has("server-timing"), "disabled serverTiming adds no header")
+        },
+      }
+    },
+  },
+  {
+    id: "middleware-server-timing-enabled",
+    name: "Server-Timing enabled dispatch overhead",
+    expectStatus: 200,
+    setup: async () => {
+      const app = createApp()
+        .use(serverTiming())
+        .get("/timing", (ctx) => {
+          setMetric(ctx, "work", 1.25, "work")
+          return new Response("ok")
+        })
+      return {
+        dispatch: dispatchFor(app),
+        makeRequest: () => req("/timing"),
+        verify: async (dispatch) => {
+          const res = await dispatch(req("/timing"))
+          const header = res.headers.get("server-timing") ?? ""
+          assert(header.includes("work;dur=1.25;desc=\"work\""), "custom metric is emitted")
+          assert(/total;dur=/.test(header), "total metric is emitted")
+        },
       }
     },
   },
