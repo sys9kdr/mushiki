@@ -1479,8 +1479,29 @@ export type {
   ValidationSource,
   ValidationState,
 } from "./middleware/validate.ts"
-export { authenticate, authorize } from "./middleware/auth.ts"
-export type { AuthState, AuthenticateOptions, AuthorizeOptions } from "./middleware/auth.ts"
+export { apiKey, authenticate, authorize, basicAuth } from "./middleware/auth.ts"
+export type {
+  ApiKeyOptions,
+  ApiKeyUser,
+  ApiKeyVerify,
+  AuthState,
+  AuthenticateOptions,
+  AuthorizeOptions,
+  BasicAuthCredentials,
+  BasicAuthOptions,
+  BasicAuthUser,
+  BasicAuthVerify,
+} from "./middleware/auth.ts"
+export { createJwtVerifier, jwt, verifyJwt } from "./middleware/jwt.ts"
+export type {
+  JwksOptions,
+  JwtAlgorithm,
+  JwtClaims,
+  JwtFetcher,
+  JwtOptions,
+  JwtVerifier,
+  JwtVerifyOptions,
+} from "./middleware/jwt.ts"
 export { cookie, setCookie } from "./middleware/cookie.ts"
 export type { CookieState, SetCookieOptions } from "./middleware/cookie.ts"
 export { compress } from "./middleware/compress.ts"

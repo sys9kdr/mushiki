@@ -11,19 +11,28 @@
  * handler-context, and negative cases were added on top.
  */
 import {
+  apiKey,
   authenticate,
+  basicAuth,
   body,
   createApp,
+  createJwtVerifier,
   createOverloadGuard,
   formatSSEEvent,
+  jwt,
   serveStatic,
   session,
   sse,
+  verifyJwt,
+  type ApiKeyUser,
   type App,
   type AuthState,
+  type BasicAuthUser,
   type BodyVerify,
   type Context,
   type Handler,
+  type JwtClaims,
+  type JwtVerifier,
   type Middleware,
   type MultipartBody,
   type MultipartFile,
@@ -218,6 +227,77 @@ withSession.get("/session", (ctx) => {
 // Session secret is required.
 // @ts-expect-error session() requires a secret
 session({})
+
+// --- auth helpers -----------------------------------------------------------
+
+const withBasicStatic = app.use(basicAuth({ username: "alice", password: "s3cret" }))
+type _BasicStatic = Expect<
+  Equal<typeof withBasicStatic, App<{ count: number } & AuthState<BasicAuthUser>>>
+>
+withBasicStatic.get("/basic", (ctx) => {
+  const username: string | undefined = ctx.state.user?.username
+  return new Response(String(username))
+})
+
+const withBasicVerify = app.use(
+  basicAuth(async (username, password) => ({ id: username.length + password.length })),
+)
+withBasicVerify.get("/basic-verify", (ctx) => {
+  const id: number | undefined = ctx.state.user?.id
+  return new Response(String(id))
+})
+
+const withApiKeyStatic = app.use(apiKey({ key: ["k1", "k2"] }))
+type _ApiKeyStatic = Expect<
+  Equal<typeof withApiKeyStatic, App<{ count: number } & AuthState<ApiKeyUser>>>
+>
+withApiKeyStatic.get("/api-key", (ctx) => {
+  const isApiKey: true | undefined = ctx.state.user?.apiKey
+  return new Response(String(isApiKey))
+})
+
+const withApiKeyVerify = app.use(
+  apiKey({ verify: async (key) => ({ id: key.length }) }),
+)
+withApiKeyVerify.get("/api-key-verify", (ctx) => {
+  const id: number | undefined = ctx.state.user?.id
+  return new Response(String(id))
+})
+
+const withJwt = app.use(jwt({ secret: "secret" }))
+withJwt.get("/jwt", (ctx) => {
+  const claims: JwtClaims | undefined = ctx.state.user
+  const sub: string | undefined = ctx.state.user?.sub
+  void claims
+  return new Response(String(sub))
+})
+
+const withJwtVerify = app.use(
+  jwt({
+    secret: "secret",
+    verify: (claims) => ({ id: String(claims.sub) }),
+  }),
+)
+withJwtVerify.get("/jwt-verify", (ctx) => {
+  const id: string | undefined = ctx.state.user?.id
+  return new Response(String(id))
+})
+
+const jwtVerifier: JwtVerifier = createJwtVerifier({ jwks: "https://example.test/jwks" })
+const verified: Promise<JwtClaims | null> = verifyJwt("token", { secret: "secret" })
+void jwtVerifier
+void verified
+
+// @ts-expect-error apiKey requires key or verify
+apiKey({})
+// @ts-expect-error basicAuth credentials require strings
+basicAuth({ username: 1, password: "b" })
+// @ts-expect-error jwt requires a key source
+jwt({})
+// @ts-expect-error unsupported JWT algorithm
+jwt({ secret: "secret", algorithms: ["none"] })
+// @ts-expect-error apiKey header must be a string or false/null
+apiKey({ key: "k", header: 1 })
 
 // --- exported type shapes ---------------------------------------------------
 
