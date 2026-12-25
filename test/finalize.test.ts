@@ -6,7 +6,7 @@ import {
   onFinish,
   withHeaders,
 } from "../index.ts"
-import { expectHeader, expectStatus, expectText, withServer } from "./helpers.ts"
+import { expectHeader, expectStatus, expectText, tempPath, withServer } from "./helpers.ts"
 
 async function silenced<T>(fn: () => Promise<T>): Promise<T> {
   const original = console.error
@@ -97,7 +97,7 @@ describe("app.finalize single exit", () => {
       status: 201,
       headers: { "x-original": "1" },
     })
-    const dir = `/tmp/mushiki-finalize-${crypto.randomUUID()}`
+    const dir = tempPath("mushiki-finalize")
     Bun.spawnSync(["mkdir", "-p", dir])
     await Bun.write(`${dir}/hello.txt`, "dir-body")
     try {

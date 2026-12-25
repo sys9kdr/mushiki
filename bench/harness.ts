@@ -46,6 +46,17 @@ export type HttpLoadResult = {
   avgMs: number
 }
 
+/** Cross-platform temp path without Node's `os.tmpdir()` (Bun/Web-only repo). */
+export function tempPath(prefix: string): string {
+  const base = (
+    process.env.TMPDIR ??
+    process.env.TMP ??
+    process.env.TEMP ??
+    "/tmp"
+  ).replace(/[\\/]+$/, "")
+  return `${base}/${prefix}-${crypto.randomUUID()}`
+}
+
 export function median(values: readonly number[]): number {
   if (values.length === 0) throw new RangeError("median requires at least one value")
   const sorted = [...values].sort((a, b) => a - b)

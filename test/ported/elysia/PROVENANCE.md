@@ -8,7 +8,7 @@
 - **Local test file:** `test/ported/elysia/elysia.test.ts`
 
 The upstream repository was cloned with `git clone --depth 1 --branch 1.4.34`
-into `/tmp/opencode/upstream-elysia`; the license file was copied byte-for-byte
+into `$TMPDIR/upstream-elysia` (or `/tmp/upstream-elysia` when `TMPDIR` is unset); the license file was copied byte-for-byte
 from that checkout and verified with `cmp`.
 
 ## Upstream test files adapted

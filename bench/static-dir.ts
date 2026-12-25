@@ -8,14 +8,14 @@
  * BENCH_ROUNDS (default 5).
  */
 import { createApp, serveStatic, staticDir } from "../index.ts"
-import { formatRps, median, runHttpLoad } from "./harness.ts"
+import { formatRps, median, runHttpLoad, tempPath } from "./harness.ts"
 
 const REQUESTS = Number(process.env.BENCH_REQUESTS ?? 10_000)
 const CONCURRENCY = Number(process.env.BENCH_CONCURRENCY ?? 64)
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 5)
 const PATH = "/static/asset.bin"
 
-const base = `/tmp/opencode/mushiki-bench-static-dir-${crypto.randomUUID()}`
+const base = tempPath("mushiki-bench-static-dir")
 const root = `${base}/public`
 Bun.spawnSync(["mkdir", "-p", root])
 const payload = new Uint8Array(4096)

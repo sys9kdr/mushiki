@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { tempPath } from "./helpers.ts"
 
 const ROOT = decodeURIComponent(new URL("..", import.meta.url).pathname).replace(/\/$/, "")
 
@@ -22,7 +23,7 @@ describe("runtime policy lint", () => {
   })
 
   test("rejects Node imports, require, Buffer, internals, and runtime deps", async () => {
-    const dir = `${process.env.TMPDIR ?? "/tmp"}/mushiki-lint-${crypto.randomUUID()}`
+    const dir = tempPath("mushiki-lint")
     await Bun.spawn(["mkdir", "-p", `${dir}/middleware`, `${dir}/jsx`]).exited
     try {
       await Bun.write(

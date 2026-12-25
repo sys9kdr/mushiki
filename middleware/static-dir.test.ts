@@ -5,9 +5,9 @@ import {
   type Middleware,
 } from "../index.ts"
 import { serveStaticDirRoute } from "../middleware/static-dir.ts"
-import { withServer } from "../test/helpers.ts"
+import { tempPath, withServer } from "../test/helpers.ts"
 
-const base = `/tmp/opencode/mushiki-static-dir-${crypto.randomUUID()}`
+const base = tempPath("mushiki-static-dir")
 const root = `${base}/public`
 const secretPath = `${base}/secret.txt`
 

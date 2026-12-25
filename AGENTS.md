@@ -19,6 +19,8 @@ fix the gate explicitly.
 - `bun run test:test262`, `bun run aot:contract`, `bun run hooks:install`
 - Refresh `bench/baseline.json` with `bench:update` only after confirming no real regression.
 - Shared bench utilities: `bench/harness.ts`; test helpers: `test/helpers.ts`.
+- Project skills live in `.agents/skills/`; temp paths use `TMPDIR`/`TMP`/`TEMP`
+  (never an agent-specific directory).
 
 ## Conventions
 

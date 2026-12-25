@@ -6,6 +6,17 @@
 import { expect } from "bun:test"
 import type { App, Context, Middleware } from "../index.ts"
 
+/** Cross-platform temp path without Node's `os.tmpdir()` (Bun/Web-only repo). */
+export function tempPath(prefix: string): string {
+  const base = (
+    process.env.TMPDIR ??
+    process.env.TMP ??
+    process.env.TEMP ??
+    "/tmp"
+  ).replace(/[\\/]+$/, "")
+  return `${base}/${prefix}-${crypto.randomUUID()}`
+}
+
 export type RequestOptions = {
   method?: string
   headers?: Record<string, string>

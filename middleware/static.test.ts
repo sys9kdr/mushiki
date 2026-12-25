@@ -5,8 +5,9 @@ import {
   serveStatic,
   type ServeStaticOptions,
 } from "../index.ts"
+import { tempPath } from "../test/helpers.ts"
 
-const base = `/tmp/opencode/mushiki-static-${crypto.randomUUID()}`
+const base = tempPath("mushiki-static")
 const root = `${base}/public`
 const secretPath = `${base}/secret.txt`
 
