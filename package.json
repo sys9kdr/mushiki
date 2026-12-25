@@ -137,6 +137,11 @@
       "bun": "./middleware/static.ts",
       "default": "./middleware/static.ts"
     },
+    "./static-dir": {
+      "types": "./dist/middleware/static-dir.d.ts",
+      "bun": "./middleware/static-dir.ts",
+      "default": "./middleware/static-dir.ts"
+    },
     "./timeout": {
       "types": "./dist/middleware/timeout.d.ts",
       "bun": "./middleware/timeout.ts",
@@ -202,6 +207,7 @@
     "bench:throughput": "bun run bench/throughput.ts",
     "bench:handler": "bun run bench/handler.ts",
     "bench:compare": "bun run bench/compare.ts",
+    "bench:static-dir": "bun run bench/static-dir.ts",
     "bench:oha": "bash bench/run.sh",
     "aot:build": "bun compile --no-script --trim --minify --outfile=dist/mushiki-server examples/dev.ts && bun compile --no-script --trim --minify --outfile=dist/mushiki-smoke examples/smoke.ts && bun compile --no-script --trim --minify --disallow-code-generation-from-strings=strict --asset ./examples/assets --outfile=dist/mushiki-production examples/aot-production.ts",
     "aot:smoke": "bun compile --no-script --trim --minify --outfile=dist/mushiki-smoke examples/smoke.ts && ./dist/mushiki-smoke",

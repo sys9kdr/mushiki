@@ -21,6 +21,10 @@ import {
   type CronOptions,
   type CronSchedule,
 } from "./middleware/cron.ts"
+import {
+  isStaticDirRoute,
+  serveStaticDirRoute,
+} from "./middleware/static-dir.ts"
 export type Context<State = {}> = {
   req: Request
   params: Record<string, string>
@@ -85,7 +89,11 @@ export type RouteHandler = (
   server?: Bun.Server<any>,
 ) => Response | Promise<Response>
 
-export type StaticRouteValue = Response | Bun.BunFile | Bun.HTMLBundle
+export type StaticRouteValue =
+  | Response
+  | Bun.BunFile
+  | Bun.HTMLBundle
+  | Bun.Serve.DirectoryRouteOptions
 
 export type Routes = Record<string, Partial<Record<Method, RouteHandler | StaticRouteValue>>>
 
@@ -838,7 +846,9 @@ export class App<State = {}> {
     // makeContext() reads params off the request, as Bun's router sets them.
     ;(req as Request & { params?: Record<string, string> }).params =
       match?.params ?? {}
-    const response = await (match ? invokeRouteValue(match.handler, req) : fetch(req))
+    const response = await (match
+      ? invokeRouteValue(match.handler, req, match.pattern)
+      : fetch(req))
     return req.method === "HEAD" ? stripHeadBody(response) : response
   }
 
@@ -860,6 +870,9 @@ export class App<State = {}> {
       (typeof handler !== "object" || handler === null)
     ) {
       throw new TypeError(`route ${path} handler must be a function or static route value`)
+    }
+    if (isStaticDirRoute(handler) && !path.endsWith("/*")) {
+      throw new TypeError(`static directory route ${path} must end with "/*"`)
     }
     const middlewares = args.slice(0, -1) as Middleware<State>[]
     this.routes.push({ path, methods, handler, middlewares })
@@ -1255,10 +1268,10 @@ function toRouteValue<State>(
     )
   }
   // Bun-native fast path: no middleware, Bun serves the value directly
-  // (zero-copy files, HTML live reload).
+  // (zero-copy files, HTML live reload, directory routes).
   if (chain.length === 0) return handler
   return wrapRoute(
-    compose(staticTerminal(handler), chain, handleError, initialState, cloneParams, route),
+    compose(staticTerminal(handler, route), chain, handleError, initialState, cloneParams, route),
     route,
     lifecycle,
   )
@@ -1266,7 +1279,7 @@ function toRouteValue<State>(
 
 // A static value as a per-request factory, so middleware still runs.
 // HTMLBundle can only be served by Bun itself — no factory exists.
-function staticTerminal<State>(value: StaticRouteValue): Next<State> {
+function staticTerminal<State>(value: StaticRouteValue, route: string): Next<State> {
   if (value instanceof Response) {
     const snapshot = value
     return () => snapshot.clone() as Response
@@ -1275,6 +1288,10 @@ function staticTerminal<State>(value: StaticRouteValue): Next<State> {
   if (value instanceof Blob) {
     const file = value as Bun.BunFile
     return () => new Response(file)
+  }
+
+  if (isStaticDirRoute(value)) {
+    return (ctx) => serveStaticDirRoute(value, ctx!.req, route)
   }
 
   throw new Error("Static HTMLBundle routes cannot have middleware; use a function handler instead")
@@ -1433,6 +1450,7 @@ function normalizeScope(scope: string): string {
 type SegmentKind = 0 | 1 | 2 // exact, param, wildcard
 
 type RouteMatch = {
+  pattern: string
   handler: RouteHandler | StaticRouteValue
   params: Record<string, string>
   kinds: SegmentKind[]
@@ -1456,7 +1474,7 @@ function matchRoute(
     if (!handler) continue
     const matched = matchPattern(pattern.split("/"), pathSegments)
     if (!matched) continue
-    const candidate: RouteMatch = { handler, ...matched }
+    const candidate: RouteMatch = { pattern, handler, ...matched }
     // `<=` (not `<`): on an identical shape the later registration wins,
     // matching both Bun's router and toBun()'s same-path overwrite.
     if (!best || compareKinds(candidate.kinds, best.kinds) <= 0) {
@@ -1551,10 +1569,12 @@ function decodeParam(segment: string): string {
 function invokeRouteValue(
   value: RouteHandler | StaticRouteValue,
   req: Request,
+  pattern: string,
 ): Response | Promise<Response> {
   if (typeof value === "function") return value(req)
   if (value instanceof Response) return value.clone() as Response
   if (value instanceof Blob) return new Response(value as Bun.BunFile)
+  if (isStaticDirRoute(value)) return serveStaticDirRoute(value, req, pattern)
   throw new Error("Static HTMLBundle routes are not supported by app.request()")
 }
 
@@ -1743,6 +1763,8 @@ export { formatSSEEvent, sse } from "./middleware/sse.ts"
 export type { SSEEvent, SSEOptions, SSEStream } from "./middleware/sse.ts"
 export { serveStatic } from "./middleware/static.ts"
 export type { ServeStaticHandler, ServeStaticOptions } from "./middleware/static.ts"
+export { staticDir } from "./middleware/static-dir.ts"
+export type { StaticDirOptions } from "./middleware/static-dir.ts"
 export { createOverloadGuard } from "./middleware/overload.ts"
 export type {
   OverloadGuard,
