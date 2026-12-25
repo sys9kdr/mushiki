@@ -76,6 +76,7 @@ const SUBPATHS: Record<string, string> = {
   cron: "cron",
   csrf: "csrf",
   etag: "etag",
+  headers: "withHeaders",
   health: "health",
   "http-error": "HttpError",
   helmet: "helmet",

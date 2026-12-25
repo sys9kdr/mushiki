@@ -425,8 +425,9 @@ describe("http conformance: error envelopes", () => {
       const dev = await app.request("/boom")
       expectStatus(dev, 500)
       expect(dev.headers.get("content-type")).toContain("application/json")
-      // Errors do not pass back through helmet/logger.
-      expect(dev.headers.get("x-content-type-options")).toBeNull()
+      // Helmet covers errors via the finalize exit; logger still only wraps
+      // the middleware chain and does not add its id to thrown responses.
+      expect(dev.headers.get("x-content-type-options")).toBe("nosniff")
       expect(dev.headers.get("x-request-id")).toBeNull()
       const devBody = (await dev.json()) as {
         error: { code: string; message: string; stack?: string }

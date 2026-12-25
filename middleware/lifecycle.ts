@@ -19,6 +19,17 @@ export type WaitUntilErrorHandler = (
 ) => void | Promise<void>
 
 /**
+ * App-level response finalizer registered with `app.finalize()`. Runs exactly
+ * once per response exit after the handler/middleware/error handler has
+ * produced a Response. It may mutate the response and return undefined, or
+ * return a replacement Response (sync or async).
+ */
+export type FinalizeHandler<State = {}> = (
+  ctx: Context<State>,
+  response: Response,
+) => Response | void | Promise<Response | void>
+
+/**
  * Internal bridge between the core dispatcher and the per-request scope.
  * One instance is owned by each App.
  */
@@ -42,7 +53,7 @@ type CallbackEntry = {
 }
 
 type FinalizeEntry = {
-  fn: (ctx: Context<any>, response: Response) => void
+  fn: (ctx: Context<any>, response: Response) => Response | void
   ctx: Context<any>
 }
 
@@ -198,12 +209,15 @@ export function onClose<State>(ctx: Context<State>, fn: LifecycleCallback<State>
  */
 export function onFinalize<State>(
   ctx: Context<State>,
-  fn: (ctx: Context<State>, response: Response) => void,
+  fn: (ctx: Context<State>, response: Response) => Response | void,
 ): void {
   assertCallback(fn)
   const scope = ensureScope(ctx)
   if (!scope || scope.settled) return
-  scope.finalizers.push({ fn: fn as (ctx: Context<any>, response: Response) => void, ctx })
+  scope.finalizers.push({
+    fn: fn as (ctx: Context<any>, response: Response) => Response | void,
+    ctx,
+  })
 }
 
 function invokeDetached(fn: Function, ctx: Context<any>, info: LifecycleInfo): void {
@@ -272,19 +286,88 @@ export function settleScope(
   }
 }
 
-function runFinalizers(scope: RequestScope, response: Response): void {
-  if (scope.finalized) return
+function runFinalizers(scope: RequestScope, response: Response): Response {
+  if (scope.finalized) return response
   scope.finalized = true
   const finalizers = scope.finalizers
+  let current = response
   for (let i = finalizers.length - 1; i >= 0; i--) {
     const entry = finalizers[i]!
     try {
-      entry.fn(entry.ctx, response)
+      const result = entry.fn(entry.ctx, current)
+      if (result instanceof Response) current = result
     } catch (error) {
       console.error("finalize callback failed", error)
     }
   }
   finalizers.length = 0
+  return current
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  )
+}
+
+function finalizeFailure(error: unknown): Response {
+  console.error("response finalize failed", error)
+  return new Response("Internal Server Error", {
+    status: 500,
+    headers: { "cache-control": "no-store" },
+  })
+}
+
+/**
+ * Run app-level finalizers in registration order. Sync finalizers stay on the
+ * sync path; the first promise/thenable switches to a promise chain. A throw,
+ * rejection, or non-Response return is logged and becomes a bare 500 without
+ * re-entering the error handler or running further finalizers.
+ */
+export function runAppFinalizers(
+  handlers: readonly FinalizeHandler<any>[],
+  ctx: Context<any>,
+  response: Response,
+): Response | Promise<Response> {
+  let current = response
+  const runFrom = (start: number): Response | Promise<Response> => {
+    for (let i = start; i < handlers.length; i++) {
+      let result: Response | void | Promise<Response | void>
+      try {
+        result = handlers[i]!(ctx, current)
+      } catch (error) {
+        return finalizeFailure(error)
+      }
+      if (result === undefined) continue
+      if (result instanceof Response) {
+        current = result
+        continue
+      }
+      if (isThenable(result)) {
+        const index = i + 1
+        return Promise.resolve(result).then(
+          (value) => {
+            if (value === undefined) return runFrom(index)
+            if (value instanceof Response) {
+              current = value
+              return runFrom(index)
+            }
+            return finalizeFailure(
+              new TypeError("finalize handler must return a Response or undefined"),
+            )
+          },
+          (error) => finalizeFailure(error),
+        )
+      }
+      return finalizeFailure(
+        new TypeError("finalize handler must return a Response or undefined"),
+      )
+    }
+    return current
+  }
+  return runFrom(0)
 }
 
 function withErrorNoStore(response: Response): Response {
@@ -314,6 +397,39 @@ function withErrorNoStore(response: Response): Response {
  * unless one was materialized during the request or the app is draining.
  */
 export function finishRouteResponse(
+  req: Request,
+  runtime: LifecycleRuntime,
+  route: string | undefined,
+  epoch: number,
+  response: Response,
+  ctx?: Context<any>,
+  finalizers?: readonly FinalizeHandler<any>[],
+): Response | Promise<Response> {
+  if (finalizers !== undefined && finalizers.length > 0) {
+    const finalContext = ctx ?? fallbackContext(req, route)
+    const finalized = runAppFinalizers(finalizers, finalContext, response)
+    if (finalized instanceof Promise) {
+      return finalized.then((res) =>
+        finishRouteResponseSync(req, runtime, route, epoch, res),
+      )
+    }
+    return finishRouteResponseSync(req, runtime, route, epoch, finalized)
+  }
+  return finishRouteResponseSync(req, runtime, route, epoch, response)
+}
+
+function fallbackContext(req: Request, route: string | undefined): Context<any> {
+  const params = (req as Request & { params?: Record<string, string> }).params
+  return {
+    req,
+    params: params ? { ...params } : {},
+    state: {},
+    route,
+    signal: req.signal,
+  } as unknown as Context<any>
+}
+
+function finishRouteResponseSync(
   req: Request,
   runtime: LifecycleRuntime,
   route: string | undefined,
@@ -358,8 +474,8 @@ export function attachResponseBoundary(scope: RequestScope, response: Response):
     settleScope(scope, "finish", response)
     return response
   }
-  const out = withErrorNoStore(response)
-  runFinalizers(scope, out)
+  let out = withErrorNoStore(response)
+  out = runFinalizers(scope, out)
   if (scope.settled) return out
 
   if (scope.callbacks.length === 0 && !scope.runtime.draining()) {
