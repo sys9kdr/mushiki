@@ -111,6 +111,16 @@ function isAllowed(
   allowMissingOrigin: boolean,
   allowSameSite: boolean,
 ): boolean {
+  const origin = req.headers.get("origin")
+  if (origin !== null) {
+    // A serialized origin never contains whitespace or a comma; a comma
+    // means duplicate Origin headers were joined by Headers. The opaque
+    // origin "null" (sandboxed documents, redirects) never matches, and
+    // cannot be allowlisted (rejected at construction). Reject these
+    // before paying for URL parsing of the request target.
+    if (origin === "null" || /[\s,]/.test(origin)) return false
+  }
+
   let ownOrigin: string
   try {
     ownOrigin = new URL(req.url).origin
@@ -120,17 +130,8 @@ function isAllowed(
   // Non-http(s) request targets serialize to the opaque origin "null";
   // an attacker-supplied `Origin: null` must never match it.
   if (ownOrigin === "null") return false
-  const originMatches = (origin: string) => origin === ownOrigin || allowed.has(origin)
 
-  const origin = req.headers.get("origin")
-  if (origin !== null) {
-    // A serialized origin never contains whitespace or a comma; a comma
-    // means duplicate Origin headers were joined by Headers. The opaque
-    // origin "null" (sandboxed documents, redirects) never matches, and
-    // cannot be allowlisted (rejected at construction).
-    if (/[\s,]/.test(origin)) return false
-    return originMatches(origin)
-  }
+  if (origin !== null) return origin === ownOrigin || allowed.has(origin)
 
   const secFetchSite = req.headers.get("sec-fetch-site")
   if (secFetchSite !== null) {
@@ -153,7 +154,8 @@ function isAllowed(
     // parse would misleadingly keep the first origin.
     if (/\s/.test(referer)) return false
     try {
-      return originMatches(new URL(referer).origin)
+      const refererOrigin = new URL(referer).origin
+      return refererOrigin === ownOrigin || allowed.has(refererOrigin)
     } catch {
       return false
     }

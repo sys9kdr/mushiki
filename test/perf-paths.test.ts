@@ -1,8 +1,9 @@
 // Coverage for fast-path and defensive branches added by the performance pass.
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import {
   body,
   compress,
+  cors,
   createApp,
   csrf,
   helmet,
@@ -29,6 +30,18 @@ async function silenced<T>(fn: () => Promise<T>): Promise<T> {
     console.error = original
   }
 }
+
+
+const perfServers: ReturnType<typeof Bun.serve>[] = []
+async function startApp<State>(app: { toBun(): any }) {
+  const server = Bun.serve({ port: 0, ...app.toBun() })
+  perfServers.push(server)
+  return `http://localhost:${server.port}`
+}
+afterEach(() => {
+  for (const server of perfServers) server.stop(true)
+  perfServers.length = 0
+})
 
 describe("core fast paths and defensive branches", () => {
   test("invalid static route handler throws at registration", () => {
@@ -372,8 +385,16 @@ describe("middleware fast-path and edge branches", () => {
       })
       expect(res1.status).toBe(200)
 
-      // A second destroy after expiry sweeps the stale tombstone entry.
+      // Expired tombstone lookup falls back to a fresh session (and removes
+      // the stale tombstone entry without a sweep).
       clock.advance(2000)
+      const after = await tomb(
+        ctxFor(new Request("http://x/", { headers: { cookie } })),
+        ok,
+      )
+      expect(after.status).toBe(200)
+
+      // A second destroy after expiry sweeps stale tombstone entries.
       const destroyCtx2 = ctxFor()
       const res2 = await tomb(destroyCtx2, async () => {
         await destroyCtx2.state.session.destroy()
@@ -381,13 +402,24 @@ describe("middleware fast-path and edge branches", () => {
       })
       expect(res2.status).toBe(200)
 
-      // Expired tombstone lookup falls back to a fresh session.
-      clock.advance(2000)
-      const after = await tomb(
-        ctxFor(new Request("http://x/", { headers: { cookie } })),
-        ok,
-      )
-      expect(after.status).toBe(200)
+      // Array deepEqual paths: length mismatch and element mismatch.
+      const arrSession = session({ secret: SECRET, cookie: { secure: false } })
+      const a1 = ctxFor()
+      const r1 = await arrSession(a1, async () => {
+        a1.state.session.data.list = [1, 2]
+        return new Response("ok")
+      })
+      const arrCookie = r1.headers.getSetCookie()[0]!.split(";")[0]!
+      const a2 = ctxFor(new Request("http://x/", { headers: { cookie: arrCookie } }))
+      await arrSession(a2, async () => {
+        a2.state.session.data.list = [1, 2, 3]
+        return new Response("ok")
+      })
+      const a3 = ctxFor(new Request("http://x/", { headers: { cookie: arrCookie } }))
+      await arrSession(a3, async () => {
+        a3.state.session.data.list[0] = 9
+        return new Response("ok")
+      })
 
       // Out-of-range status responses are returned untouched by appendCookie.
       const errorCtx = ctxFor()
@@ -414,5 +446,164 @@ describe("middleware fast-path and edge branches", () => {
     } finally {
       restore()
     }
+  })
+})
+
+describe("additional optimization fast paths", () => {
+  test("static and wildcard routes skip params cloning safely", async () => {
+    const app = createApp()
+      .get("/static", (ctx) => {
+        ctx.params.x = "mutated"
+        return Response.json({ reqX: (ctx.req as any).params?.x ?? null })
+      })
+      .get("/files/*", (ctx) => {
+        ctx.params.x = "mutated"
+        return Response.json({ reqX: (ctx.req as any).params?.x ?? null })
+      })
+    expect(await (await app.request("/static")).json()).toEqual({ reqX: null })
+    expect(await (await app.request("/files/a")).json()).toEqual({ reqX: null })
+  })
+
+  test("scope elision keeps dynamic/wildcard/encoded scopes safe", async () => {
+    let hits = 0
+    const app = createApp()
+      .use("/api", (ctx, next) => {
+        hits++
+        return next(ctx)
+      })
+      .use("/a%20b", (ctx, next) => {
+        hits++
+        return next(ctx)
+      })
+      .get("/api/:id", () => new Response("dyn"))
+      .get("/api/*", () => new Response("wild"))
+      .get("/a%20b/x", () => new Response("encoded"))
+    const base = await startApp(app)
+    await fetch(base + "/api/1")
+    await fetch(base + "/api/x/y")
+    await fetch(base + "/a%20b/x")
+    expect(hits).toBe(3)
+    expect((await fetch(base + "/other")).status).toBe(404)
+  })
+
+  test("fastPathname handles query, fragment, backslash, and %2e fallbacks", async () => {
+    let hits = 0
+    const app = createApp()
+      .use("/api", (ctx, next) => {
+        hits++
+        return next(ctx)
+      })
+      .get("/*", () => new Response("ok"))
+    const handler = app.toBun().routes["/*"]!.GET! as any
+    const server = { requestIP: () => undefined } as any
+    const call = (url: string) =>
+      handler({ url, method: "GET", headers: new Headers() }, server)
+
+    expect((await call("http://x/api?q=1")).status).toBe(200)
+    expect(hits).toBe(1)
+    expect((await call("http://x/api#frag")).status).toBe(200)
+    expect(hits).toBe(2)
+    expect((await call("http://x?/api")).status).toBe(200)
+    expect((await call("http://x#/api")).status).toBe(200)
+    expect(hits).toBe(2)
+    expect((await call("http://x/api\\foo")).status).toBe(200)
+    expect(hits).toBe(3)
+    expect((await call("http://x/api/%2e%2e/foo")).status).toBe(200)
+    expect(hits).toBe(3)
+  })
+
+  test("lazy clientIp skips requestIP until read and catches failures", async () => {
+    let calls = 0
+    const app = createApp()
+      .get("/no-read", () => new Response("ok"))
+      .get("/read", (ctx) => Response.json({ ip: ctx.clientIp ?? null }))
+    const routes = app.toBun().routes
+    const noRead = routes["/no-read"]!.GET! as any
+    const read = routes["/read"]!.GET! as any
+    const server = {
+      requestIP() {
+        calls++
+        return { address: "127.0.0.1" }
+      },
+    }
+    const req = new Request("http://x/no-read")
+    await noRead(req, server)
+    expect(calls).toBe(0)
+    const res = await read(req, server)
+    expect(await res.json()).toEqual({ ip: "127.0.0.1" })
+    expect(calls).toBe(1)
+    // Second read is cached on the same context; setter also works.
+    const bad = {
+      requestIP() {
+        throw new Error("no socket")
+      },
+    }
+    const badRes = await read(req, bad)
+    expect(await badRes.json()).toEqual({ ip: null })
+  })
+
+  test("async/thenable paths in compose and error handlers", async () => {
+    const thenable = {
+      then(resolve: (value: Response) => void) {
+        resolve(new Response("thenable-mw"))
+      },
+    } as unknown as Response
+    const app = createApp()
+      .use((ctx, next) => next(ctx))
+      .get("/t", () => thenable)
+      .get("/bad", async () => undefined as any)
+      .onError(() => new Response("err", { status: 500 }))
+    expect(await (await app.request("/t")).text()).toBe("thenable-mw")
+    expect((await app.request("/bad")).status).toBe(500)
+
+    const thenableError = {
+      then(resolve: (value: Response) => void) {
+        resolve(new Response("err-thenable", { status: 502 }))
+      },
+    } as unknown as Response
+    const app2 = createApp()
+      .onError(() => thenableError)
+      .get("/", () => {
+        throw new Error("boom")
+      })
+    const res2 = await app2.request("/")
+    expect(res2.status).toBe(502)
+    expect(await res2.text()).toBe("err-thenable")
+  })
+
+  test("compress uses streaming path above the sync gzip cap", async () => {
+    const big = "x".repeat(70_000)
+    const app = createApp()
+      .use(compress())
+      .get("/big", () => new Response(big, { headers: { "content-type": "text/plain" } }))
+    const base = await startApp(app)
+    const res = await fetch(base + "/big", { headers: { "accept-encoding": "gzip" } })
+    expect(res.headers.get("content-encoding")).toBe("gzip")
+    expect((await res.text()).length).toBe(70_000)
+  })
+
+  test("cors wildcard allowlists keep ordered rule matching", async () => {
+    const stringMw = cors({ origin: ["https://ok.example", "*"] })
+    const ctx = ctxFor(new Request("http://x/", { headers: { origin: "https://ok.example" } }))
+    expect((await stringMw(ctx, ok)).headers.get("access-control-allow-origin")).toBe(
+      "https://ok.example",
+    )
+    const regexMw = cors({ origin: [/^https:\/\/re\.example$/, "*"] })
+    const ctx2 = ctxFor(new Request("http://x/", { headers: { origin: "https://re.example" } }))
+    expect((await regexMw(ctx2, ok)).headers.get("access-control-allow-origin")).toBe(
+      "https://re.example",
+    )
+    const ctx3 = ctxFor(new Request("http://x/", { headers: { origin: "https://other.example" } }))
+    expect((await regexMw(ctx3, ok)).headers.get("access-control-allow-origin")).toBe("*")
+  })
+
+  test("csrf rejects an opaque own origin even without an Origin header", async () => {
+    const ctx = ctxFor(
+      new Request("foo://example.com/x", {
+        method: "POST",
+        headers: { "sec-fetch-site": "same-origin" },
+      }),
+    )
+    expect((await csrf()(ctx, ok)).status).toBe(403)
   })
 })

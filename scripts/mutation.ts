@@ -72,7 +72,7 @@ const MUTANTS: Mutant[] = [
   {
     id: "M03",
     file: "index.ts",
-    find: "inScopePath(scope, pathnameOf(ctx))",
+    find: "inScopePath(scope, pathnameOf(ctx), prefix)",
     replace: "true",
     why: "Scoped middleware runs whenever the route pattern may match the scope, regardless of the actual request pathname (scope bypass on dynamic/wildcard routes).",
     killedBy: "scoped middleware does not run for out-of-scope actual paths",
@@ -187,8 +187,20 @@ const MUTANTS: Mutant[] = [
   {
     id: "M14",
     file: "middleware/helmet.ts",
-    find: "if (!headers.has(name)) headers.set(name, value)",
-    replace: "headers.set(name, value)",
+    find: [
+      "    const out = new Response(response.body, response)",
+      "    const headers = out.headers",
+      "    for (const [name, value] of toSet) {",
+      "      if (!headers.has(name)) headers.set(name, value)",
+      "    }",
+    ].join("\n"),
+    replace: [
+      "    const out = new Response(response.body, response)",
+      "    const headers = out.headers",
+      "    for (const [name, value] of toSet) {",
+      "      headers.set(name, value)",
+      "    }",
+    ].join("\n"),
     why: "Helmet overwrites security headers the handler set deliberately instead of only filling gaps.",
     killedBy: "helmet does not overwrite handler-set headers",
     adapted: "There is no shared Headers object to alias (values are precomputed); the equivalent header-integrity guard is the has() check.",
@@ -277,9 +289,9 @@ const MUTANTS: Mutant[] = [
   {
     id: "M22",
     file: "middleware/csrf.ts",
-    find: "const originMatches = (origin: string) => origin === ownOrigin || allowed.has(origin)",
+    find: 'if (origin === "null" || /[\\s,]/.test(origin)) return false',
     replace:
-      'const originMatches = (origin: string) => origin === ownOrigin || allowed.has(origin) || origin === "null"',
+      'if (origin === "null") return true; if (/[\\s,]/.test(origin)) return false',
     why: 'Accepts the opaque Origin: null as same-origin, bypassing the CSRF origin check.',
     killedBy: "CSRF rejects literal Origin: null header",
     adapted: "Origin matching is exact serialized-origin equality; \"null\" simply never matches.",
@@ -331,8 +343,8 @@ const MUTANTS: Mutant[] = [
   {
     id: "M27",
     file: "index.ts",
-    find: "this.middlewares.map((entry) => scoped(entry)),",
-    replace: "[],",
+    find: "fetchChain.push(scoped(this.middlewares[i]!))",
+    replace: "void 0",
     why: "The notFound fallback skips global and scoped middleware, enabling auth bypass on unmatched paths.",
     killedBy: "notFound fallback runs global and scoped middleware",
     adapted: "Fallback is the fetch handler composed over all middleware entries.",
@@ -378,8 +390,8 @@ const MUTANTS: Mutant[] = [
   {
     id: "cors-origin-allowlist-bypass",
     file: "middleware/cors.ts",
-    find: 'if (typeof rule === "string" && rule === reqOrigin) return reqOrigin',
-    replace: 'if (typeof rule === "string") return reqOrigin',
+    find: "if (exactOrigins!.has(reqOrigin)) return reqOrigin",
+    replace: "if (exactOrigins !== null) return reqOrigin",
     why: "Reflects any request Origin when a string allowlist is configured.",
     killedBy: "CORS: disallowed Origin is not reflected",
     adapted: "Allowlist rules are string/RegExp entries matched in resolveOrigin().",
@@ -405,9 +417,9 @@ const MUTANTS: Mutant[] = [
   {
     id: "csrf-referer-host-suffix",
     file: "middleware/csrf.ts",
-    find: "const originMatches = (origin: string) => origin === ownOrigin || allowed.has(origin)",
+    find: "if (origin !== null) return origin === ownOrigin || allowed.has(origin)",
     replace:
-      'const originMatches = (origin: string) => origin.replace(/^https?:\\/\\//, "").endsWith(ownOrigin.replace(/^https?:\\/\\//, "")) || allowed.has(origin)',
+      'if (origin !== null) return origin.replace(/^https?:\\/\\//, "").endsWith(ownOrigin.replace(/^https?:\\/\\//, "")) || allowed.has(origin)',
     why: "Host-suffix matching lets https://evil-example.com pass for example.com (Origin and Referer both use this matcher).",
     killedBy: "CSRF: suffix-host Origin/Referer is rejected",
     adapted: "Real matcher is exact serialized-origin equality shared by Origin and Referer.",
@@ -563,8 +575,14 @@ const MUTANTS: Mutant[] = [
   {
     id: "helmet-shared-response",
     file: "middleware/helmet.ts",
-    find: 'if (xPoweredBy && headers.has("x-powered-by")) headers.delete("X-Powered-By")',
-    replace: 'if (false && headers.has("x-powered-by")) headers.delete("X-Powered-By")',
+    find: [
+      '    if (xPoweredBy && headers.has("x-powered-by")) headers.delete("x-powered-by")',
+      "    return out",
+    ].join("\n"),
+    replace: [
+      '    if (false && headers.has("x-powered-by")) headers.delete("x-powered-by")',
+      "    return out",
+    ].join("\n"),
     why: "X-Powered-By is left on responses, advertising the stack.",
     killedBy: "helmet: X-Powered-By is removed by default",
     adapted: "No shared Headers object exists (see M14); this probes another header-integrity line in the same block.",
@@ -572,7 +590,7 @@ const MUTANTS: Mutant[] = [
   {
     id: "helmet-csp-removed",
     file: "middleware/helmet.ts",
-    find: 'toSet.push(["Content-Security-Policy", serializeDirectives(directives)])',
+    find: 'toSet.push(["content-security-policy", serializeDirectives(directives)])',
     replace: "void directives",
     why: "Emits no Content-Security-Policy header by default.",
     killedBy: "helmet: default response carries a CSP",
@@ -618,13 +636,13 @@ const MUTANTS: Mutant[] = [
     id: "compress-consumes-body",
     file: "middleware/compress.ts",
     find:
-      "  const source = done\n" +
-      "    ? singleShot(concat(buffered, total))\n" +
-      "    : bufferedThenRest(buffered, reader)",
+      "  if (done) {\n" +
+      "    const bytes = concat(buffered, total)\n" +
+      "    if (bytes.byteLength <= GZIP_SYNC_MAX) {",
     replace:
-      "  const source = done\n" +
-      "    ? singleShot(new Uint8Array(0))\n" +
-      "    : bufferedThenRest([], reader)",
+      "  if (done) {\n" +
+      "    const bytes = new Uint8Array(0)\n" +
+      "    if (bytes.byteLength <= GZIP_SYNC_MAX) {",
     why: "The peeked prefix of a large response is dropped before gzip streaming, truncating the decompressed body.",
     killedBy: "compress: decompressed body equals the original",
     adapted: "Real code streams buffered prefix + remainder through CompressionStream; mutant discards the prefix.",

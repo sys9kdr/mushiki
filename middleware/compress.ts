@@ -126,10 +126,16 @@ async function compressBody(
     })
   }
 
-  const source = done
-    ? singleShot(concat(buffered, total))
-    : bufferedThenRest(buffered, reader)
-  return gzipResponse(res, source)
+  if (done) {
+    const bytes = concat(buffered, total)
+    if (bytes.byteLength <= GZIP_SYNC_MAX) {
+      const out = new Response(Bun.gzipSync(bytes as Uint8Array<ArrayBuffer>), res)
+      applyGzipHeaders(out.headers)
+      return out
+    }
+    return gzipResponse(res, singleShot(bytes))
+  }
+  return gzipResponse(res, bufferedThenRest(buffered, reader))
 }
 
 function singleShot(bytes: Uint8Array): ReadableStream<Uint8Array> {
@@ -196,8 +202,9 @@ function continueStream(
   })
 }
 
-function gzipResponse(res: Response, body: ReadableStream<Uint8Array>): Response {
-  const headers = new Headers(res.headers)
+const GZIP_SYNC_MAX = 64 * 1024
+
+function applyGzipHeaders(headers: Headers): void {
   headers.set("content-encoding", "gzip")
   headers.delete("content-length")
   // Representation bytes change, so strong validators and digests of the
@@ -207,6 +214,9 @@ function gzipResponse(res: Response, body: ReadableStream<Uint8Array>): Response
   for (const name of ["content-digest", "repr-digest", "digest", "content-md5"]) {
     headers.delete(name)
   }
+}
+
+function gzipResponse(res: Response, body: ReadableStream<Uint8Array>): Response {
   // Cast: CompressionStream's writable side is typed as
   // WritableStream<BufferSource>, which pipeThrough's invariant pair
   // check rejects for a Uint8Array source; Bun accepts the writes.
@@ -214,15 +224,14 @@ function gzipResponse(res: Response, body: ReadableStream<Uint8Array>): Response
     Uint8Array,
     Uint8Array
   >
-  return new Response(body.pipeThrough(gzip), {
-    status: res.status,
-    statusText: res.statusText,
-    headers,
-  })
+  const out = new Response(body.pipeThrough(gzip), res)
+  applyGzipHeaders(out.headers)
+  return out
 }
 
 function acceptsGzip(header: string | null): boolean {
   if (!header) return false
+  if (header === "gzip" || header === "x-gzip" || header === "*") return true
   let gzipQ: number | undefined
   let starQ: number | undefined
   for (const part of header.split(",")) {
@@ -251,6 +260,8 @@ function hasNoTransform(cacheControl: string | null): boolean {
 }
 
 function concat(chunks: Uint8Array[], total: number): Uint8Array {
+  if (chunks.length === 1) return chunks[0]!
+  if (chunks.length === 0) return new Uint8Array(0)
   const bytes = new Uint8Array(total)
   let offset = 0
   for (const chunk of chunks) {

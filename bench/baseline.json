@@ -1,86 +1,86 @@
 {
-  "generatedAt": "2026-12-25T00:59:24.647Z",
+  "generatedAt": "2026-12-25T01:50:13.294Z",
   "bun": "1.5.0",
   "scenarios": {
     "dispatch-bare-route": {
-      "nsPerOp": 1365,
-      "opsPerSec": 732690
+      "nsPerOp": 1268,
+      "opsPerSec": 788942
     },
     "dispatch-param-route": {
-      "nsPerOp": 1497,
-      "opsPerSec": 667866
+      "nsPerOp": 1388,
+      "opsPerSec": 720311
     },
     "dispatch-wildcard-route": {
-      "nsPerOp": 1718,
-      "opsPerSec": 581981
+      "nsPerOp": 1377,
+      "opsPerSec": 726063
     },
     "dispatch-1-middleware": {
-      "nsPerOp": 1432,
-      "opsPerSec": 698208
+      "nsPerOp": 1325,
+      "opsPerSec": 754759
     },
     "dispatch-5-middleware": {
-      "nsPerOp": 1657,
-      "opsPerSec": 603478
+      "nsPerOp": 1441,
+      "opsPerSec": 693999
     },
     "dispatch-20-middleware": {
-      "nsPerOp": 2013,
-      "opsPerSec": 496759
+      "nsPerOp": 1876,
+      "opsPerSec": 533181
     },
     "dispatch-scoped-mw-hit": {
-      "nsPerOp": 2013,
-      "opsPerSec": 496815
+      "nsPerOp": 1441,
+      "opsPerSec": 694071
     },
     "dispatch-scoped-mw-miss": {
-      "nsPerOp": 1551,
-      "opsPerSec": 644740
+      "nsPerOp": 1360,
+      "opsPerSec": 735146
     },
     "dispatch-fallback-404": {
-      "nsPerOp": 2168,
-      "opsPerSec": 461202
+      "nsPerOp": 1651,
+      "opsPerSec": 605729
     },
     "middleware-helmet": {
-      "nsPerOp": 5887,
-      "opsPerSec": 169863
+      "nsPerOp": 4263,
+      "opsPerSec": 234601
     },
     "middleware-cors-preflight": {
-      "nsPerOp": 4174,
-      "opsPerSec": 239585
+      "nsPerOp": 3774,
+      "opsPerSec": 264939
     },
     "middleware-body-json-parse": {
-      "nsPerOp": 7696,
-      "opsPerSec": 129943
+      "nsPerOp": 6203,
+      "opsPerSec": 161201
     },
     "middleware-session-verify": {
-      "nsPerOp": 6959,
-      "opsPerSec": 143704
+      "nsPerOp": 3887,
+      "opsPerSec": 257241
     },
     "auto-head-auth": {
-      "nsPerOp": 3510,
-      "opsPerSec": 284883
+      "nsPerOp": 2471,
+      "opsPerSec": 404718
     },
     "next-double-call": {
-      "nsPerOp": 3288,
-      "opsPerSec": 304172
+      "nsPerOp": 2908,
+      "opsPerSec": 343843
     },
     "undefined-return": {
-      "nsPerOp": 3385,
-      "opsPerSec": 295429
+      "nsPerOp": 2930,
+      "opsPerSec": 341292
     },
     "compress-stream-and-body": {
-      "nsPerOp": 34988,
-      "opsPerSec": 28581
+      "nsPerOp": 15294,
+      "opsPerSec": 65383
     },
     "cookie-host-injection": {
-      "nsPerOp": 3957,
-      "opsPerSec": 252708
+      "nsPerOp": 3195,
+      "opsPerSec": 312949
     },
     "rate-limit-xff-store": {
-      "nsPerOp": 6505,
-      "opsPerSec": 153725
+      "nsPerOp": 5595,
+      "opsPerSec": 178729
     },
     "csrf-origin-null": {
-      "nsPerOp": 3127,
-      "opsPerSec": 319836
+      "nsPerOp": 2508,
+      "opsPerSec": 398732
     }
   }
 }

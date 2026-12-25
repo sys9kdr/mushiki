@@ -18,7 +18,7 @@ Node.js dependencies.
 
 - `bun run verify` — typecheck + type tests + full test suite + smoke (use before commit)
 - `bun run verify:coverage` — `verify` + coverage ratchet gate
-- `bun test` — full test suite (928 tests)
+- `bun test` — full test suite (936 tests)
 - `bunx tsc --noEmit` — typecheck (TS 7, must be clean)
 - `bun run test:types` — type-level tests (`test-d/`)
 - `bun run coverage:gate` — coverage ratchet (floors in `coverage.json`)

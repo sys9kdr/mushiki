@@ -88,7 +88,9 @@ async function readLimited(
   const first = await reader.read()
   if (first.done) return new Uint8Array(0)
   if (first.value.byteLength > limit) {
-    await reader.cancel().catch(() => {})
+    try {
+      await reader.cancel()
+    } catch {}
     return null
   }
   const second = await reader.read()
@@ -97,7 +99,9 @@ async function readLimited(
   const chunks: Uint8Array[] = [first.value, second.value]
   let total = first.value.byteLength + second.value.byteLength
   if (total > limit) {
-    await reader.cancel().catch(() => {})
+    try {
+      await reader.cancel()
+    } catch {}
     return null
   }
   for (;;) {
@@ -105,7 +109,9 @@ async function readLimited(
     if (done) break
     total += value.byteLength
     if (total > limit) {
-      await reader.cancel().catch(() => {})
+      try {
+        await reader.cancel()
+      } catch {}
       return null
     }
     chunks.push(value)
@@ -119,8 +125,10 @@ async function readLimited(
   return buffer
 }
 
+const JSON_CONTENT_TYPE = { essence: "application/json" } as const
+
 function parseContentType(contentType: string): { essence: string; charset?: string } {
-  if (contentType === "application/json") return { essence: "application/json" }
+  if (contentType === "application/json") return JSON_CONTENT_TYPE
   const semi = contentType.indexOf(";")
   if (semi === -1) return { essence: contentType.trim().toLowerCase() }
   // Media type tokens are case-insensitive and parameters are not part of
@@ -179,8 +187,10 @@ function parse(buffer: Uint8Array, essence: string, charset?: string): unknown {
 }
 
 const decoders = new Map<string, TextDecoder>()
+const utf8Fatal = new TextDecoder("utf-8", { fatal: true })
 
 function decode(buffer: Uint8Array, label: string): string {
+  if (label === "utf-8") return utf8Fatal.decode(buffer)
   let decoder = decoders.get(label)
   if (!decoder) {
     // The label is a client-supplied charset: unknown labels must throw

@@ -46,18 +46,35 @@ export function cors(options: CorsOptions = {}): Middleware {
   // Clone RegExp rules without g/y: test() is stateful for those flags
   // and would alternate allow/deny across requests. Patterns are matched
   // with test() as written — anchor them (e.g. /^https:\/\/ok\.example$/).
-  // Build with push() (not map) so AOT knows the element type.
-  let rules: (string | RegExp)[] | null = null
+  // Build with push() (not map) so AOT knows the element type. When there is
+  // no "*" rule, order doesn't matter, so precompile exacts into a Set and
+  // regexes into a flat list.
+  let orderedRules: (string | RegExp)[] | null = null
+  let exactOrigins: Set<string> | null = null
+  let regexRules: RegExp[] | null = null
   if (origin !== true && typeof origin !== "function" && origin !== "*") {
     const sourceRules = Array.isArray(origin) ? origin : [origin]
-    rules = []
-    for (let i = 0; i < sourceRules.length; i++) {
-      const rule = sourceRules[i]!
-      rules.push(
-        rule instanceof RegExp
-          ? new RegExp(rule.source, rule.flags.replace(/[gy]/g, ""))
-          : rule,
-      )
+    if (hasWildcard) {
+      orderedRules = []
+      for (let i = 0; i < sourceRules.length; i++) {
+        const rule = sourceRules[i]!
+        orderedRules.push(
+          rule instanceof RegExp
+            ? new RegExp(rule.source, rule.flags.replace(/[gy]/g, ""))
+            : rule,
+        )
+      }
+    } else {
+      exactOrigins = new Set()
+      regexRules = []
+      for (let i = 0; i < sourceRules.length; i++) {
+        const rule = sourceRules[i]!
+        if (rule instanceof RegExp) {
+          regexRules.push(new RegExp(rule.source, rule.flags.replace(/[gy]/g, "")))
+        } else {
+          exactOrigins.add(rule)
+        }
+      }
     }
   }
 
@@ -88,10 +105,19 @@ export function cors(options: CorsOptions = {}): Middleware {
     if (origin === "*") return "*"
 
     if (!reqOrigin) return null
-    for (const rule of rules!) {
-      if (rule === "*") return "*"
-      if (typeof rule === "string" && rule === reqOrigin) return reqOrigin
-      if (rule instanceof RegExp && rule.test(reqOrigin)) return reqOrigin
+    if (orderedRules) {
+      for (let i = 0; i < orderedRules.length; i++) {
+        const rule = orderedRules[i]!
+        if (rule === "*") return "*"
+        if (typeof rule === "string" && rule === reqOrigin) return reqOrigin
+        if (rule instanceof RegExp && rule.test(reqOrigin)) return reqOrigin
+      }
+      return null
+    }
+    if (exactOrigins!.has(reqOrigin)) return reqOrigin
+    const regexes = regexRules!
+    for (let i = 0; i < regexes.length; i++) {
+      if (regexes[i]!.test(reqOrigin)) return reqOrigin
     }
     return null
   }
@@ -113,6 +139,20 @@ export function cors(options: CorsOptions = {}): Middleware {
       headers.delete("Access-Control-Allow-Credentials")
     }
     return value
+  }
+
+  const applyResponse = (
+    response: Response,
+    reqOrigin: string | undefined,
+  ): Response => {
+    const headers = response.headers
+    const value = applyCommon(headers, reqOrigin)
+    if (value && exposedHeadersValue) {
+      headers.set("Access-Control-Expose-Headers", exposedHeadersValue)
+    } else if (!value) {
+      headers.delete("Access-Control-Expose-Headers")
+    }
+    return response
   }
 
   return (ctx, next) => {
@@ -150,19 +190,9 @@ export function cors(options: CorsOptions = {}): Middleware {
     }
 
     const out = next(ctx)
-    const apply = (response: Response) => {
-      const headers = response.headers
-      const value = applyCommon(headers, reqOrigin)
-      if (value && exposedHeadersValue) {
-        headers.set("Access-Control-Expose-Headers", exposedHeadersValue)
-      } else if (!value) {
-        headers.delete("Access-Control-Expose-Headers")
-      }
-      return response
-    }
-    if (out instanceof Promise) return out.then(apply)
+    if (out instanceof Promise) return out.then((res) => applyResponse(res, reqOrigin))
     try {
-      return apply(out)
+      return applyResponse(out, reqOrigin)
     } catch (error) {
       return Promise.reject(error)
     }

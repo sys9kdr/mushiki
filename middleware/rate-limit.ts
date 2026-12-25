@@ -144,14 +144,27 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
     if (!(res instanceof Response)) {
       throw new TypeError("rateLimit downstream/onLimit must return a Response")
     }
-    const headers = new Headers(res.headers)
+    if (res.status < 200 || res.status > 599) {
+      const headers = res.headers
+      headers.set("x-ratelimit-limit", limitString)
+      headers.set("x-ratelimit-remaining", String(remaining))
+      headers.set("x-ratelimit-reset", String(resetInSeconds))
+      if (limited && !headers.has("retry-after")) {
+        headers.set("retry-after", String(resetInSeconds))
+      }
+      return res
+    }
+    // Passing `res` as init copies headers once; mutating the clone leaves
+    // the downstream Response object untouched.
+    const out = new Response(res.body, res)
+    const headers = out.headers
     headers.set("x-ratelimit-limit", limitString)
     headers.set("x-ratelimit-remaining", String(remaining))
     headers.set("x-ratelimit-reset", String(resetInSeconds))
     if (limited && !headers.has("retry-after")) {
       headers.set("retry-after", String(resetInSeconds))
     }
-    return cloneWithHeaders(res, headers)
+    return out
   }
 
   const handleBucket = (
@@ -241,14 +254,4 @@ function storeKey(prefix: string, key: string): string {
   return `h:${hash.toString(16)}:${full.length}`
 }
 
-function cloneWithHeaders(response: Response, headers: Headers): Response {
-  if (response.status < 200 || response.status > 599) {
-    for (const [name, value] of headers) response.headers.set(name, value)
-    return response
-  }
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  })
-}
+

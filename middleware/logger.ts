@@ -141,9 +141,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
 
     if (!shouldLog) return res as Response
 
-    const headers = new Headers((res as Response).headers)
-    headers.set(header, incoming)
-    return cloneWithHeaders(res as Response, headers)
+    return withHeader(res as Response, header, incoming)
   }
 
   return (ctx, next) => {
@@ -161,11 +159,10 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
       out = next(ctx)
     } catch (error) {
       try {
-        finalize(ctx, undefined, error, true, incoming, start)
+        return finalize(ctx, undefined, error, true, incoming, start)
       } catch (thrown) {
         return Promise.reject(thrown)
       }
-      return Promise.reject(error)
     }
 
     if (out instanceof Promise) {
@@ -228,14 +225,14 @@ function safePathname(url: string): string {
   }
 }
 
-function cloneWithHeaders(response: Response, headers: Headers): Response {
+function withHeader(response: Response, name: string, value: string): Response {
   if (response.status < 200 || response.status > 599) {
-    for (const [name, value] of headers) response.headers.set(name, value)
+    response.headers.set(name, value)
     return response
   }
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  })
+  // Passing `response` as init copies headers once; mutating the clone
+  // leaves the downstream Response object untouched.
+  const out = new Response(response.body, response)
+  out.headers.set(name, value)
+  return out
 }

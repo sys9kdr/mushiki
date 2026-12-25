@@ -388,20 +388,29 @@ export class App<State = {}> {
         chain: Middleware<State>[]
         getValue?: RouteHandler | StaticRouteValue
         routeMiddlewares: Middleware<State>[]
+        cloneParams: boolean
       }
     >()
 
     for (const route of this.routes) {
       let pathInfo = info.get(route.path)
       if (!pathInfo) {
+        const chain: Middleware<State>[] = []
+        for (let i = 0; i < this.middlewares.length; i++) {
+          const entry = this.middlewares[i]!
+          if (entry.scope === undefined) {
+            chain.push(entry.fn)
+            continue
+          }
+          if (!patternMayMatchScope(entry.scope, route.path)) continue
+          chain.push(
+            scopeAlwaysMatchesRoute(entry.scope, route.path) ? entry.fn : scoped(entry),
+          )
+        }
         pathInfo = {
-          chain: this.middlewares
-            .filter(
-              (entry) =>
-                entry.scope === undefined || patternMayMatchScope(entry.scope, route.path),
-            )
-            .map((entry) => scoped(entry)),
+          chain,
           routeMiddlewares: [],
+          cloneParams: route.path.includes(":"),
         }
         info.set(route.path, pathInfo)
       }
@@ -413,7 +422,13 @@ export class App<State = {}> {
       }
 
       const chain = [...pathInfo.chain, ...route.middlewares]
-      const value = toRouteValue(route.handler, chain, handleError, this.initialState)
+      const value = toRouteValue(
+        route.handler,
+        chain,
+        handleError,
+        this.initialState,
+        pathInfo.cloneParams,
+      )
       const entry = (routes[route.path] ??= {})
       for (const method of route.methods) {
         entry[method] = value
@@ -438,6 +453,7 @@ export class App<State = {}> {
           [...pathInfo.chain, ...pathInfo.routeMiddlewares],
           handleError,
           this.initialState,
+          pathInfo.cloneParams,
         )
       }
     }
@@ -446,12 +462,17 @@ export class App<State = {}> {
     // fallback (or a default 404) through global middleware and any
     // path-scoped middleware matching the request path. This also keeps an
     // app with no routes servable instead of failing inside Bun.serve().
+    const fetchChain: Middleware<State>[] = []
+    for (let i = 0; i < this.middlewares.length; i++) {
+      fetchChain.push(scoped(this.middlewares[i]!))
+    }
     const fetch = compose(
       (ctx: Context<State>) =>
         fallback ? fallback(ctx.req, ctx.server) : new Response("Not Found", { status: 404 }),
-      this.middlewares.map((entry) => scoped(entry)),
+      fetchChain,
       handleError,
       this.initialState,
+      true,
     )
 
     const base: ServeConfigWithoutWebSocket = {
@@ -583,7 +604,39 @@ function compose<State>(
   chain: Middleware<State>[],
   handleError: ErrorSink<State>,
   initialState: () => State,
+  cloneParams: boolean,
 ): RouteHandler {
+  if (chain.length === 0) {
+    const handler = terminal as Handler<State>
+    return (req, server) => {
+      const ctx = makeContext<State>(req, server, initialState, cloneParams)
+      try {
+        const result = handler(ctx)
+        if (result instanceof Response) return result
+        if (result instanceof Promise) {
+          return result.then(
+            (response) => {
+              try {
+                return assertResponse(response, "handler/middleware", req)
+              } catch (error) {
+                return handleError(error, ctx)
+              }
+            },
+            (error) => handleError(error, ctx),
+          )
+        }
+        if (isThenable(result)) {
+          return Promise.resolve(result)
+            .then((response) => assertResponse(response, "handler/middleware", req))
+            .catch((error) => handleError(error, ctx))
+        }
+        return assertResponse(result, "handler/middleware", req)
+      } catch (error) {
+        return handleError(error, ctx)
+      }
+    }
+  }
+
   // Invariant: the chain always invokes the terminal with a context
   // (`inner(c ?? ctx)` below), so a Handler is safe where Next is expected.
   let next: Next<State> = terminal as Next<State>
@@ -604,7 +657,7 @@ function compose<State>(
   }
 
   return (req, server) => {
-    const ctx = makeContext<State>(req, server, initialState)
+    const ctx = makeContext<State>(req, server, initialState, cloneParams)
     try {
       const result = next(ctx)
       if (result instanceof Response) return result
@@ -665,23 +718,44 @@ function makeContext<State>(
   req: Request,
   server: Bun.Server<any> | undefined,
   initialState: () => State,
+  cloneParams: boolean,
 ): Context<State> {
-  const params = (req as Request & { params?: Record<string, string> }).params
-  let clientIp: string | undefined
-  if (server !== undefined) {
-    try {
-      const info = server.requestIP(req)
-      if (info !== undefined && info !== null) {
-        const address = info.address
-        if (typeof address === "string" && address) clientIp = address
+  const params = cloneParams
+    ? (req as Request & { params?: Record<string, string> }).params
+    : undefined
+  let ipResolved = false
+  let ipValue: string | undefined
+  return {
+    req,
+    // Clone so mutating ctx.params cannot rewrite req.params.
+    params: params ? { ...params } : {},
+    state: initialState(),
+    server,
+    // Resolve the socket IP lazily: most requests never read ctx.clientIp,
+    // and requestIP() is relatively expensive per request.
+    get clientIp(): string | undefined {
+      if (!ipResolved) {
+        ipResolved = true
+        if (server !== undefined) {
+          try {
+            const info = server.requestIP(req)
+            if (info !== undefined && info !== null) {
+              const address = info.address
+              if (typeof address === "string" && address) ipValue = address
+            }
+          } catch {
+            // A server-like object without a working requestIP (tests, adapters)
+            // must not break request handling; clientIp stays undefined.
+          }
+        }
       }
-    } catch {
-      // A server-like object without a working requestIP (tests, adapters)
-      // must not break request handling; clientIp stays undefined.
-    }
+      return ipValue
+    },
+    set clientIp(value: string | undefined) {
+      ipResolved = true
+      ipValue = value
+    },
   }
-  // Clone so mutating ctx.params cannot rewrite req.params.
-  return { req, params: params ? { ...params } : {}, state: initialState(), clientIp, server }
 }
 
 function toRouteValue<State>(
@@ -689,14 +763,15 @@ function toRouteValue<State>(
   chain: Middleware<State>[],
   handleError: ErrorSink<State>,
   initialState: () => State,
+  cloneParams: boolean,
 ): RouteHandler | StaticRouteValue {
   if (typeof handler === "function") {
-    return compose(handler, chain, handleError, initialState)
+    return compose(handler, chain, handleError, initialState, cloneParams)
   }
   // Bun-native fast path: no middleware, Bun serves the value directly
   // (zero-copy files, HTML live reload).
   if (chain.length === 0) return handler
-  return compose(staticTerminal(handler), chain, handleError, initialState)
+  return compose(staticTerminal(handler), chain, handleError, initialState, cloneParams)
 }
 
 // A static value as a per-request factory, so middleware still runs.
@@ -748,27 +823,38 @@ function pathnameOf(ctx: Context<any>): string {
 function fastPathname(url: string): string | undefined {
   const scheme = url.indexOf("://")
   if (scheme === -1) return undefined
-  const start = url.indexOf("/", scheme + 3)
-  if (start === -1) return "/"
-  let end = url.length
-  const q = url.indexOf("?", start)
-  if (q !== -1) end = q
-  const h = url.indexOf("#", start)
-  if (h !== -1 && h < end) end = h
-  const path = url.slice(start, end)
-  if (
-    path.includes("/.") ||
-    path.includes("\\") ||
-    path.includes("%2e") ||
-    path.includes("%2E")
-  ) {
-    return undefined
+  const length = url.length
+  let i = scheme + 3
+  while (i < length) {
+    const code = url.charCodeAt(i)
+    if (code === 47) break
+    if (code === 63 || code === 35) return "/"
+    i++
   }
-  return path
+  if (i >= length) return "/"
+  const start = i
+  let end = length
+  for (; i < length; i++) {
+    const code = url.charCodeAt(i)
+    if (code === 63 || code === 35) {
+      end = i
+      break
+    }
+    if (code === 92) return undefined
+    if (code === 47 && i + 1 < length && url.charCodeAt(i + 1) === 46) {
+      return undefined
+    }
+    if (code === 37 && i + 2 < length) {
+      const c1 = url.charCodeAt(i + 1) | 32
+      const c2 = url.charCodeAt(i + 2) | 32
+      if (c1 === 50 && c2 === 101) return undefined
+    }
+  }
+  return url.slice(start, end)
 }
 
-function inScopePath(scope: string, pathname: string): boolean {
-  return scope === "/" || pathname === scope || pathname.startsWith(scope + "/")
+function inScopePath(scope: string, pathname: string, prefix: string): boolean {
+  return scope === "/" || pathname === scope || pathname.startsWith(prefix)
 }
 
 /**
@@ -780,8 +866,32 @@ function inScopePath(scope: string, pathname: string): boolean {
 function scoped<State>(entry: MiddlewareEntry<State>): Middleware<State> {
   if (entry.scope === undefined || entry.scope === "/") return entry.fn
   const scope = entry.scope
+  const prefix = scope + "/"
   const fn = entry.fn
-  return (ctx, next) => (inScopePath(scope, pathnameOf(ctx)) ? fn(ctx, next) : next(ctx))
+  return (ctx, next) =>
+    inScopePath(scope, pathnameOf(ctx), prefix) ? fn(ctx, next) : next(ctx)
+}
+
+const LITERAL_SEGMENT = /^[A-Za-z0-9_~-]+$/
+
+/**
+ * True when every request that can reach `routePath` is guaranteed to be
+ * under `scope` (all scope segments are URL-invariant literals matching the
+ * same route-pattern segments). Such middleware needs no runtime pathname
+ * check or wrapper at all.
+ */
+function scopeAlwaysMatchesRoute(scope: string, routePath: string): boolean {
+  if (scope === "/") return true
+  const scopeSegments = scope.split("/").filter(Boolean)
+  const routeSegments = routePath.split("/").filter(Boolean)
+  if (routeSegments.length < scopeSegments.length) return false
+  for (let i = 0; i < scopeSegments.length; i++) {
+    const scopeSegment = scopeSegments[i]!
+    const routeSegment = routeSegments[i]!
+    if (!LITERAL_SEGMENT.test(scopeSegment)) return false
+    if (routeSegment !== scopeSegment) return false
+  }
+  return true
 }
 
 /**

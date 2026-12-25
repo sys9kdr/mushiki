@@ -103,7 +103,7 @@ export function helmet(options: HelmetOptions = {}): Middleware {
       contentSecurityPolicy === true
         ? DEFAULT_DIRECTIVES
         : { ...DEFAULT_DIRECTIVES, ...validateDirectives(contentSecurityPolicy.directives) }
-    toSet.push(["Content-Security-Policy", serializeDirectives(directives)])
+    toSet.push(["content-security-policy", serializeDirectives(directives)])
   }
 
   if (
@@ -118,7 +118,7 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   }
   if (crossOriginEmbedderPolicy) {
     toSet.push([
-      "Cross-Origin-Embedder-Policy",
+      "cross-origin-embedder-policy",
       crossOriginEmbedderPolicy === true ? "require-corp" : crossOriginEmbedderPolicy,
     ])
   }
@@ -129,7 +129,7 @@ export function helmet(options: HelmetOptions = {}): Middleware {
       ...validatePermissionsPolicy(permissionsPolicy),
     }
     const value = serializePermissionsPolicy(directives)
-    if (value) toSet.push(["Permissions-Policy", value])
+    if (value) toSet.push(["permissions-policy", value])
   }
 
   checkEnum("crossOriginOpenerPolicy", crossOriginOpenerPolicy, [
@@ -137,7 +137,7 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     "same-origin-allow-popups",
     "unsafe-none",
   ])
-  if (crossOriginOpenerPolicy) toSet.push(["Cross-Origin-Opener-Policy", crossOriginOpenerPolicy])
+  if (crossOriginOpenerPolicy) toSet.push(["cross-origin-opener-policy", crossOriginOpenerPolicy])
 
   checkEnum("crossOriginResourcePolicy", crossOriginResourcePolicy, [
     "same-origin",
@@ -145,7 +145,7 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     "cross-origin",
   ])
   if (crossOriginResourcePolicy) {
-    toSet.push(["Cross-Origin-Resource-Policy", crossOriginResourcePolicy])
+    toSet.push(["cross-origin-resource-policy", crossOriginResourcePolicy])
   }
 
   if (hsts !== false) {
@@ -161,48 +161,59 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     const parts = [`max-age=${Math.floor(maxAge)}`]
     if (hsts.includeSubDomains !== false) parts.push("includeSubDomains")
     if (hsts.preload) parts.push("preload")
-    toSet.push(["Strict-Transport-Security", parts.join("; ")])
+    toSet.push(["strict-transport-security", parts.join("; ")])
   }
 
   checkBoolean("originAgentCluster", originAgentCluster)
-  if (originAgentCluster) toSet.push(["Origin-Agent-Cluster", "?1"])
+  if (originAgentCluster) toSet.push(["origin-agent-cluster", "?1"])
 
   checkHeaderValue("referrerPolicy", referrerPolicy)
-  if (referrerPolicy) toSet.push(["Referrer-Policy", referrerPolicy])
+  if (referrerPolicy) toSet.push(["referrer-policy", referrerPolicy])
 
   checkBoolean("xContentTypeOptions", xContentTypeOptions)
-  if (xContentTypeOptions) toSet.push(["X-Content-Type-Options", "nosniff"])
+  if (xContentTypeOptions) toSet.push(["x-content-type-options", "nosniff"])
 
   checkBoolean("xDnsPrefetchControl", xDnsPrefetchControl)
-  if (xDnsPrefetchControl) toSet.push(["X-DNS-Prefetch-Control", "off"])
+  if (xDnsPrefetchControl) toSet.push(["x-dns-prefetch-control", "off"])
 
   checkBoolean("xDownloadOptions", xDownloadOptions)
-  if (xDownloadOptions) toSet.push(["X-Download-Options", "noopen"])
+  if (xDownloadOptions) toSet.push(["x-download-options", "noopen"])
 
   checkEnum("xFrameOptions", xFrameOptions, ["DENY", "SAMEORIGIN"])
-  if (xFrameOptions) toSet.push(["X-Frame-Options", xFrameOptions])
+  if (xFrameOptions) toSet.push(["x-frame-options", xFrameOptions])
 
   checkHeaderValue("xPermittedCrossDomainPolicies", xPermittedCrossDomainPolicies)
   if (xPermittedCrossDomainPolicies) {
-    toSet.push(["X-Permitted-Cross-Domain-Policies", xPermittedCrossDomainPolicies])
+    toSet.push(["x-permitted-cross-domain-policies", xPermittedCrossDomainPolicies])
   }
 
   checkBoolean("xPoweredBy", xPoweredBy)
   checkBoolean("xXssProtection", xXssProtection)
-  if (xXssProtection) toSet.push(["X-XSS-Protection", "0"])
+  if (xXssProtection) toSet.push(["x-xss-protection", "0"])
 
   const apply = (response: Response): Response => {
+    // Response.error() (status 0) and other out-of-range statuses cannot be
+    // passed to the Response constructor; fall back to mutating in place.
+    if (response.status < 200 || response.status > 599) {
+      const headers = response.headers
+      for (const [name, value] of toSet) {
+        if (!headers.has(name)) headers.set(name, value)
+      }
+      if (xPoweredBy && headers.has("x-powered-by")) headers.delete("x-powered-by")
+      return response
+    }
     // Clone instead of mutating: the downstream Response may be shared
     // across requests, and its headers may be immutable outside Bun.
     // A header the downstream set explicitly wins over the helmet default
     // (same precedence as Express helmet, which sets headers before the
-    // handler runs).
-    const headers = new Headers(response.headers)
+    // handler runs). Passing `response` as init copies headers once.
+    const out = new Response(response.body, response)
+    const headers = out.headers
     for (const [name, value] of toSet) {
       if (!headers.has(name)) headers.set(name, value)
     }
-    if (xPoweredBy && headers.has("x-powered-by")) headers.delete("X-Powered-By")
-    return cloneWithHeaders(response, headers)
+    if (xPoweredBy && headers.has("x-powered-by")) headers.delete("x-powered-by")
+    return out
   }
 
   return (ctx, next) => {
@@ -210,20 +221,6 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     if (out instanceof Promise) return out.then(apply)
     return apply(out)
   }
-}
-
-function cloneWithHeaders(response: Response, headers: Headers): Response {
-  // Response.error() (status 0) and other out-of-range statuses cannot be
-  // passed to the Response constructor; fall back to mutating in place.
-  if (response.status < 200 || response.status > 599) {
-    for (const [name, value] of headers) response.headers.set(name, value)
-    return response
-  }
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  })
 }
 
 function checkBoolean(name: string, value: unknown) {

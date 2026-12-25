@@ -227,11 +227,18 @@ export function session<Data extends SessionData = SessionData>(
   const sign = (id: string): string => {
     const hasher = secretHashers[0]!.copy()
     hasher.update(id)
-    return `${id}.${base64UrlEncode(hasher.digest())}`
+    return `${id}.${hasher.digest("base64url") as string}`
   }
+
+  // Cache only successful verifications (bounded): repeated requests on the
+  // same session skip base64url decode + HMAC recomputation. Store/tombstone/
+  // expiry checks still run on every request, so revocation is unaffected.
+  const verifiedCache = new Map<string, { id: string; secretIndex: number }>()
 
   /** Returns which secret verified, or null. */
   const verify = (value: string): { id: string; secretIndex: number } | null => {
+    const cached = verifiedCache.get(value)
+    if (cached !== undefined) return cached
     const dot = value.lastIndexOf(".")
     if (dot === -1) return null
     const id = value.slice(0, dot)
@@ -241,7 +248,14 @@ export function session<Data extends SessionData = SessionData>(
     for (let i = 0; i < secretHashers.length; i++) {
       const hasher = secretHashers[i]!.copy()
       hasher.update(id)
-      if (timingSafeEqual(hasher.digest(), signature)) return { id, secretIndex: i }
+      if (timingSafeEqual(hasher.digest(), signature)) {
+        const result = { id, secretIndex: i }
+        if (value.length <= 256) {
+          if (verifiedCache.size >= 1024) verifiedCache.clear()
+          verifiedCache.set(value, result)
+        }
+        return result
+      }
     }
     return null
   }
@@ -403,7 +417,11 @@ function assertSecret(secret: unknown): void {
 }
 
 function newSessionId(): string {
-  return base64UrlEncode(crypto.getRandomValues(new Uint8Array(ID_BYTES)))
+  const bytes = crypto.getRandomValues(new Uint8Array(ID_BYTES))
+  return (bytes as Uint8Array & { toBase64(options: { alphabet: "base64url"; omitPadding: boolean }): string }).toBase64({
+    alphabet: "base64url",
+    omitPadding: true,
+  })
 }
 
 function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -411,34 +429,6 @@ function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
   let diff = 0
   for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!
   return diff === 0
-}
-
-function base64UrlEncode(bytes: Uint8Array): string {
-  const length = bytes.length
-  if (length === 0) return ""
-  const out = new Array<string>(Math.ceil((length * 4) / 3))
-  let o = 0
-  let i = 0
-  const full = length - (length % 3)
-  for (; i < full; i += 3) {
-    const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!
-    out[o++] = BASE64URL_ALPHABET[(n >>> 18) & 63]!
-    out[o++] = BASE64URL_ALPHABET[(n >>> 12) & 63]!
-    out[o++] = BASE64URL_ALPHABET[(n >>> 6) & 63]!
-    out[o++] = BASE64URL_ALPHABET[n & 63]!
-  }
-  const rem = length - full
-  if (rem === 1) {
-    const n = bytes[full]!
-    out[o++] = BASE64URL_ALPHABET[n >>> 2]!
-    out[o++] = BASE64URL_ALPHABET[(n & 3) << 4]!
-  } else if (rem === 2) {
-    const n = (bytes[full]! << 8) | bytes[full + 1]!
-    out[o++] = BASE64URL_ALPHABET[n >>> 10]!
-    out[o++] = BASE64URL_ALPHABET[(n >>> 4) & 63]!
-    out[o++] = BASE64URL_ALPHABET[(n & 15) << 2]!
-  }
-  return out.join("")
 }
 
 function base64UrlDecode(value: string): Uint8Array | null {
@@ -495,29 +485,64 @@ function isPlainRecord(value: unknown): value is SessionData {
 function deepEqual(
   a: unknown,
   b: unknown,
-  seen: WeakMap<object, WeakSet<object>> = new WeakMap(),
+  stackA?: object[],
+  stackB?: object[],
 ): boolean {
   if (Object.is(a, b)) return true
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false
   // Cycle-safe: session data may contain reference cycles (structuredClone
   // preserves them), and comparing a reloaded cyclic record must not
-  // overflow the stack. A pair already being compared is assumed equal.
-  let partners = seen.get(a)
-  if (partners?.has(b)) return true
-  if (!partners) {
-    partners = new WeakSet()
-    seen.set(a, partners)
+  // overflow the stack. Ancestors are tracked in plain stacks (no WeakMap
+  // allocation for flat session data).
+  const sa = stackA ?? []
+  const sb = stackB ?? []
+  if (stackA !== undefined) {
+    for (let i = 0; i < sa.length; i++) {
+      if (sa[i] === a && sb[i] === b) return true
+    }
   }
-  partners.add(b)
   if (Array.isArray(a) !== Array.isArray(b)) return false
-  const aKeys = Object.keys(a)
-  const bKeys = Object.keys(b)
-  if (aKeys.length !== bKeys.length) return false
-  return aKeys.every(
-    (key) =>
-      Object.hasOwn(b, key) &&
-      deepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], seen),
-  )
+  sa.push(a)
+  sb.push(b)
+  let equal = true
+  if (Array.isArray(a)) {
+    const bArr = b as unknown[]
+    if (a.length !== bArr.length) {
+      equal = false
+    } else {
+      for (let i = 0; i < a.length; i++) {
+        if (!deepEqual(a[i], bArr[i], sa, sb)) {
+          equal = false
+          break
+        }
+      }
+    }
+  } else {
+    const aKeys = Object.keys(a)
+    const bKeys = Object.keys(b)
+    if (aKeys.length !== bKeys.length) {
+      equal = false
+    } else {
+      for (let i = 0; i < aKeys.length; i++) {
+        const key = aKeys[i]!
+        if (
+          !Object.hasOwn(b, key) ||
+          !deepEqual(
+            (a as Record<string, unknown>)[key],
+            (b as Record<string, unknown>)[key],
+            sa,
+            sb,
+          )
+        ) {
+          equal = false
+          break
+        }
+      }
+    }
+  }
+  sa.pop()
+  sb.pop()
+  return equal
 }
 
 function appendCookie(
