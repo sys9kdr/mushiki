@@ -1,12 +1,13 @@
 import type { Middleware } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export type CookieState = { cookies?: Record<string, string> }
 
 export function cookie(): Middleware<CookieState> {
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     ctx.state.cookies = parseCookies(ctx.req.headers.get("cookie"))
     return next(ctx)
-  }
+  })
 }
 
 export type SetCookieOptions = {

@@ -1,4 +1,5 @@
 import type { Middleware } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export type TimeoutState = { signal?: AbortSignal }
 
@@ -15,7 +16,7 @@ export function timeout(
     throw new TypeError("timeout onTimeout must be a function")
   }
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     const controller = new AbortController()
     // Compose with any signal an earlier middleware set and with the
     // client-disconnect signal, instead of overwriting them: aborting
@@ -32,7 +33,7 @@ export function timeout(
       return Promise.reject(error)
     }
     return out instanceof Promise ? raceTimeout(out, ms, onTimeout, controller) : out
-  }
+  })
 }
 
 async function raceTimeout(

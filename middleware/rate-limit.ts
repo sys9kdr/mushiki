@@ -1,4 +1,5 @@
 import type { Context, Middleware, Next } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export type RateLimitBucket = { count: number; resetAt: number }
 
@@ -216,7 +217,7 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
     return handleBucket(ctx, next, result)
   }
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     try {
       if (skip !== undefined) {
         const skipped = skip(ctx)
@@ -233,7 +234,7 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
       // rejections; keep that contract for callers using `.rejects`.
       return Promise.reject(error)
     }
-  }
+  })
 }
 
 function ipKey(req: Request): string {

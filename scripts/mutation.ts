@@ -361,8 +361,8 @@ const MUTANTS: Mutant[] = [
   {
     id: "M29",
     file: "index.ts",
-    find: "params: params ? { ...params } : {}",
-    replace: "params: {}",
+    find: "params ? { ...params } : {},",
+    replace: "{},",
     why: "Route params never reach the handler context.",
     killedBy: "route params are exposed on ctx.params",
     adapted: "Bun's router owns matching and percent-decoding; the core only clones req.params into ctx, so the mutant drops that propagation.",
@@ -678,6 +678,159 @@ const MUTANTS: Mutant[] = [
     killedBy: "client-ip: malformed trusted suffix poisons the header",
     adapted: "Leftmost-entry selection is M23; this probes trusted-suffix validation on the next line.",
   },
+  {
+    id: "index-fastpath-encoded-dot",
+    file: "index.ts",
+    find: "if (c1 === 50 && c2 === 101) return undefined",
+    replace: "if (false) return undefined",
+    why: "fastPathname stops falling back to new URL() for %2e/%2E dot segments, so scope matching sees the raw path.",
+    killedBy: "fast-check: scope middleware decision matches new URL pathname",
+    adapted: "Single-pass fastPathname checks %2e case-insensitively with char codes.",
+  },
+  {
+    id: "index-fastpath-backslash",
+    file: "index.ts",
+    find: "if (code === 92) return undefined",
+    replace: "if (false) return undefined",
+    why: "fastPathname ignores backslashes, which the WHATWG URL parser treats as path separators for http(s) URLs.",
+    killedBy: "fast-check: scope middleware decision matches new URL pathname",
+    adapted: "Backslash check is in the fast path scanner.",
+  },
+  {
+    id: "index-fastpath-dot-segment",
+    file: "index.ts",
+    find: "if (code === 47 && i + 1 < length && url.charCodeAt(i + 1) === 46) {",
+    replace: "if (false) {",
+    why: "fastPathname skips dot-segment fallback, leaving /a/../api/ok unnormalized for scope checks.",
+    killedBy: "fast-check: scope middleware decision matches new URL pathname",
+    adapted: "Dot-segment detection happens in the single-pass scanner.",
+  },
+  {
+    id: "index-scope-literal-guard",
+    file: "index.ts",
+    find: "if (!LITERAL_SEGMENT.test(scopeSegment)) return false",
+    replace: "if (false) return false",
+    why: "Non-literal scope segments (e.g. /:id) are treated as statically guaranteed, eliding the runtime pathname check.",
+    killedBy: "fast-check: scoped middleware runs iff new URL pathname is in scope",
+    adapted: "Compile-time scope elision requires URL-invariant literal scope segments.",
+  },
+  {
+    id: "index-scope-pattern-wildcard",
+    file: "index.ts",
+    find: 'if (segment === "*") return true',
+    replace: 'if (segment === "*") return false',
+    why: "Scope pruning drops middleware for wildcard routes that can match paths under the scope.",
+    killedBy: "fast-check: scoped middleware runs iff new URL pathname is in scope",
+    adapted: "patternMayMatchScope treats a wildcard segment as a possible match.",
+  },
+  {
+    id: "index-match-tie-break",
+    file: "index.ts",
+    find: "if (!best || compareKinds(candidate.kinds, best.kinds) <= 0) {",
+    replace: "if (!best || compareKinds(candidate.kinds, best.kinds) < 0) {",
+    why: "Identical-shape routes resolve to the earlier registration instead of the later one, diverging from Bun.",
+    killedBy: "fast-check: app.request matches real Bun.serve",
+    adapted: "matchRoute uses <= so later registration wins on equal shapes.",
+  },
+  {
+    id: "index-match-empty-param",
+    file: "index.ts",
+    find: 'if (actual === "") return undefined',
+    replace: "if (false) return undefined",
+    why: "A :param matches an empty path segment instead of falling through to the wildcard/fallback.",
+    killedBy: "fast-check: app.request matches real Bun.serve",
+    adapted: "matchPattern rejects empty segments for :param.",
+  },
+  {
+    id: "body-urlencoded-proto",
+    file: "middleware/body.ts",
+    find: 'if (key === "__proto__") {',
+    replace: "if (false) {",
+    why: "A __proto__ form key is assigned normally and becomes a prototype mutation instead of an own property.",
+    killedBy: "fast-check: urlencoded body matches aggregation reference and never pollutes",
+    adapted: "Only __proto__ uses defineProperty; other keys use direct assignment.",
+  },
+  {
+    id: "body-urlencoded-hasown",
+    file: "middleware/body.ts",
+    find: "const existing = Object.hasOwn(out, key) ? out[key] : undefined",
+    replace: "const existing = out[key]",
+    why: "Prototype keys like toString are treated as existing values and wrapped into arrays instead of parsed as strings.",
+    killedBy: "fast-check: urlencoded body matches aggregation reference and never pollutes",
+    adapted: "Object.hasOwn distinguishes own keys from inherited Object.prototype members.",
+  },
+  {
+    id: "cookie-towellformed",
+    file: "middleware/cookie.ts",
+    find: "encodeURIComponent(value.toWellFormed())",
+    replace: "encodeURIComponent(value)",
+    why: "Lone surrogates in cookie values throw URIError instead of being replaced with U+FFFD.",
+    killedBy: "fast-check: setCookie/parse roundtrip, single line, first-wins",
+    adapted: "setCookie normalizes with toWellFormed() before encodeURIComponent.",
+  },
+  {
+    id: "session-deep-equal-cycle",
+    file: "middleware/session.ts",
+    find: "if (sa[i] === a && sb[i] === b) return true",
+    replace: "if (false) return true",
+    why: "Cyclic session data overflows the stack during dirty detection instead of comparing equal.",
+    killedBy: "session oracle cycle test",
+    adapted: "deepEqual tracks ancestor pairs in stack arrays.",
+  },
+  {
+    id: "session-dirty-false",
+    file: "middleware/session.ts",
+    find: "const dirty = !deepEqual(data, snapshot)",
+    replace: "const dirty = false",
+    why: "Session data mutations are never persisted because dirty detection is disabled.",
+    killedBy: "fast-check: session dirty detection",
+    adapted: "dirty is computed by deepEqual against the request snapshot.",
+  },
+  {
+    id: "rate-limit-evict-none",
+    file: "middleware/rate-limit.ts",
+    find: ".slice(0, evictCount)",
+    replace: ".slice(0, 0)",
+    why: "At maxEntries the store evicts zero buckets, so new keys are rejected/never added or old buckets never expire out.",
+    killedBy: "fast-check: rate-limit memoryStore model",
+    adapted: "Batch eviction sorts by resetAt and slices evictCount entries.",
+  },
+  {
+    id: "compress-maxsize-known",
+    file: "middleware/compress.ts",
+    find: "if (knownLength !== undefined && knownLength > maxSize) return res",
+    replace: "if (false) return res",
+    why: "Known-length responses over maxSize are compressed instead of passed through for the CDN.",
+    killedBy: "fast-check: compress arbitrary bodies/chunks around threshold and maxSize",
+    adapted: "Known content-length > maxSize returns the response untouched.",
+  },
+  {
+    id: "cors-invalid-origin",
+    file: "middleware/cors.ts",
+    find: "if (reqOrigin !== undefined && /[\\s,]/.test(reqOrigin)) return null",
+    replace: "if (false) return null",
+    why: "Joined/whitespace Origin headers are not denied, allowing malformed origin matching.",
+    killedBy: "CORS: wildcard origin denies request Origin containing comma",
+    adapted: "resolveOrigin rejects origins containing whitespace or commas.",
+  },
+  {
+    id: "csrf-referer-whitespace",
+    file: "middleware/csrf.ts",
+    find: "if (/\\s/.test(referer)) return false",
+    replace: "if (false) return false",
+    why: "Joined duplicate Referer headers are parsed by URL() and the first origin is accepted.",
+    killedBy: "CSRF: joined duplicate Referer headers fail closed",
+    adapted: "Whitespace in a Referer header means duplicate values were joined.",
+  },
+  {
+    id: "client-ip-ipv4-mapped",
+    file: "middleware/client-ip.ts",
+    find: "if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {",
+    replace: "if (false) {",
+    why: "IPv4-mapped IPv6 addresses no longer collapse to their IPv4 form, splitting rate-limit buckets.",
+    killedBy: "client-ip: ::ffff:1.2.3.4 canonicalizes to 1.2.3.4",
+    adapted: "canonicalIpUncached detects ::ffff:0:0/96 mapped addresses.",
+  },
 ]
 
 const ROOT = decodeURIComponent(new URL("..", import.meta.url).pathname).replace(/\/$/, "")
@@ -737,7 +890,15 @@ function parseArgs(argv: string[]): Args {
 async function validate(mutants: Mutant[]): Promise<string[]> {
   const problems: string[] = []
   const cache = new Map<string, string>()
+  const ids = new Set<string>()
+  const edits = new Set<string>()
   for (const mutant of mutants) {
+    if (ids.has(mutant.id)) problems.push(`${mutant.id}: duplicate mutant id`)
+    ids.add(mutant.id)
+    if (mutant.find === mutant.replace) problems.push(`${mutant.id}: find and replace are identical`)
+    const editKey = `${mutant.file}\0${mutant.find}`
+    if (edits.has(editKey)) problems.push(`${mutant.id}: duplicate find string for ${mutant.file}`)
+    edits.add(editKey)
     let source = cache.get(mutant.file)
     if (source === undefined) {
       try {
@@ -784,6 +945,13 @@ function copyTree(): string {
     Bun.spawnSync(["rm", "-rf", dir])
     throw new Error("failed to extract the source tree for mutation testing")
   }
+  // Reuse the installed dev dependencies (fast-check, typescript, @types/bun)
+  // without copying node_modules into every mutant tree.
+  const link = Bun.spawnSync(["ln", "-s", `${ROOT}/node_modules`, `${dir}/node_modules`])
+  if (link.exitCode !== 0) {
+    removeTree(dir)
+    throw new Error("failed to link node_modules into the mutation test tree")
+  }
   return dir
 }
 
@@ -795,7 +963,7 @@ type RunResult = { exitCode: number; output: string; timedOut: boolean; ms: numb
 
 async function runTests(dir: string, timeoutMs: number): Promise<RunResult> {
   const started = performance.now()
-  const proc = Bun.spawn(["bun", "test"], {
+  const proc = Bun.spawn(["bun", "test", "--bail=1"], {
     cwd: dir,
     stdout: "pipe",
     stderr: "pipe",

@@ -1,4 +1,5 @@
 import type { Middleware } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export type AuthState<User> = { user?: User }
 
@@ -24,7 +25,7 @@ export function authenticate<User = unknown>(
 ): Middleware<AuthState<User>> {
   const { getToken = bearerToken, unauthorized = defaultUnauthorized } = options
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     try {
       const token = getToken(ctx.req)
       if (!token) return unauthorized()
@@ -46,7 +47,7 @@ export function authenticate<User = unknown>(
     } catch (error) {
       return Promise.reject(error)
     }
-  }
+  })
 }
 
 export type AuthorizeOptions = {
@@ -63,7 +64,7 @@ export function authorize(
     forbidden = () => new Response("Forbidden", { status: 403 }),
   } = options
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     try {
       // null is "no authenticated user" just like undefined (optional-auth
       // middleware commonly sets state.user = null for anonymous requests).
@@ -79,7 +80,7 @@ export function authorize(
     } catch (error) {
       return Promise.reject(error)
     }
-  }
+  })
 }
 
 function bearerToken(req: Request): string | null {

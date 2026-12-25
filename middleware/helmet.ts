@@ -1,4 +1,5 @@
 import type { Middleware } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export type HelmetOptions = {
   contentSecurityPolicy?: boolean | { directives?: Record<string, string[] | false> }
@@ -216,11 +217,11 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     return out
   }
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     const out = next(ctx)
     if (out instanceof Promise) return out.then(apply)
     return apply(out)
-  }
+  })
 }
 
 function checkBoolean(name: string, value: unknown) {

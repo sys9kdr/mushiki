@@ -1,4 +1,5 @@
 import type { Context, Middleware, Next } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export interface StandardSchemaV1<Input = unknown, Output = Input> {
   readonly "~standard": {
@@ -66,7 +67,7 @@ export function validate<S extends StandardSchemaV1>(
     throw new TypeError("validate stateKey must be a non-empty string other than __proto__/constructor/prototype")
   }
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     try {
       const value = source === "body" ? ctx.state.body : extractQuery(ctx)
       const result = standard.validate(value)
@@ -79,7 +80,7 @@ export function validate<S extends StandardSchemaV1>(
     } catch (error) {
       return Promise.reject(error)
     }
-  }
+  })
 }
 
 function finish<State>(

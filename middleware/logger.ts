@@ -1,4 +1,5 @@
 import type { Context, Middleware } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export type LogEntry = {
   level: "info" | "warn" | "error"
@@ -144,7 +145,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     return withHeader(res as Response, header, incoming)
   }
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     // Fast path: unsampled with no error interest — pure passthrough.
     if (sample < 1 && !sampleErrors && Math.random() >= sample) {
       return next(ctx)
@@ -177,7 +178,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     } catch (error) {
       return Promise.reject(error)
     }
-  }
+  })
 }
 
 function sanitizeRequestId(raw: string | null): string {

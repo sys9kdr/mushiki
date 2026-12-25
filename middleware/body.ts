@@ -1,4 +1,5 @@
 import type { Context, Middleware, Next } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export type BodyState = { body?: any }
 
@@ -16,7 +17,7 @@ export function body(options: BodyParserOptions = {}): Middleware<BodyState> {
     throw new TypeError("body limit must be a non-negative number")
   }
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     const req = ctx.req
 
     if (!req.body) {
@@ -45,7 +46,7 @@ export function body(options: BodyParserOptions = {}): Middleware<BodyState> {
     // Enforce the limit while reading: a chunked body without
     // Content-Length must not be buffered in full before rejection.
     return readBody(ctx, next, req.body, essence, charset, limit)
-  }
+  })
 }
 
 async function readBody<State>(

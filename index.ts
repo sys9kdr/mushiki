@@ -1,3 +1,4 @@
+import { isSingleNext, markSingleNext } from "./middleware/internal.ts"
 export type Context<State = {}> = {
   req: Request
   params: Record<string, string>
@@ -519,7 +520,14 @@ export class App<State = {}> {
   async request(input: string | Request, init?: RequestInit): Promise<Response> {
     const req =
       typeof input === "string"
-        ? new Request(new URL(input, "http://localhost").href, init)
+        ? new Request(
+            // Treat a leading "//" as a path, not a protocol-relative URL:
+            // real Bun.serve() sees "//users" as a pathname, not host "users".
+            input.startsWith("//")
+              ? `http://localhost${input}`
+              : new URL(input, "http://localhost").href,
+            init,
+          )
         : init
           ? new Request(input, init)
           : input
@@ -644,6 +652,12 @@ function compose<State>(
   for (let i = chain.length - 1; i >= 0; i--) {
     const middleware = chain[i]!
     const inner = next
+    if (isSingleNext(middleware)) {
+      // Built-in middleware always calls next(ctx) at most once, so skip the
+      // per-request single-call guard closure.
+      next = (ctx) => middleware(ctx!, inner)
+      continue
+    }
     next = (ctx) => {
       let called = false
       return middleware(ctx!, (c?) => {
@@ -714,6 +728,61 @@ function assertFunction(value: unknown, who: string): void {
   }
 }
 
+class RequestContext<State> {
+  req: Request
+  params: Record<string, string>
+  state: State
+  server: Bun.Server<any> | undefined
+
+  constructor(
+    req: Request,
+    params: Record<string, string>,
+    state: State,
+    server: Bun.Server<any> | undefined,
+  ) {
+    this.req = req
+    this.params = params
+    this.state = state
+    this.server = server
+  }
+
+  // One shared prototype accessor for every request. On first read/write,
+  // promote to an own enumerable data property (caches the resolved IP and
+  // matches the previous field/spread semantics once accessed).
+  get clientIp(): string | undefined {
+    let value: string | undefined
+    const server = this.server
+    if (server !== undefined) {
+      try {
+        const info = server.requestIP(this.req)
+        if (info !== undefined && info !== null) {
+          const address = info.address
+          if (typeof address === "string" && address) value = address
+        }
+      } catch {
+        // A server-like object without a working requestIP (tests, adapters)
+        // must not break request handling; clientIp stays undefined.
+      }
+    }
+    Object.defineProperty(this, "clientIp", {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+    return value
+  }
+
+  set clientIp(value: string | undefined) {
+    Object.defineProperty(this, "clientIp", {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+  }
+}
+
 function makeContext<State>(
   req: Request,
   server: Bun.Server<any> | undefined,
@@ -723,41 +792,14 @@ function makeContext<State>(
   const params = cloneParams
     ? (req as Request & { params?: Record<string, string> }).params
     : undefined
-  let ipResolved = false
-  let ipValue: string | undefined
-  return {
+  return new RequestContext(
     req,
     // Clone so mutating ctx.params cannot rewrite req.params.
-    params: params ? { ...params } : {},
-    state: initialState(),
+    params ? { ...params } : {},
+    initialState(),
     server,
-    // Resolve the socket IP lazily: most requests never read ctx.clientIp,
-    // and requestIP() is relatively expensive per request.
-    get clientIp(): string | undefined {
-      if (!ipResolved) {
-        ipResolved = true
-        if (server !== undefined) {
-          try {
-            const info = server.requestIP(req)
-            if (info !== undefined && info !== null) {
-              const address = info.address
-              if (typeof address === "string" && address) ipValue = address
-            }
-          } catch {
-            // A server-like object without a working requestIP (tests, adapters)
-            // must not break request handling; clientIp stays undefined.
-          }
-        }
-      }
-      return ipValue
-    },
-    set clientIp(value: string | undefined) {
-      ipResolved = true
-      ipValue = value
-    },
-  }
+  ) as unknown as Context<State>
 }
-
 function toRouteValue<State>(
   handler: Handler<State> | StaticRouteValue,
   chain: Middleware<State>[],
@@ -868,8 +910,11 @@ function scoped<State>(entry: MiddlewareEntry<State>): Middleware<State> {
   const scope = entry.scope
   const prefix = scope + "/"
   const fn = entry.fn
-  return (ctx, next) =>
+  const wrapper: Middleware<State> = (ctx, next) =>
     inScopePath(scope, pathnameOf(ctx), prefix) ? fn(ctx, next) : next(ctx)
+  // Safe to elide the guard only when the wrapped middleware is itself
+  // trusted single-next; user middleware keeps the runtime guard.
+  return isSingleNext(fn) ? markSingleNext(wrapper) : wrapper
 }
 
 const LITERAL_SEGMENT = /^[A-Za-z0-9_~-]+$/
@@ -943,6 +988,12 @@ function matchRoute(
   method: string,
   pathname: string,
 ): RouteMatch | undefined {
+  // Bun's router collapses repeated leading slashes when matching
+  // ("//users" matches "/users"), while interior double slashes stay
+  // distinct ("/a//b" is not "/a/b").
+  while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
+    pathname = pathname.slice(1)
+  }
   const pathSegments = pathname.split("/")
   let best: RouteMatch | undefined
   for (const [pattern, entry] of Object.entries(routes)) {

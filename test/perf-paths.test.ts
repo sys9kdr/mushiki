@@ -225,6 +225,19 @@ describe("middleware fast-path and edge branches", () => {
 
     const out2 = await compress({ threshold: 1, maxSize: 4 })(ctx, async () => makeRes())
     await out2.body?.cancel()
+
+    const knownLarge = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("x"))
+          controller.close()
+        },
+      }),
+      { headers: { "content-type": "text/plain", "content-length": "100" } },
+    )
+    const out3 = await compress({ threshold: 1, maxSize: 10 })(ctx, async () => knownLarge)
+    expect(out3.headers.get("content-encoding")).toBeNull()
+    expect(await out3.text()).toBe("x")
   })
 
   test("csrf handles async onForbidden and malformed URLs/referers", async () => {
@@ -484,6 +497,22 @@ describe("additional optimization fast paths", () => {
     await fetch(base + "/a%20b/x")
     expect(hits).toBe(3)
     expect((await fetch(base + "/other")).status).toBe(404)
+  })
+
+  test("non-literal scope segments are not elided as static prefixes", async () => {
+    const app = createApp()
+      .use("/:id", (ctx, next) => {
+        const res = next(ctx)
+        return Promise.resolve(res).then((r) => {
+          r.headers.set("x-param-scope", "1")
+          return r
+        })
+      })
+      .get("/:id/secret", () => new Response("ok"))
+    const base = await startApp(app)
+    const res = await fetch(base + "/foo/secret")
+    expect(res.headers.get("x-param-scope")).toBeNull()
+    expect((await fetch(base + "/:id/secret")).headers.get("x-param-scope")).toBe("1")
   })
 
   test("fastPathname handles query, fragment, backslash, and %2e fallbacks", async () => {

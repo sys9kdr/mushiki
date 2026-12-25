@@ -1,4 +1,5 @@
 import type { Middleware } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 import { getCookie, setCookie, type SetCookieOptions } from "./cookie.ts"
 
 export type SessionData = Record<string, unknown>
@@ -286,7 +287,7 @@ export function session<Data extends SessionData = SessionData>(
     return true
   }
 
-  return async (ctx, next) => {
+  return markSingleNext(async (ctx, next) => {
     const now = Date.now()
     // Mint a fresh id only when no valid cookie session is adopted (or
     // regenerate() is called), avoiding random+encode on every verified hit.
@@ -401,7 +402,7 @@ export function session<Data extends SessionData = SessionData>(
       ...cookieOptions,
       maxAge: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
     })
-  }
+  })
 }
 
 function assertSecret(secret: unknown): void {

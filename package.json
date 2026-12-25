@@ -13,6 +13,8 @@
     "typecheck": "tsc --noEmit",
     "smoke": "bun run examples/smoke.ts",
     "test:types": "tsc --noEmit -p test-d/tsconfig.json",
+    "test:fc": "bun test test/fast-check",
+    "test:fc:nightly": "SEIRO_FC_RUNS=1000 bun test test/fast-check",
     "verify": "bun run typecheck && bun run test:types && bun test && bun run smoke",
     "verify:coverage": "bun run verify && bun run coverage:gate",
     "hooks:install": "git config core.hooksPath .githooks",
@@ -33,6 +35,7 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "fast-check": "4.11.1",
     "typescript": "^7"
   },
   "peerDependencies": {

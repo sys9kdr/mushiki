@@ -1,4 +1,5 @@
 import type { Middleware } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export type CorsOrigin =
   | true
@@ -155,7 +156,7 @@ export function cors(options: CorsOptions = {}): Middleware {
     return response
   }
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     const reqOrigin = ctx.req.headers.get("origin") ?? undefined
     // A CORS preflight always carries an Origin header; ACRM alone is
     // just an OPTIONS request and must reach the handler.
@@ -196,7 +197,7 @@ export function cors(options: CorsOptions = {}): Middleware {
     } catch (error) {
       return Promise.reject(error)
     }
-  }
+  })
 }
 
 function appendVary(headers: Headers, value: string) {

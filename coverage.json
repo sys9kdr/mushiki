@@ -1,1 +1,1 @@
-{"funcs":97.5,"lines":97.5,"note":"Initial floor set ~0.6pt below the measured 98.11% lines / 98.11% funcs (Bun 1.4.4, 560 tests) to absorb Bun-version jitter and small uncovered additions while still failing on a deleted test file or an untested module. Raise it with: bun scripts/coverage-gate.ts --update"}
+{"funcs":97.5,"lines":97.5,"note":"Floor set below measured coverage to absorb Bun-version jitter and small uncovered additions while still failing on a deleted test file or an untested module. Raise it with: bun scripts/coverage-gate.ts --update"}

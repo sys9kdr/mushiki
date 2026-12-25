@@ -1,4 +1,5 @@
 import type { Context, Middleware } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 /**
  * How much of `X-Forwarded-For` to trust:
@@ -35,13 +36,13 @@ export function clientIp(options: ClientIpOptions = {}): Middleware {
   const trustProxy = options.trustProxy === undefined ? false : options.trustProxy
   assertTrustProxy(trustProxy)
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     const holder = ctx as Context & Record<symbol, string | undefined>
     if (!(SOCKET_IP in holder)) holder[SOCKET_IP] = ctx.clientIp
     // trustProxy was validated at construction; skip per-request revalidation.
     ctx.clientIp = resolveClientIpUnchecked(holder[SOCKET_IP], ctx.req.headers, trustProxy)
     return next(ctx)
-  }
+  })
 }
 
 /**

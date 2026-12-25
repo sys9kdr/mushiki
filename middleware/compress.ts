@@ -1,4 +1,5 @@
 import type { Context, Middleware } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export type CompressOptions = {
   threshold?: number
@@ -30,13 +31,13 @@ export function compress(options: CompressOptions = {}): Middleware {
   const rawTypes = options.types ?? DEFAULT_TYPES
   const types = new RegExp(rawTypes.source, rawTypes.flags.replace(/[gy]/g, ""))
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     const out = next(ctx)
     if (out instanceof Promise) {
       return out.then((res) => compressResponse(ctx, res, threshold, maxSize, types))
     }
     return compressResponse(ctx, out, threshold, maxSize, types)
-  }
+  })
 }
 
 function compressResponse(

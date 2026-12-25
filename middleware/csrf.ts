@@ -1,4 +1,5 @@
 import type { Context, Middleware } from "../index.ts"
+import { markSingleNext } from "./internal.ts"
 
 export type CsrfOptions = {
   /**
@@ -73,7 +74,7 @@ export function csrf(options: CsrfOptions = {}): Middleware {
   }
   const allowed = new Set(allowedOrigins)
 
-  return (ctx, next) => {
+  return markSingleNext((ctx, next) => {
     try {
       const method = ctx.req.method
       if (
@@ -102,7 +103,7 @@ export function csrf(options: CsrfOptions = {}): Middleware {
     } catch (error) {
       return Promise.reject(error)
     }
-  }
+  })
 }
 
 function isAllowed(
