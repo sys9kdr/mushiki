@@ -6,11 +6,16 @@
     "module": "Preserve",
     "moduleDetection": "force",
     "jsx": "react-jsx",
+    "jsxImportSource": "mushiki/jsx",
     "allowJs": true,
     "types": ["bun"],
 
     // Bundler mode
     "moduleResolution": "bundler",
+    "paths": {
+      "mushiki/jsx/jsx-runtime": ["./jsx/jsx-runtime.ts"],
+      "mushiki/jsx/jsx-dev-runtime": ["./jsx/jsx-dev-runtime.ts"]
+    },
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "noEmit": true,
@@ -29,6 +34,6 @@
   },
   // Explicit so test-d/ type tests and scripts/ stay typechecked even
   // if this list is narrowed later; same coverage as the default.
-  "include": ["**/*.ts", "**/*.mts", "**/*.cts"],
+  "include": ["**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx"],
   "exclude": ["node_modules"]
 }

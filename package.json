@@ -12,6 +12,21 @@
       "default": "./index.ts"
     },
     "./package.json": "./package.json",
+    "./jsx": {
+      "types": "./dist/jsx/index.d.ts",
+      "bun": "./jsx/index.ts",
+      "default": "./jsx/index.ts"
+    },
+    "./jsx/jsx-dev-runtime": {
+      "types": "./dist/jsx/jsx-dev-runtime.d.ts",
+      "bun": "./jsx/jsx-dev-runtime.ts",
+      "default": "./jsx/jsx-dev-runtime.ts"
+    },
+    "./jsx/jsx-runtime": {
+      "types": "./dist/jsx/jsx-runtime.d.ts",
+      "bun": "./jsx/jsx-runtime.ts",
+      "default": "./jsx/jsx-runtime.ts"
+    },
     "./auth": {
       "types": "./dist/middleware/auth.d.ts",
       "bun": "./middleware/auth.ts",
@@ -157,6 +172,9 @@
     "index.ts",
     "middleware/*.ts",
     "!middleware/*.test.ts",
+    "jsx/*.ts",
+    "!jsx/*.test.ts",
+    "!jsx/*.test.tsx",
     "dist/**/*.d.ts",
     "docs/*.md",
     "README.md",
@@ -185,6 +203,7 @@
   },
   "scripts": {
     "dev": "bun run examples/dev.ts",
+    "lint": "bun scripts/lint.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "smoke": "bun run examples/smoke.ts",
@@ -197,7 +216,7 @@
     "prepack": "bun run build:types",
     "pack": "bun pm pack",
     "pack:check": "bun scripts/pack-check.ts",
-    "verify": "bun run typecheck && bun run test:types && bun test && bun run smoke && bun run pack:check",
+    "verify": "bun run lint && bun run typecheck && bun run test:types && bun test && bun run smoke && bun run pack:check",
     "verify:coverage": "bun run verify && bun run coverage:gate",
     "hooks:install": "git config core.hooksPath .githooks",
     "mutation": "bun scripts/mutation.ts",
