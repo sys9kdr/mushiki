@@ -306,8 +306,9 @@ describe("error handling", () => {
     const base = await start(app)
     const res = await fetch(base + "/boom")
     expect(res.status).toBe(500)
-    const body = (await res.json()) as { error: string; stack?: string }
-    expect(body.error).toContain("kaboom")
+    const body = (await res.json()) as { error: { code: string; message: string; stack?: string } }
+    expect(body.error.code).toBe("internal_error")
+    expect(body.error.message).toContain("kaboom")
   })
 
   test("async rejection returns 500", async () => {

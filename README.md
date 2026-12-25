@@ -42,7 +42,7 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`), plus the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`), plus the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ---
 
@@ -571,28 +571,70 @@ In-process jobs live only in the current process and do not survive restarts or 
 
 # Errors
 
-A thrown error inside a handler or middleware is caught and routed to Mushiki's error handler with the request context. The default returns a JSON `500` (`Internal server error` in production, message+stack otherwise):
+Errors use one JSON envelope across the default error handler and built-in middleware:
 
-```ts
+```json
 {
-  "error": "Internal server error"
+  "error": {
+    "code": "not_found",
+    "message": "Not Found"
+  }
 }
 ```
 
-In non-production environments the message and stack are included to aid debugging.
+Responses are `application/json; charset=utf-8` with `Cache-Control: no-store` by default. HTML-significant characters in messages (`<`, `>`, `&`, line separators) are escaped in the serialized JSON, so a message is never reflected as HTML. Validation failures use code `validation_failed` and add `error.issues`; non-production unknown errors add `error.stack`. Successful responses are never wrapped.
+
+## Throwing `HttpError`
+
+Throw `HttpError` from a handler, middleware, or deep service code to return an expected HTTP error with its own status, code, message, and headers:
+
+```ts
+import { HttpError, createApp } from "mushiki"
+
+app.get("/users/:id", async ({ params }) => {
+  const user = await db.findUser(params.id)
+  if (!user) {
+    throw new HttpError(404, "User not found", { code: "user_not_found" })
+  }
+  return Response.json(user)
+})
+
+app.get("/limited", () => {
+  throw new HttpError(429, "Slow down", {
+    headers: { "Retry-After": "30" },
+  })
+})
+```
+
+* `status` must be an integer from `400` through `599`; anything else (including `200` or `999`) throws `RangeError` at construction so an invalid status is never emitted.
+* `code` defaults to a snake_case name for the status (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `payload_too_large`, `too_many_requests`, `internal_error`, ...), or `http_<status>` for other statuses.
+* `headers` are copied onto the response (custom `Cache-Control`, `WWW-Authenticate`, `Retry-After`, and similar headers are preserved).
+* `cause` is passed to `Error` and available as `error.cause`.
+* The second argument may be a message string (with options third) or an options object with `message`, `code`, `headers`, and `cause`.
+
+The default error handler renders `HttpError` with its status and envelope and does not log it as an unexpected failure. Unknown errors log with `console.error` and return `500` with code `internal_error`: in production the message is always `Internal server error` with no stack or internal detail; outside production the original message and stack are included to aid debugging.
 
 Customize it. The handler receives the request context when the error came from a handler, middleware, or the fallback:
 
 ```ts
-app.onError((error, ctx) =>
-  Response.json(
+import { errorResponse } from "mushiki"
+
+app.onError((error, ctx) => {
+  if (error instanceof HttpError) return errorResponse(error.status, error.message, { code: error.code, headers: error.headers })
+  return Response.json(
     { message: (error as Error).message, path: ctx && new URL(ctx.req.url).pathname },
     { status: 503 },
-  ),
-)
+  )
+})
 ```
 
-If the custom handler itself throws, rejects, or returns a non-`Response`, Mushiki falls back to the default `500` instead of leaking Bun's HTML error page.
+`errorResponse(status, message?, { code?, headers?, issues?, stack? })` builds the same envelope for custom handlers and middleware hooks. If a custom `onError` itself throws, rejects, or returns a non-`Response`, Mushiki falls back to the default handler (a unified `500`, or the thrown `HttpError`'s status if it threw one) instead of leaking Bun's HTML error page.
+
+## Built-in middleware errors
+
+Built-in middleware failures use the same envelope and preserve their documented status codes and security headers: `authenticate`/`basicAuth`/`apiKey`/`jwt` (`401` with `WWW-Authenticate` where applicable, `403` from `authorize`), `body` (`400` invalid, `413` too large, `415` unsupported encoding), `csrf` (`403`), `rateLimit` (`429` with `Retry-After` and `x-ratelimit-*`), `validate` (`400` with `error.issues`), `timeout` (`408`), `createOverloadGuard` (`503` with `Retry-After`), `ipRestriction` (`403`), `proxy` (`502`/`504`/`499` and `403`/`404`), and `serveStatic` (`400`/`404`). Each middleware's custom hook (`unauthorized`, `onForbidden`, `onLimit`, `onTimeout`, `onDenied`, `onError`, `notFound`) still overrides the default response. `health()` is a readiness endpoint rather than an error handler and keeps its documented `{ "status": "ok" | "unavailable" }` payload with `503` and `Cache-Control: no-store`; native `staticDir()` routes keep Bun's own `404`, and the app's default unmatched-route fallback remains plain-text `Not Found`.
+
+`HttpError`, `isHttpError`, `errorResponse`, and their types are exported from `mushiki` and `mushiki/http-error`.
 
 ---
 
@@ -904,7 +946,7 @@ The same trust decision resolves `X-Forwarded-Proto` and `X-Forwarded-Host` for 
 
 Error responses carry `Cache-Control: no-store` by default (unless the handler already set one). `cachePolicy()` leaves successful responses untouched unless `cacheControl` is configured (string or `(ctx, res) => string | undefined`), and respects explicit handler-set cache headers; `noStore(response)` is exported as a standalone helper.
 
-`ipRestriction({ allowList?, denyList?, allowMissingIp?, onDenied? })` filters requests by `ctx.clientIp`. Rules are IPv4/IPv6 single addresses, CIDR ranges, or `"*"` and are validated at construction (malformed rules throw `TypeError`). Deny always wins over allow; an omitted or empty `allowList` allows valid IPs not denied, while a non-empty `allowList` requires a match. IPv4-mapped IPv6 addresses match their IPv4 form, and no DNS lookups are performed. The middleware reads only `ctx.clientIp`, never `X-Forwarded-For` directly, so spoofed headers cannot bypass it unless `clientIp({ trustProxy })` is registered first. Requests with a missing, empty, or unparseable client IP are denied by default (`allowMissingIp: true` lets them through). Rejections use a plain `403 Forbidden` response with no IP or path echo unless `onDenied(ctx, ip)` supplies a custom response.
+`ipRestriction({ allowList?, denyList?, allowMissingIp?, onDenied? })` filters requests by `ctx.clientIp`. Rules are IPv4/IPv6 single addresses, CIDR ranges, or `"*"` and are validated at construction (malformed rules throw `TypeError`). Deny always wins over allow; an omitted or empty `allowList` allows valid IPs not denied, while a non-empty `allowList` requires a match. IPv4-mapped IPv6 addresses match their IPv4 form, and no DNS lookups are performed. The middleware reads only `ctx.clientIp`, never `X-Forwarded-For` directly, so spoofed headers cannot bypass it unless `clientIp({ trustProxy })` is registered first. Requests with a missing, empty, or unparseable client IP are denied by default (`allowMissingIp: true` lets them through). Rejections use the unified `403` error envelope with no IP or path echo unless `onDenied(ctx, ip)` supplies a custom response.
 
 `rateLimit()` keys by `ctx.clientIp` by default, so spoofed `X-Forwarded-For` cannot rotate buckets. (Earlier versions trusted the first XFF entry by default; `trustForwardedFor: true` restores that legacy behavior.) Responses carry `x-ratelimit-limit`/`-remaining`/`-reset` (seconds until reset); `429` also carries `Retry-After`. Use `prefix` to share one store between limiters and `skip` to bypass (e.g. health checks). Invalid options throw at construction instead of silently disabling the limit.
 

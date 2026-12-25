@@ -313,7 +313,9 @@ describe("security matrix: CSRF", () => {
       headers: { origin: "https://evil.example" },
     })
     expect(res.status).toBe(403)
-    expect(await res.text()).toBe("Forbidden")
+    expect(await res.json()).toEqual({
+      error: { code: "forbidden", message: "Forbidden" },
+    })
     expect(readSetCookie(res, "sid")).toBeUndefined()
   })
 
@@ -526,7 +528,9 @@ describe("security matrix: body limits", () => {
       body: "x".repeat(100),
     })
     expect(res.status).toBe(413)
-    expect(await res.text()).toBe("Request body too large")
+    expect(await res.json()).toEqual({
+      error: { code: "payload_too_large", message: "Request body too large" },
+    })
     expect(res.headers.get("x-content-type-options")).toBe("nosniff")
     expect(res.headers.get("x-request-id")).toBeTruthy()
   })

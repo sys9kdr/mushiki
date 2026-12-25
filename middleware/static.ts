@@ -1,5 +1,6 @@
 import type { Context, Handler, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { errorResponse } from "./http-error.ts"
 
 export type ServeStaticOptions = {
   /** Directory served by this middleware. Relative paths resolve from cwd. */
@@ -166,23 +167,10 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
       }
       return response
     }
-    return new Response("Not Found", {
-      status: 404,
-      headers: {
-        "content-type": "text/plain;charset=utf-8",
-        "cache-control": "no-store",
-      },
-    })
+    return errorResponse(404, "Not Found")
   }
 
-  const badRequest = (): Response =>
-    new Response("Bad Request", {
-      status: 400,
-      headers: {
-        "content-type": "text/plain;charset=utf-8",
-        "cache-control": "no-store",
-      },
-    })
+  const badRequest = (): Response => errorResponse(400, "Bad Request")
 
   const miss = (ctx: Context<any>, next: Next<any> | undefined): Response | Promise<Response> => {
     if (next && fallthrough) return next(ctx)

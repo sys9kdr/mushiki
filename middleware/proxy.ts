@@ -1,6 +1,7 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { isSecure } from "./client-ip.ts"
 import { markSingleNext } from "./internal.ts"
+import { errorResponse } from "./http-error.ts"
 
 /**
  * A value for an `X-Forwarded-*` header. Functions receive the request
@@ -224,9 +225,7 @@ export function proxy(
   if (typeof targetInput === "function") {
     const resolved = targetInput(ctx!)
     if (resolved === undefined || resolved === null) {
-      return Promise.resolve(
-        new Response("Not Found", { status: 404, headers: { "cache-control": "no-store" } }),
-      )
+      return Promise.resolve(errorResponse(404, "Not Found"))
     }
     targetUrl = parseTargetUrl(resolved, "proxy target")
   } else {
@@ -322,10 +321,7 @@ async function executeProxy(
   }
 
   if (config.allowlist !== undefined && !matchesAllowlist(config.allowlist, url)) {
-    return new Response("Forbidden", {
-      status: 403,
-      headers: { "cache-control": "no-store" },
-    })
+    return errorResponse(403, "Forbidden")
   }
 
   const body = spec.hasExplicitBody ? spec.body ?? null : sourceRequest?.body ?? null
@@ -907,17 +903,17 @@ function failureResponse(
 }
 
 function defaultFailure(status: number, message: string): Response {
-  return new Response(message, {
-    status,
-    headers: { "cache-control": "no-store" },
-  })
+  if (status < 400) {
+    return new Response(message, {
+      status,
+      headers: { "cache-control": "no-store" },
+    })
+  }
+  return errorResponse(status, message)
 }
 
 function notFound(): Response {
-  return new Response("Not Found", {
-    status: 404,
-    headers: { "cache-control": "no-store" },
-  })
+  return errorResponse(404, "Not Found")
 }
 
 function timeoutError(ms: number): unknown {

@@ -326,8 +326,9 @@ describe("http conformance: redirects", () => {
       )
       const res = await app.request("/bad-redirect")
       expectStatus(res, 500)
-      const body = (await res.json()) as { error: string }
-      expect(typeof body.error).toBe("string")
+      const body = (await res.json()) as { error: { code: string; message: string } }
+      expect(body.error.code).toBe("internal_error")
+      expect(typeof body.error.message).toBe("string")
     } finally {
       console.error = originalError
     }
@@ -402,9 +403,12 @@ describe("http conformance: streaming", () => {
       })
       const res = await app.request("/stream-boom")
       expectStatus(res, 500)
-      const body = (await res.json()) as { error: string; stack?: string }
-      expect(body.error).toBe("stream setup failed")
-      expect(typeof body.stack).toBe("string")
+      const body = (await res.json()) as {
+        error: { code: string; message: string; stack?: string }
+      }
+      expect(body.error.code).toBe("internal_error")
+      expect(body.error.message).toBe("stream setup failed")
+      expect(typeof body.error.stack).toBe("string")
     } finally {
       console.error = originalError
     }
@@ -424,15 +428,20 @@ describe("http conformance: error envelopes", () => {
       // Errors do not pass back through helmet/logger.
       expect(dev.headers.get("x-content-type-options")).toBeNull()
       expect(dev.headers.get("x-request-id")).toBeNull()
-      const devBody = (await dev.json()) as { error: string; stack?: string }
-      expect(devBody.error).toBe("kaboom-secret")
-      expect(typeof devBody.stack).toBe("string")
+      const devBody = (await dev.json()) as {
+        error: { code: string; message: string; stack?: string }
+      }
+      expect(devBody.error.code).toBe("internal_error")
+      expect(devBody.error.message).toBe("kaboom-secret")
+      expect(typeof devBody.error.stack).toBe("string")
 
       process.env.NODE_ENV = "production"
       const prod = await app.request("/boom")
       expectStatus(prod, 500)
       const prodBody = (await prod.json()) as Record<string, unknown>
-      expect(prodBody).toEqual({ error: "Internal server error" })
+      expect(prodBody).toEqual({
+        error: { code: "internal_error", message: "Internal server error" },
+      })
       expect(JSON.stringify(prodBody)).not.toContain("kaboom-secret")
     } finally {
       console.error = originalError
@@ -461,8 +470,11 @@ describe("http conformance: error envelopes", () => {
         })
       const fallbackRes = await badHandler.request("/boom")
       expectStatus(fallbackRes, 500)
-      const fallbackBody = (await fallbackRes.json()) as { error: string }
-      expect(fallbackBody.error).toBe("error-handler-boom")
+      const fallbackBody = (await fallbackRes.json()) as {
+        error: { code: string; message: string }
+      }
+      expect(fallbackBody.error.code).toBe("internal_error")
+      expect(fallbackBody.error.message).toBe("error-handler-boom")
 
       const notFoundBoom = createApp()
         .notFound(() => {
@@ -471,8 +483,9 @@ describe("http conformance: error envelopes", () => {
         .get("/", () => new Response("ok"))
       const nf = await notFoundBoom.request("/missing")
       expectStatus(nf, 500)
-      const nfBody = (await nf.json()) as { error: string }
-      expect(nfBody.error).toBe("not-found-boom")
+      const nfBody = (await nf.json()) as { error: { code: string; message: string } }
+      expect(nfBody.error.code).toBe("internal_error")
+      expect(nfBody.error.message).toBe("not-found-boom")
     } finally {
       console.error = originalError
     }
@@ -511,7 +524,9 @@ describe("http conformance: error envelopes", () => {
       body: '{"too":"large"}',
     })
     expectStatus(res, 413)
-    await expectText(res, "Request body too large")
+    await expectJson(res, {
+      error: { code: "payload_too_large", message: "Request body too large" },
+    })
   })
 })
 

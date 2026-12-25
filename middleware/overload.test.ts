@@ -70,7 +70,9 @@ describe("createOverloadGuard", () => {
     expect(p3.status).toBe(503)
     expect(p3.headers.get("retry-after")).toBe("7")
     expect(p3.headers.get("cache-control")).toBe("no-store")
-    expect(await p3.text()).toBe("Service Unavailable")
+    expect(await p3.json()).toEqual({
+      error: { code: "service_unavailable", message: "Service Unavailable" },
+    })
     expect(guard.stats()).toEqual({ active: 1, queued: 1, shed: 1 })
     expect(handlerCalls).toBe(1)
 

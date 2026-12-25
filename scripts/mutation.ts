@@ -608,11 +608,11 @@ const MUTANTS: Mutant[] = [
   {
     id: "timeout-infinity-408",
     file: "middleware/timeout.ts",
-    find: 'new Response("Request Timeout", { status: 408 })',
-    replace: 'new Response("Request Timeout", { status: 200 })',
+    find: 'onTimeout: () => Response = () => errorResponse(408, "Request Timeout"),',
+    replace: 'onTimeout: () => Response = () => new Response("Request Timeout", { status: 200 }),',
     why: "Timed-out requests return 200 instead of 408, hiding overload from clients and monitors.",
     killedBy: "timeout: slow handler yields 408",
-    adapted: "Infinity validation is M19; this probes the default timeout response status.",
+    adapted: "Infinity validation is M19; this probes the default timeout response status (now an errorResponse envelope).",
   },
   {
     id: "timeout-no-abort",

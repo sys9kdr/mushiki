@@ -513,7 +513,9 @@ describe("Express-compatible query and body parsing", () => {
       body: "{:",
     })
     expect(invalid.status).toBe(400)
-    expect(await invalid.text()).toBe("Invalid request body")
+    expect(await invalid.json()).toEqual({
+      error: { code: "bad_request", message: "Invalid request body" },
+    })
 
     const payload = JSON.stringify({ str: ".".repeat(1024) })
     const withLength = await app.request("/", {
@@ -525,7 +527,9 @@ describe("Express-compatible query and body parsing", () => {
       body: payload,
     })
     expect(withLength.status).toBe(413)
-    expect(await withLength.text()).toBe("Request body too large")
+    expect(await withLength.json()).toEqual({
+      error: { code: "payload_too_large", message: "Request body too large" },
+    })
 
     const streamed = await app.request("/", {
       method: "POST",

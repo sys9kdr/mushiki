@@ -260,7 +260,9 @@ describe("ipRestriction missing IP and responses", () => {
     )
     expect(res.status).toBe(403)
     const body = await res.text()
-    expect(body).toBe("Forbidden")
+    expect(JSON.parse(body)).toEqual({
+      error: { code: "forbidden", message: "Forbidden" },
+    })
     expect(body).not.toContain("198.51.100.9")
     expect(body).not.toContain("secret")
   })

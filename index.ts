@@ -25,6 +25,11 @@ import {
   isStaticDirRoute,
   serveStaticDirRoute,
 } from "./middleware/static-dir.ts"
+import {
+  errorResponse,
+  HttpError,
+  httpErrorResponse,
+} from "./middleware/http-error.ts"
 export type Context<State = {}> = {
   req: Request
   params: Record<string, string>
@@ -199,16 +204,20 @@ type MiddlewareEntry<State> = {
 type RouteArgs<State> = [...Middleware<any>[], Handler<State> | StaticRouteValue]
 
 const defaultErrorHandler: ErrorHandler<any> = (error, _ctx) => {
+  if (error instanceof HttpError) {
+    return httpErrorResponse(error)
+  }
+
   console.error(error)
 
   if (process.env.NODE_ENV === "production") {
-    return Response.json({ error: "Internal server error" }, { status: 500 })
+    return errorResponse(500, "Internal server error")
   }
 
   const message = error instanceof Error ? error.message : String(error)
   const stack = error instanceof Error ? error.stack : undefined
 
-  return Response.json({ error: message, stack }, { status: 500 })
+  return errorResponse(500, message, { stack })
 }
 
 export class App<State = {}> {
@@ -1704,6 +1713,13 @@ async function stripHeadBody(response: Response): Promise<Response> {
   })
 }
 
+export { errorResponse, HttpError, isHttpError } from "./middleware/http-error.ts"
+export type {
+  ErrorEnvelope,
+  ErrorResponseOptions,
+  HttpErrorInit,
+  HttpErrorOptions,
+} from "./middleware/http-error.ts"
 export { cors } from "./middleware/cors.ts"
 export type { CorsOptions, CorsOrigin } from "./middleware/cors.ts"
 export { helmet } from "./middleware/helmet.ts"

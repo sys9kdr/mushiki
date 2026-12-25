@@ -1,5 +1,6 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { errorResponse } from "./http-error.ts"
 
 export type TimeoutState = { signal?: AbortSignal }
 
@@ -9,7 +10,7 @@ type TimeoutMiddleware = Middleware<TimeoutState> &
 
 export function timeout(
   ms: number,
-  onTimeout: () => Response = () => new Response("Request Timeout", { status: 408 }),
+  onTimeout: () => Response = () => errorResponse(408, "Request Timeout"),
 ): TimeoutMiddleware {
   // setTimeout silently clamps NaN/negative to ~0 and values over 2^31-1
   // (including Infinity) to 1ms, which would 408 nearly every request.

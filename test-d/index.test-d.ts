@@ -23,9 +23,12 @@ import {
   csrf,
   csrfToken,
   endTime,
+  errorResponse,
   etag,
   formatSSEEvent,
+  HttpError,
   ipRestriction,
+  isHttpError,
   jwt,
   memoryCacheStore,
   parseCron,
@@ -60,10 +63,14 @@ import {
   type CsrfOptions,
   type CsrfTokenOptions,
   type CsrfTokenSource,
+  type ErrorEnvelope,
+  type ErrorResponseOptions,
   type EtagDigest,
   type EtagOptions,
   type FallbackHandler,
   type Handler,
+  type HttpErrorInit,
+  type HttpErrorOptions,
   type IpRestrictionOptions,
   type JwtClaims,
   type JwtVerifier,
@@ -233,6 +240,66 @@ void legacyFallback
 // notFound must return a Response or Promise<Response>.
 // @ts-expect-error notFound return type must be Response or Promise<Response>
 app.notFound(() => "bad")
+
+// --- HttpError and unified error envelope ----------------------------------
+
+const httpError = new HttpError(404, "User not found")
+const httpStatus: number = httpError.status
+const httpCode: string = httpError.code
+const httpHeaders: Headers = httpError.headers
+const httpCause: unknown = httpError.cause
+void httpStatus
+void httpCode
+void httpHeaders
+void httpCause
+
+const httpErrorFromInit = new HttpError(429, {
+  message: "Slow down",
+  code: "rate_limited",
+  headers: { "Retry-After": "30" },
+  cause: new Error("limit"),
+})
+void httpErrorFromInit
+
+const httpErrorOptions: HttpErrorOptions = {
+  code: "bad_request",
+  headers: new Headers({ "x-reason": "test" }),
+  cause: "cause",
+}
+const httpErrorInit: HttpErrorInit = { ...httpErrorOptions, message: "Bad input" }
+const httpErrorWithOptions = new HttpError(400, "Bad input", httpErrorOptions)
+void httpErrorWithOptions
+
+const envelope: ErrorEnvelope = {
+  error: { code: "bad_request", message: "Bad input", issues: [{ message: "x" }] },
+}
+void envelope
+const errorResponseOptions: ErrorResponseOptions = {
+  code: "bad_request",
+  headers: { "x-extra": "1" },
+  issues: [{ message: "x" }],
+  stack: "stack",
+}
+const errorRes: Response = errorResponse(400, "Bad input", errorResponseOptions)
+const isHttp: boolean = isHttpError(httpError)
+void errorRes
+void isHttp
+app.get("/http-error", () => {
+  throw httpError
+})
+
+// @ts-expect-error HttpError status must be a number
+new HttpError("404")
+// @ts-expect-error HttpError message must be a string or options object
+new HttpError(404, 123)
+// @ts-expect-error HttpError code must be a string
+new HttpError(404, "x", { code: 123 })
+// @ts-expect-error HttpError headers must be HeadersInit
+new HttpError(404, "x", { headers: 123 })
+// @ts-expect-error errorResponse status must be a number
+errorResponse("400")
+// @ts-expect-error errorResponse code must be a string
+errorResponse(400, "x", { code: 1 })
 
 // Plugin receives the typed app.
 app.plugin((pluginApp) => {

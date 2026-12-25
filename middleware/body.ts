@@ -1,5 +1,6 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { errorResponse } from "./http-error.ts"
 import { parseMultipart } from "./multipart.ts"
 
 export type { MultipartBody, MultipartFile, MultipartValue } from "./multipart.ts"
@@ -380,13 +381,13 @@ function decode(buffer: Uint8Array, label: string): string {
 }
 
 function invalid() {
-  return new Response("Invalid request body", { status: 400 })
+  return errorResponse(400, "Invalid request body")
 }
 
 function tooLarge() {
-  return new Response("Request body too large", { status: 413 })
+  return errorResponse(413, "Request body too large")
 }
 
 function unsupportedEncoding() {
-  return new Response("Unsupported Content-Encoding", { status: 415 })
+  return errorResponse(415, "Unsupported Content-Encoding")
 }
