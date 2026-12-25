@@ -9,7 +9,7 @@
 - [x] **Validation** (schema-driven, tied to type inference, "nearly mandatory")
 - [x] **Context extension** (mechanism for flowing user/requestId/logger with types)
 - [x] **Middleware scope** (3-level composition: global / router / route)
-- [x] **CSRF protection** (`csrf()`: Origin / Sec-Fetch-Site / Referer checks, no tokens)
+- [x] **CSRF protection** (`csrf()`: Origin / Sec-Fetch-Site / Referer checks, plus optional Bun.CSRF token/both modes with `csrfToken()` helper)
 - [x] **Sessions** (`session()`: signed cookie + store interface, secret rotation / regenerate / destroy)
 - [x] **Client IP + trust proxy** (`ctx.clientIp` is the socket IP; `clientIp({ trustProxy })` centralizes XFF interpretation; rate-limit default key does not trust XFF)
 - [x] **Health check & graceful shutdown** (mandatory when operating on K8s/ECS; adding it later forces redoing the lifecycle design)

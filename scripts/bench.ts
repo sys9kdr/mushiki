@@ -594,6 +594,25 @@ const SCENARIOS: Scenario[] = [
       }
     },
   },
+  {
+    id: "csrf-token-header",
+    name: "CSRF token header verification",
+    expectStatus: 200,
+    setup: async () => {
+      // Bench-only secret (never a real one); one token is reused across the
+      // batch so the measurement isolates middleware verification overhead.
+      const secret = "bench-csrf-secret-0123456789-abcdef"
+      const token = Bun.CSRF.generate(secret)
+      const app = createApp()
+        .use(csrf({ mode: "token", secret }))
+        .post("/mutate", () => new Response("ok"))
+      return {
+        dispatch: dispatchFor(app),
+        makeRequest: () =>
+          req("/mutate", { method: "POST", headers: { "x-csrf-token": token } }),
+      }
+    },
+  },
 ]
 
 // --- measurement --------------------------------------------------------------
