@@ -87,8 +87,8 @@ export function csrf(options: CsrfOptions = {}): Middleware {
       if (isAllowed(ctx.req, allowed, allowMissingOrigin, allowSameSite)) return next(ctx)
 
       const response = onForbidden(ctx)
-      if (isThenable(response)) {
-        return Promise.resolve(response).then((resolved) => {
+      if (response instanceof Promise) {
+        return response.then((resolved) => {
           if (!(resolved instanceof Response)) {
             throw new TypeError("csrf onForbidden must return a Response")
           }
@@ -103,14 +103,6 @@ export function csrf(options: CsrfOptions = {}): Middleware {
       return Promise.reject(error)
     }
   }
-}
-
-function isThenable(value: unknown): value is PromiseLike<any> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  )
 }
 
 function isAllowed(

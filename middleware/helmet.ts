@@ -312,20 +312,24 @@ function validatePermissionsPolicy(
 }
 
 function serializePermissionsPolicy(directives: Record<string, string[] | false>): string {
-  return Object.entries(directives)
-    .filter((entry): entry is [string, string[]] => entry[1] !== false)
-    .map(([feature, allowlist]) => {
-      const tokens = allowlist.map((token) =>
-        token === "self" || token === "*" ? token : `"${token}"`,
-      )
-      return `${feature}=(${tokens.join(" ")})`
-    })
-    .join(", ")
+  const parts: string[] = []
+  for (const [feature, allowlist] of Object.entries(directives)) {
+    if (allowlist === false) continue
+    const tokens: string[] = []
+    for (let i = 0; i < allowlist.length; i++) {
+      const token = allowlist[i]!
+      tokens.push(token === "self" || token === "*" ? token : `"${token}"`)
+    }
+    parts.push(`${feature}=(${tokens.join(" ")})`)
+  }
+  return parts.join(", ")
 }
 
 function serializeDirectives(directives: Record<string, string[] | false>) {
-  return Object.entries(directives)
-    .filter((entry): entry is [string, string[]] => entry[1] !== false)
-    .map(([name, values]) => [name, ...values].join(" "))
-    .join("; ")
+  const parts: string[] = []
+  for (const [name, values] of Object.entries(directives)) {
+    if (values === false) continue
+    parts.push([name, ...values].join(" "))
+  }
+  return parts.join("; ")
 }

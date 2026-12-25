@@ -46,14 +46,20 @@ export function cors(options: CorsOptions = {}): Middleware {
   // Clone RegExp rules without g/y: test() is stateful for those flags
   // and would alternate allow/deny across requests. Patterns are matched
   // with test() as written — anchor them (e.g. /^https:\/\/ok\.example$/).
-  const rules: (string | RegExp)[] | null =
-    origin === true || typeof origin === "function" || origin === "*"
-      ? null
-      : (Array.isArray(origin) ? origin : [origin]).map((rule) =>
-          rule instanceof RegExp
-            ? new RegExp(rule.source, rule.flags.replace(/[gy]/g, ""))
-            : rule,
-        )
+  // Build with push() (not map) so AOT knows the element type.
+  let rules: (string | RegExp)[] | null = null
+  if (origin !== true && typeof origin !== "function" && origin !== "*") {
+    const sourceRules = Array.isArray(origin) ? origin : [origin]
+    rules = []
+    for (let i = 0; i < sourceRules.length; i++) {
+      const rule = sourceRules[i]!
+      rules.push(
+        rule instanceof RegExp
+          ? new RegExp(rule.source, rule.flags.replace(/[gy]/g, ""))
+          : rule,
+      )
+    }
+  }
 
   // The response depends on the request Origin unless it is the constant
   // non-credentialed wildcard.
@@ -120,23 +126,24 @@ export function cors(options: CorsOptions = {}): Middleware {
 
     if (isPreflight) {
       const res = new Response(null, { status: 204 })
-      const value = applyCommon(res.headers, reqOrigin)
+      const headers = res.headers
+      const value = applyCommon(headers, reqOrigin)
       if (allowedHeaders === undefined) {
         // Allow-Headers is reflected from the request, so the response
         // varies by it even when this request sent none.
-        appendVary(res.headers, "Access-Control-Request-Headers")
+        appendVary(headers, "Access-Control-Request-Headers")
       }
       if (value) {
-        res.headers.set("Access-Control-Allow-Methods", methodsHeader)
+        headers.set("Access-Control-Allow-Methods", methodsHeader)
 
         const requestedHeaders = ctx.req.headers.get("access-control-request-headers")
         const allowHeaders = allowedHeadersValue ?? requestedHeaders
         if (allowHeaders) {
-          res.headers.set("Access-Control-Allow-Headers", allowHeaders)
+          headers.set("Access-Control-Allow-Headers", allowHeaders)
         }
 
         if (maxAge !== undefined) {
-          res.headers.set("Access-Control-Max-Age", String(Math.floor(maxAge)))
+          headers.set("Access-Control-Max-Age", String(Math.floor(maxAge)))
         }
       }
       return res
@@ -144,11 +151,12 @@ export function cors(options: CorsOptions = {}): Middleware {
 
     const out = next(ctx)
     const apply = (response: Response) => {
-      const value = applyCommon(response.headers, reqOrigin)
+      const headers = response.headers
+      const value = applyCommon(headers, reqOrigin)
       if (value && exposedHeadersValue) {
-        response.headers.set("Access-Control-Expose-Headers", exposedHeadersValue)
+        headers.set("Access-Control-Expose-Headers", exposedHeadersValue)
       } else if (!value) {
-        response.headers.delete("Access-Control-Expose-Headers")
+        headers.delete("Access-Control-Expose-Headers")
       }
       return response
     }

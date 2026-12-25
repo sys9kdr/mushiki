@@ -31,21 +31,12 @@ export function timeout(
     } catch (error) {
       return Promise.reject(error)
     }
-    if (!(out instanceof Promise) && !isThenable(out)) return out
-    return raceTimeout(out, ms, onTimeout, controller)
+    return out instanceof Promise ? raceTimeout(out, ms, onTimeout, controller) : out
   }
 }
 
-function isThenable(value: unknown): value is PromiseLike<Response> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  )
-}
-
 async function raceTimeout(
-  out: Response | PromiseLike<Response>,
+  out: PromiseLike<Response>,
   ms: number,
   onTimeout: () => Response,
   controller: AbortController,

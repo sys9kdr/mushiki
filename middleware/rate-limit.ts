@@ -173,8 +173,8 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
     if (count > limit) {
       const info: RateLimitInfo = { limit, remaining, resetAt, resetInSeconds }
       const out = onLimit(ctx, info)
-      if (isThenable(out)) {
-        return Promise.resolve(out).then((res) =>
+      if (out instanceof Promise) {
+        return out.then((res) =>
           applyHeaders(res, true, remaining, resetInSeconds),
         )
       }
@@ -197,8 +197,8 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
       throw new TypeError("rateLimit key must return a string")
     }
     const result = store.incr(storeKey(prefix, rawKey), windowMs)
-    if (isThenable(result)) {
-      return Promise.resolve(result).then((bucket) => handleBucket(ctx, next, bucket))
+    if (result instanceof Promise) {
+      return result.then((bucket) => handleBucket(ctx, next, bucket))
     }
     return handleBucket(ctx, next, result)
   }
@@ -207,8 +207,8 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
     try {
       if (skip !== undefined) {
         const skipped = skip(ctx)
-        if (isThenable(skipped)) {
-          return Promise.resolve(skipped).then((shouldSkip) =>
+        if (skipped instanceof Promise) {
+          return skipped.then((shouldSkip) =>
             shouldSkip ? next(ctx) : continueRequest(ctx, next),
           )
         }
@@ -221,14 +221,6 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
       return Promise.reject(error)
     }
   }
-}
-
-function isThenable<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as PromiseLike<T>).then === "function"
-  )
 }
 
 function ipKey(req: Request): string {

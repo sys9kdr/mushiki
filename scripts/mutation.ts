@@ -54,14 +54,14 @@ const MUTANTS: Mutant[] = [
     id: "M02",
     file: "middleware/auth.ts",
     find: [
-      "      if (isThenable(allowed)) {",
-      "        return Promise.resolve(allowed).then((ok) => (ok ? next(ctx) : forbidden()))",
+      "      if (allowed instanceof Promise) {",
+      "        return allowed.then((ok) => (ok ? next(ctx) : forbidden()))",
       "      }",
       "      if (!allowed) return forbidden()",
     ].join("\n"),
     replace: [
-      "      if (isThenable(allowed)) {",
-      "        return Promise.resolve(allowed).then((ok) => (ok ? forbidden() : next(ctx)))",
+      "      if (allowed instanceof Promise) {",
+      "        return allowed.then((ok) => (ok ? forbidden() : next(ctx)))",
       "      }",
       "      if (allowed) return forbidden()",
     ].join("\n"),

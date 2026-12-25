@@ -32,8 +32,8 @@ export function authenticate<User = unknown>(
       // Contract: an invalid token is signalled by returning null/undefined.
       // A throwing verify() is a server-side failure and propagates as a 500.
       const user = verify(token, ctx.req)
-      if (isThenable(user)) {
-        return Promise.resolve(user).then((resolved) => {
+      if (user instanceof Promise) {
+        return user.then((resolved) => {
           if (resolved === null || resolved === undefined) return unauthorized()
           ctx.state.user = resolved
           return next(ctx)
@@ -71,8 +71,8 @@ export function authorize(
         return unauthorized()
       }
       const allowed = check(ctx.state.user)
-      if (isThenable(allowed)) {
-        return Promise.resolve(allowed).then((ok) => (ok ? next(ctx) : forbidden()))
+      if (allowed instanceof Promise) {
+        return allowed.then((ok) => (ok ? next(ctx) : forbidden()))
       }
       if (!allowed) return forbidden()
       return next(ctx)
@@ -80,14 +80,6 @@ export function authorize(
       return Promise.reject(error)
     }
   }
-}
-
-function isThenable(value: unknown): value is PromiseLike<any> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  )
 }
 
 function bearerToken(req: Request): string | null {

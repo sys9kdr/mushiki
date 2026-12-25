@@ -34,4 +34,5 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
+      - run: bun run aot:explain
       - run: bun run aot:smoke

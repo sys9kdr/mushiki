@@ -70,8 +70,8 @@ export function validate<S extends StandardSchemaV1>(
     try {
       const value = source === "body" ? ctx.state.body : extractQuery(ctx)
       const result = standard.validate(value)
-      if (isThenable(result)) {
-        return Promise.resolve(result).then((resolved) =>
+      if (result instanceof Promise) {
+        return result.then((resolved) =>
           finish(resolved, ctx, next, stateKey, onError),
         )
       }
@@ -99,8 +99,8 @@ function finish<State>(
     }
     if (onError) {
       const response = onError(issues)
-      if (isThenable(response)) {
-        return Promise.resolve(response).then((resolved) => {
+      if (response instanceof Promise) {
+        return response.then((resolved) => {
           if (!(resolved instanceof Response)) {
             throw new TypeError("validate onError must return a Response")
           }
@@ -120,14 +120,6 @@ function finish<State>(
 
   ;(ctx.state as Record<string, unknown>)[stateKey] = (result as { value: unknown }).value
   return next(ctx)
-}
-
-function isThenable(value: unknown): value is PromiseLike<any> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  )
 }
 
 function extractQuery(ctx: { req: Request }): Record<string, string | string[]> {

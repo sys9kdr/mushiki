@@ -653,6 +653,8 @@ bun compile --trim --minify --outfile=dist/seiro-server examples/dev.ts
 
 `bun run aot:smoke` compiles `examples/smoke.ts`, runs the binary, and verifies the HTTP responses; `bun run aot:build` builds both the server and smoke binaries into `dist/`.
 
+`bun run aot:explain` runs `bun check --aot --explain` on `examples/dev.ts` and reports AOT slow paths (property lookups, unknown types, etc.) worst first; `--explain=json` is also available for machine-readable output. The hot paths avoid `Array.prototype.map()` results and untyped property reads where it matters, and `--explain` currently reports no warnings.
+
 ---
 
 # Common Middleware

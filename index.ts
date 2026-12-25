@@ -558,6 +558,13 @@ function makeErrorHandler<State>(handler: ErrorHandler<State>): ErrorSink<State>
   return (error, ctx) => {
     try {
       const result = handler(error, ctx)
+      if (result instanceof Response) return result
+      if (result instanceof Promise) {
+        return result.then(
+          (response) => assertResponse(response, "error handler"),
+          (handlerError) => defaultErrorHandler(handlerError),
+        )
+      }
       if (isThenable(result)) {
         return Promise.resolve(result).then(
           (response) => assertResponse(response, "error handler"),
@@ -600,6 +607,7 @@ function compose<State>(
     const ctx = makeContext<State>(req, server, initialState)
     try {
       const result = next(ctx)
+      if (result instanceof Response) return result
       if (result instanceof Promise) {
         return result.then(
           (response) => {
@@ -660,12 +668,17 @@ function makeContext<State>(
 ): Context<State> {
   const params = (req as Request & { params?: Record<string, string> }).params
   let clientIp: string | undefined
-  try {
-    const address = server?.requestIP(req)?.address
-    if (typeof address === "string" && address) clientIp = address
-  } catch {
-    // A server-like object without a working requestIP (tests, adapters)
-    // must not break request handling; clientIp stays undefined.
+  if (server !== undefined) {
+    try {
+      const info = server.requestIP(req)
+      if (info !== undefined && info !== null) {
+        const address = info.address
+        if (typeof address === "string" && address) clientIp = address
+      }
+    } catch {
+      // A server-like object without a working requestIP (tests, adapters)
+      // must not break request handling; clientIp stays undefined.
+    }
   }
   // Clone so mutating ctx.params cannot rewrite req.params.
   return { req, params: params ? { ...params } : {}, state: initialState(), clientIp, server }
@@ -706,16 +719,20 @@ const PATHNAME = Symbol("seiro.pathname")
 
 function pathnameOf(ctx: Context<any>): string {
   const cached = (ctx as Record<symbol, string | undefined>)[PATHNAME]
-  if (cached !== undefined) return cached
+  if (typeof cached === "string") return cached
+  const rawUrl = ctx.req.url
+  const url = typeof rawUrl === "string" ? rawUrl : String(rawUrl)
   let pathname: string
-  const fast = fastPathname(ctx.req.url)
+  const fast = fastPathname(url)
   if (fast !== undefined) {
     pathname = fast
   } else {
     try {
-      pathname = new URL(ctx.req.url).pathname
+      const parsed = new URL(url)
+      const p = parsed.pathname
+      pathname = typeof p === "string" ? p : String(p)
     } catch {
-      pathname = ctx.req.url
+      pathname = url
     }
   }
   ;(ctx as Record<symbol, string>)[PATHNAME] = pathname
