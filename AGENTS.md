@@ -16,8 +16,11 @@ Node.js dependencies.
 
 ## Commands
 
-- `bun run verify` — typecheck + type tests + full test suite + smoke (use before commit)
+- `bun run verify` — typecheck + type tests + full test suite + smoke + package contract (use before commit)
 - `bun run verify:coverage` — `verify` + coverage ratchet gate
+- `bun run build:types` — generate published `.d.ts` into `dist/` (`prepack` runs this)
+- `bun run pack:check` — tarball/install/`nodenext` fixture/Bun smoke package contract (`scripts/pack-check.ts`)
+- `bun run pack` — build a local tarball (`bun pm pack`; gitignored)
 - `bun test` — full test suite (oracle, contract, corpus, property, fast-check, ported Hono/Elysia/Express)
 - `bunx tsc --noEmit` — typecheck (TS 7, must be clean)
 - `bun run test:types` — type-level tests (`test-d/`)
@@ -38,6 +41,12 @@ Node.js dependencies.
   definition + `toBun()` transform, no request-time runtime of its own.
 - Middleware is function composition over `Context`. New middleware goes
   in `middleware/<name>.ts` with a co-located `<name>.test.ts`.
+- Published package name is `@sys9kdr/seiro` (unscoped `seiro` on npm is
+  unrelated). Exports are explicitly enumerated in `package.json` (root +
+  `./<middleware>` subpaths + `./package.json`; no wildcards) with generated
+  `dist/**/*.d.ts` via `prepack`. Adding/removing a middleware subpath requires
+  updating `package.json#exports` and `scripts/pack-check.ts`; never ship tests
+  in the tarball.
 - Performance budget: bare route overhead stays within a few percent of
   raw `Bun.serve` (see `bench/handler.ts`). Hot paths must have a sync
   fast path — no unconditional `async` wrappers. `Response`/`BunFile`

@@ -1,0 +1,57 @@
+name: release
+
+# Guarded manual release skeleton. Defaults to a dry run; set publish=true to
+# run `npm publish` from the protected `npm` environment. Maintainers must
+# configure npm trusted publishing or an NPM_TOKEN secret and required
+# reviewers on the `npm` environment before enabling a real publish.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to release"
+        required: true
+        default: main
+        type: string
+      publish:
+        description: "Publish to npm (false = verify and pack only)"
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-npm
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: npm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+      - run: bun install --frozen-lockfile
+      - run: bun run verify
+      - run: bun run coverage:gate
+      - run: bun run soak
+      - name: Pack dry run
+        if: ${{ !inputs.publish }}
+        run: npm pack --dry-run
+      - name: Publish to npm
+        if: ${{ inputs.publish }}
+        run: npm publish --access public --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
