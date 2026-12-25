@@ -1446,7 +1446,15 @@ export type { HelmetOptions } from "./middleware/helmet.ts"
 export { health } from "./middleware/health.ts"
 export type { HealthOptions } from "./middleware/health.ts"
 export { body } from "./middleware/body.ts"
-export type { BodyParserOptions, BodyState } from "./middleware/body.ts"
+export type {
+  BodyParserOptions,
+  BodyState,
+  BodyVerify,
+  MultipartBody,
+  MultipartFile,
+  MultipartValue,
+  RawBodyState,
+} from "./middleware/body.ts"
 export { logger } from "./middleware/logger.ts"
 export type { LogEntry, LoggerOptions, LoggerState } from "./middleware/logger.ts"
 export { validate } from "./middleware/validate.ts"

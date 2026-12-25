@@ -337,9 +337,9 @@
       "Content-Type": "multipart/form-data; boundary=x"
     },
     "body": "--x\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a\"\r\n\r\n012345678901234567890\r\n--x--\r\n",
-    "note": "body() rejects multipart outright (400) before the handler, regardless of size",
+    "note": "body() parses multipart now, but still cuts off over-limit bodies with 413 before the handler and exposes no partial file",
     "expect": {
-      "status": 400,
+      "status": 413,
       "notContains": [
         "handler"
       ]
