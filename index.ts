@@ -1524,3 +1524,13 @@ export type { Metrics, MetricsEvent, MetricsOptions, MetricsSink } from "./middl
 export { cachePolicy, noStore, noStoreError } from "./middleware/cache-policy.ts"
 export type { CachePolicyOptions } from "./middleware/cache-policy.ts"
 export { idleTimeout } from "./middleware/idle-timeout.ts"
+export { formatSSEEvent, sse } from "./middleware/sse.ts"
+export type { SSEEvent, SSEOptions, SSEStream } from "./middleware/sse.ts"
+export { serveStatic } from "./middleware/static.ts"
+export type { ServeStaticHandler, ServeStaticOptions } from "./middleware/static.ts"
+export { createOverloadGuard } from "./middleware/overload.ts"
+export type {
+  OverloadGuard,
+  OverloadGuardOptions,
+  OverloadStats,
+} from "./middleware/overload.ts"

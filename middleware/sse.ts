@@ -1,0 +1,317 @@
+import type { Context, Handler } from "../index.ts"
+
+export type SSEEvent = {
+  /** Event payload. Newlines (LF, CRLF, or CR) become separate `data:` lines. */
+  data?: string
+  /** Event name. Line breaks are collapsed so a value cannot inject fields. */
+  event?: string
+  /** Event id. Line breaks and NUL bytes are stripped to prevent injection. */
+  id?: string
+  /** Reconnection delay in milliseconds (non-negative finite numbers only). */
+  retry?: number
+  /** Comment line(s) sent with the event (`: text`). */
+  comment?: string
+}
+
+export type SSEOptions = {
+  /** Send an idle heartbeat comment after this many ms. 0 (default) disables it. */
+  heartbeatMs?: number
+  /** Comment text for heartbeat frames. Default `"heartbeat"`. */
+  heartbeatComment?: string
+  /** Emit an initial `retry:` field when the stream opens. */
+  retry?: number
+  /** Extra response headers. SSE defaults are applied first. */
+  headers?: ConstructorParameters<typeof Headers>[0]
+  /** Called once when the stream closes, disconnects, or fails. */
+  onClose?: () => void
+}
+
+export type SSEStream = {
+  /** True once the stream has closed, disconnected, or failed. */
+  readonly closed: boolean
+  /** Write one framed event. Returns false when the stream is no longer writable. */
+  write: (event: SSEEvent | string) => boolean
+  /** Write a comment frame (`: text`). Returns false when the stream is closed. */
+  comment: (text: string) => boolean
+  /** End the stream and run cleanup once. Idempotent. */
+  close: () => void
+  /** Register a cleanup callback; runs exactly once, or immediately if already closed. */
+  onClose: (callback: () => void) => () => void
+}
+
+/**
+ * Build a Server-Sent Events route handler. The producer runs while the
+ * response is streamed; returning from it (or calling `stream.close()`)
+ * ends the response. A synchronous throw — or an async throw before the
+ * response is handed back — propagates to Seiro's error handler instead of
+ * opening an event stream.
+ */
+export function sse<State = any>(
+  producer: (stream: SSEStream, ctx: Context<State>) => void | Promise<void>,
+  options: SSEOptions = {},
+): Handler<State> {
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("sse options must be an object")
+  }
+  if (typeof producer !== "function") {
+    throw new TypeError("sse producer must be a function")
+  }
+  const heartbeatMs = options.heartbeatMs ?? 0
+  if (
+    typeof heartbeatMs !== "number" ||
+    !Number.isFinite(heartbeatMs) ||
+    heartbeatMs < 0 ||
+    heartbeatMs > 2_147_483_647
+  ) {
+    throw new TypeError("sse heartbeatMs must be a finite number >= 0")
+  }
+  const heartbeatComment = options.heartbeatComment ?? "heartbeat"
+  if (typeof heartbeatComment !== "string") {
+    throw new TypeError("sse heartbeatComment must be a string")
+  }
+  if (
+    options.retry !== undefined &&
+    (typeof options.retry !== "number" ||
+      !Number.isFinite(options.retry) ||
+      options.retry < 0)
+  ) {
+    throw new TypeError("sse retry must be a finite number >= 0")
+  }
+  if (options.onClose !== undefined && typeof options.onClose !== "function") {
+    throw new TypeError("sse onClose must be a function")
+  }
+  const extraHeaders = options.headers
+
+  return (ctx: Context<State>) => {
+    const req = ctx.req
+    if (req.signal?.aborted) {
+      return new Response(null, {
+        status: 499,
+        headers: { "cache-control": "no-store" },
+      })
+    }
+
+    const encoder = new TextEncoder()
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    let closed = false
+    let finished = false
+    let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
+    const closeCallbacks = new Set<() => void>()
+    if (options.onClose) closeCallbacks.add(options.onClose)
+
+    const runCallbacks = () => {
+      if (closeCallbacks.size === 0) return
+      const callbacks = [...closeCallbacks]
+      closeCallbacks.clear()
+      for (const callback of callbacks) {
+        try {
+          callback()
+        } catch {
+          // Cleanup must not turn a disconnect into an unhandled error.
+        }
+      }
+    }
+
+    const terminate = (closeController: boolean) => {
+      if (finished) return
+      finished = true
+      closed = true
+      if (heartbeatTimer !== undefined) {
+        clearTimeout(heartbeatTimer)
+        heartbeatTimer = undefined
+      }
+      req.signal?.removeEventListener("abort", onAbort)
+      if (closeController) {
+        try {
+          controller.close()
+        } catch {
+          // Already closed/cancelled (e.g. a concurrent write failure).
+        }
+      }
+      runCallbacks()
+    }
+
+    const onAbort = () => terminate(true)
+
+    const stream: SSEStream = {
+      get closed() {
+        return closed
+      },
+      write(event) {
+        if (closed) return false
+        const payload = typeof event === "string" ? { data: event } : event
+        let text: string
+        try {
+          text = formatFrame(payload)
+        } catch {
+          return false
+        }
+        try {
+          controller.enqueue(encoder.encode(text))
+        } catch {
+          terminate(false)
+          return false
+        }
+        scheduleHeartbeat()
+        return true
+      },
+      comment(text) {
+        return stream.write({ comment: text })
+      },
+      close() {
+        terminate(true)
+      },
+      onClose(callback) {
+        if (typeof callback !== "function") {
+          throw new TypeError("sse onClose callback must be a function")
+        }
+        if (finished) {
+          try {
+            callback()
+          } catch {
+            // Same isolation as cleanup.
+          }
+          return () => {}
+        }
+        closeCallbacks.add(callback)
+        return () => {
+          closeCallbacks.delete(callback)
+        }
+      },
+    }
+
+    const scheduleHeartbeat = () => {
+      if (heartbeatMs <= 0 || finished) return
+      if (heartbeatTimer !== undefined) clearTimeout(heartbeatTimer)
+      heartbeatTimer = setTimeout(() => {
+        heartbeatTimer = undefined
+        if (finished) return
+        stream.write({ comment: heartbeatComment })
+      }, heartbeatMs)
+      ;(heartbeatTimer as unknown as { unref?: () => void }).unref?.()
+    }
+
+    const readable = new ReadableStream<Uint8Array>({
+      start(streamController) {
+        controller = streamController
+      },
+      cancel() {
+        terminate(false)
+      },
+    })
+
+    const makeResponse = () => {
+      const headers = new Headers(extraHeaders)
+      if (!headers.has("content-type")) headers.set("content-type", "text/event-stream")
+      if (!headers.has("cache-control")) headers.set("cache-control", "no-cache, no-transform")
+      if (!headers.has("x-accel-buffering")) headers.set("x-accel-buffering", "no")
+      return new Response(readable, { status: 200, headers })
+    }
+
+    req.signal?.addEventListener("abort", onAbort, { once: true })
+
+    if (options.retry !== undefined) {
+      stream.write({ retry: options.retry })
+    }
+
+    let result: void | Promise<void>
+    try {
+      result = producer(stream, ctx)
+    } catch (error) {
+      terminate(true)
+      throw error
+    }
+
+    if (isThenable(result)) {
+      // Delay handing back the response by one microtask so an async
+      // producer that throws before its first await still reaches onError
+      // instead of emitting a 200 event-stream that immediately closes.
+      return new Promise<Response>((resolve, reject) => {
+        let responded = false
+        Promise.resolve(result).then(
+          () => {
+            if (!responded) {
+              responded = true
+              terminate(true)
+              resolve(makeResponse())
+              return
+            }
+            terminate(true)
+          },
+          (error) => {
+            if (!responded) {
+              responded = true
+              terminate(true)
+              reject(error)
+              return
+            }
+            // Headers are already sent: stop the stream cleanly rather than
+            // leaking an unhandled rejection.
+            terminate(true)
+          },
+        )
+        queueMicrotask(() => {
+          if (responded) return
+          responded = true
+          if (!finished) scheduleHeartbeat()
+          resolve(makeResponse())
+        })
+      })
+    }
+
+    // A synchronous producer that returns has finished its work; queued
+    // frames are still delivered before the stream ends.
+    terminate(true)
+    return makeResponse()
+  }
+}
+
+function isThenable(value: unknown): value is Promise<void> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  )
+}
+
+function splitLines(value: string): string[] {
+  return value.split(/\r\n|\r|\n/)
+}
+
+function singleLine(value: unknown): string {
+  return String(value).replace(/[\r\n]+/g, " ")
+}
+
+function cleanId(value: unknown): string {
+  return String(value)
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\0/g, "")
+}
+
+/** Format one SSE event. Exported for tests/diagnostics; not part of the route API. */
+export function formatSSEEvent(event: SSEEvent): string {
+  let out = ""
+  if (event.comment !== undefined) {
+    for (const line of splitLines(String(event.comment))) {
+      out += `: ${line}\n`
+    }
+  }
+  if (event.event !== undefined) {
+    out += `event: ${singleLine(event.event)}\n`
+  }
+  if (event.id !== undefined) {
+    out += `id: ${cleanId(event.id)}\n`
+  }
+  if (event.retry !== undefined && Number.isFinite(event.retry) && event.retry >= 0) {
+    out += `retry: ${Math.floor(event.retry)}\n`
+  }
+  if (event.data !== undefined) {
+    for (const line of splitLines(String(event.data))) {
+      out += `data: ${line}\n`
+    }
+  }
+  out += "\n"
+  return out
+}
+
+const formatFrame = formatSSEEvent

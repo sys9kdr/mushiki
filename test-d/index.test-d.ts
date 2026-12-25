@@ -14,7 +14,11 @@ import {
   authenticate,
   body,
   createApp,
+  createOverloadGuard,
+  formatSSEEvent,
+  serveStatic,
   session,
+  sse,
   type App,
   type AuthState,
   type Context,
@@ -202,3 +206,26 @@ void contextState
 const config: ServeConfig = app.toBun()
 const routeHandler = config.routes["/state"]?.GET
 void routeHandler
+
+// --- delivery features -------------------------------------------------------
+
+const overloadGuard = createOverloadGuard({ maxConcurrent: 2, maxQueue: 1 })
+const overloadStats: { active: number; queued: number; shed: number } = overloadGuard.stats()
+void overloadStats
+app.use(overloadGuard.middleware)
+
+const staticMiddleware = serveStatic({ root: "./public", prefix: "/assets" })
+app.use("/assets", staticMiddleware)
+const staticRoute = serveStatic("./public", { prefix: "/files" })
+app.get("/files/*", staticRoute)
+
+const streamHandler = sse<{ count: number }>((stream, ctx) => {
+  const count: number = ctx.state.count
+  const closed: boolean = stream.closed
+  stream.write({ data: String(count), event: "tick", id: "1", retry: 100 })
+  stream.onClose(() => {})
+  void closed
+})
+app.get("/events", streamHandler)
+const frame: string = formatSSEEvent({ data: "x" })
+void frame
