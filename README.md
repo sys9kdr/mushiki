@@ -42,7 +42,7 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`), plus the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ---
 
@@ -660,6 +660,66 @@ return new Response("Hello", {
 ```
 
 There is no Mushiki-specific `Request` or `Response`.
+
+---
+
+# JSX / SSR
+
+Mushiki ships a small server-side JSX/HTML runtime at `mushiki/jsx`. It uses Bun's native JSX transform and `Bun.escapeHTML()`, with no hydration, DOM globals, React compatibility layer, or runtime dependencies.
+
+Enable the automatic runtime in `tsconfig.json`:
+
+```json
+{
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "mushiki/jsx"
+  }
+}
+```
+
+Then return JSX directly:
+
+```tsx
+import { createApp } from "mushiki"
+import { htmlResponse, renderToReadableStream, renderToString } from "mushiki/jsx"
+
+function Page({ name }: { name: string }) {
+  return (
+    <main>
+      <h1>Hello {name}</h1>
+    </main>
+  )
+}
+
+const app = createApp()
+  .get("/", () => htmlResponse(<Page name="<world>" />))
+  .get("/stream", () => new Response(renderToReadableStream(<Page name="stream" />), {
+    headers: { "content-type": "text/html; charset=utf-8" },
+  }))
+
+const body = renderToString(<Page name="sync" />)
+```
+
+API:
+
+* `jsx` / `jsxs` / `Fragment` — automatic JSX runtime entry points (`mushiki/jsx/jsx-runtime`; `mushiki/jsx/jsx-dev-runtime` also exports `jsxDEV`).
+* `renderToString(node)` — synchronous SSR. Throws on async components/Promise children.
+* `renderToReadableStream(node, { signal? })` — streaming SSR with a Web `ReadableStream<Uint8Array>`. Async components/Promise children are awaited, prefix output is flushed before async boundaries, and cancelling the stream or aborting `signal` stops rendering without creating timers.
+* `html` — tagged template helper with automatic escaping. It returns a `RawHtml` value that nests safely in JSX/other templates.
+* `raw(value)` — explicit opt-in for trusted raw HTML. Never pass untrusted input to `raw()`.
+* `htmlResponse(node, init?)` — returns a `Response` with `text/html; charset=utf-8`. `204`/`205`/`304` (and `101`) drop the body; pass `method: "HEAD"` to omit the body while setting `content-length`.
+* `markdown(input, options?)` — renders markdown through `Bun.markdown.html()` as raw HTML. **Bun's markdown output is not sanitized**; raw HTML in the input passes through unless disabled with parser options (`noHtmlBlocks`, `noHtmlSpans`, `tagFilter`). Only render trusted markdown or sanitize the result yourself.
+
+Escaping and contexts:
+
+* Text children and attribute values are escaped with `Bun.escapeHTML()`. Attribute names are validated; invalid names are skipped.
+* `dangerouslySetInnerHTML={{ __html: "..." }}` and `raw()` are the only raw HTML opt-ins. Setting both `children` and `dangerouslySetInnerHTML` throws.
+* `class`/`className` and `htmlFor`/`for` are normalized. Boolean attributes such as `disabled` render `disabled=""` when true and are omitted when false; other boolean values render `"true"`/`"false"` (e.g. `aria-hidden`). Function-valued `on*` handlers and `ref` are omitted; other function-valued props throw.
+* `style` accepts a string or object (camelCase to kebab-case, numeric px with common unitless properties, unsafe declarations skipped).
+* Void elements (`br`, `img`, `input`, ...) render self-closing and reject children/raw inner HTML.
+* Text children inside `<script>`/`<style>` are emitted in raw-text context with closing-tag/comment-open sequences neutralized (`</script` → `\u003c/script`, `</style` → `\3c /style`). Intrinsic elements are rejected inside those tags (components/fragments may return text or `raw()`); use `raw()`/`dangerouslySetInnerHTML` for intentional script/style bodies, and never interpolate untrusted code into a script.
+* Server SSR only: there is no hydration or client runtime. For streaming responses, set `content-type: text/html; charset=utf-8` yourself (or use `renderToString` with `htmlResponse`).
 
 ---
 

@@ -12,6 +12,21 @@
       "default": "./index.ts"
     },
     "./package.json": "./package.json",
+    "./jsx": {
+      "types": "./dist/jsx/index.d.ts",
+      "bun": "./jsx/index.ts",
+      "default": "./jsx/index.ts"
+    },
+    "./jsx/jsx-dev-runtime": {
+      "types": "./dist/jsx/jsx-dev-runtime.d.ts",
+      "bun": "./jsx/jsx-dev-runtime.ts",
+      "default": "./jsx/jsx-dev-runtime.ts"
+    },
+    "./jsx/jsx-runtime": {
+      "types": "./dist/jsx/jsx-runtime.d.ts",
+      "bun": "./jsx/jsx-runtime.ts",
+      "default": "./jsx/jsx-runtime.ts"
+    },
     "./auth": {
       "types": "./dist/middleware/auth.d.ts",
       "bun": "./middleware/auth.ts",
@@ -157,6 +172,9 @@
     "index.ts",
     "middleware/*.ts",
     "!middleware/*.test.ts",
+    "jsx/*.ts",
+    "!jsx/*.test.ts",
+    "!jsx/*.test.tsx",
     "dist/**/*.d.ts",
     "docs/*.md",
     "README.md",

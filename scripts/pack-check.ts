@@ -95,6 +95,32 @@ const SUBPATHS: Record<string, string> = {
   validate: "validate",
 }
 
+/** JSX/SSR runtime subpaths (explicitly exported like middleware subpaths). */
+const JSX_SUBPATHS: Record<string, { file: string; symbols: string[] }> = {
+  jsx: {
+    file: "jsx/index.ts",
+    symbols: [
+      "Fragment",
+      "html",
+      "htmlResponse",
+      "jsx",
+      "jsxs",
+      "markdown",
+      "raw",
+      "renderToString",
+      "renderToReadableStream",
+    ],
+  },
+  "jsx/jsx-runtime": {
+    file: "jsx/jsx-runtime.ts",
+    symbols: ["Fragment", "jsx", "jsxs"],
+  },
+  "jsx/jsx-dev-runtime": {
+    file: "jsx/jsx-dev-runtime.ts",
+    symbols: ["jsxDEV"],
+  },
+}
+
 const pkg = JSON.parse(await Bun.file(`${ROOT}/package.json`).text()) as PackageJson
 const expectedTarball = `${pkg.name.replace(/^@/, "").replace("/", "-")}-${pkg.version}.tgz`
 
@@ -130,7 +156,7 @@ try {
       path.startsWith("test/") ||
       path.startsWith("test-d/") ||
       /(^|\/)middleware\/.*\.test\.ts$/.test(path) ||
-      /\.(test|oracle\.test)\.[cm]?ts$/.test(path),
+      /\.(test|oracle\.test)\.[cm]?tsx?$/.test(path),
   )
   assert(tests.length === 0, `tarball contains test files: ${tests.join(", ")}`)
 
@@ -154,10 +180,15 @@ try {
       `tarball is missing dist/middleware/${name}.d.ts`,
     )
   }
+  for (const [name, spec] of Object.entries(JSX_SUBPATHS)) {
+    assert(files.has(spec.file), `tarball is missing ${spec.file}`)
+    const declaration = `dist/${spec.file.replace(/\.ts$/, ".d.ts")}`
+    assert(files.has(declaration), `tarball is missing ${declaration}`)
+  }
 
   // Every exports target must exist in the tarball and in the local tree.
   const exportedSubpaths = Object.keys(pkg.exports)
-  for (const name of Object.keys(SUBPATHS)) {
+  for (const name of [...Object.keys(SUBPATHS), ...Object.keys(JSX_SUBPATHS)]) {
     assert(exportedSubpaths.includes(`./${name}`), `package.json exports is missing ./${name}`)
   }
   for (const [subpath, target] of Object.entries(pkg.exports)) {
@@ -215,8 +246,10 @@ try {
       verbatimModuleSyntax: true,
       resolveJsonModule: true,
       types: ["bun"],
+      jsx: "react-jsx",
+      jsxImportSource: "mushiki/jsx",
     },
-    include: ["main.ts"],
+    include: ["main.ts", "main.tsx"],
   }
   await Bun.write(`${fixture}/tsconfig.json`, JSON.stringify(tsconfig, null, 2) + "\n")
 
@@ -225,15 +258,37 @@ try {
     .map(([name, symbol]) => `import { ${symbol} } from "${pkg.name}/${name}"`)
     .join("\n")
   const symbolList = Object.values(SUBPATHS).join(", ")
+  const jsxImports = Object.entries(JSX_SUBPATHS)
+    .map(([name, spec]) => {
+      const alias = name.replace(/[^A-Za-z0-9]/g, "_")
+      const symbols = spec.symbols.map((symbol) => `${symbol} as ${alias}_${symbol}`)
+      return `import { ${symbols.join(", ")} } from "${pkg.name}/${name}"`
+    })
+    .join("\n")
+  const jsxSymbolList = Object.entries(JSX_SUBPATHS)
+    .flatMap(([name, spec]) => {
+      const alias = name.replace(/[^A-Za-z0-9]/g, "_")
+      return spec.symbols.map((symbol) => `${alias}_${symbol}`)
+    })
+    .join(", ")
+  const jsxSymbolCount = Object.values(JSX_SUBPATHS).reduce(
+    (count, spec) => count + spec.symbols.length,
+    0,
+  )
   await Bun.write(
     `${fixture}/main.ts`,
     `import { createApp, type Context, type Handler, type Middleware } from "${pkg.name}"
 import pkg from "${pkg.name}/package.json" with { type: "json" }
 ${subpathImports}
+${jsxImports}
 
 const subpathExports: Record<string, unknown> = { ${symbolList} }
 if (Object.keys(subpathExports).length !== ${Object.keys(SUBPATHS).length}) {
   throw new Error("missing subpath export")
+}
+const jsxExports: Record<string, unknown> = { ${jsxSymbolList} }
+if (Object.keys(jsxExports).length !== ${jsxSymbolCount}) {
+  throw new Error("missing jsx subpath export")
 }
 if (pkg.name !== ${JSON.stringify(pkg.name)}) {
   throw new Error(\`unexpected package name: \${pkg.name}\`)
@@ -255,7 +310,46 @@ const payload = (await res.json()) as { hello: string; path: string }
 if (payload.hello !== "world" || payload.path !== "/hello") {
   throw new Error(\`unexpected body: \${JSON.stringify(payload)}\`)
 }
+const jsxResponse = jsx_htmlResponse(jsx_jsx("div", { children: ["<x>", jsx_jsx("span", { children: "ok" })] }))
+if (jsxResponse.headers.get("content-type") !== "text/html; charset=utf-8") {
+  throw new Error("unexpected jsx content-type")
+}
+if ((await jsxResponse.text()) !== "<div>&lt;x&gt;<span>ok</span></div>") {
+  throw new Error("unexpected jsx output")
+}
+const templateBody = await (await jsx_htmlResponse(jsx_html\`<p>\${"<x>"}</p>\`)).text()
+if (templateBody !== "<p>&lt;x&gt;</p>") {
+  throw new Error("unexpected html template output")
+}
+const jsxStream = await new Response(
+  jsx_renderToReadableStream(jsx_jsxs("div", { children: ["a", "b"] })),
+).text()
+if (jsxStream !== "<div>ab</div>") throw new Error("unexpected jsx stream output")
+void jsx_renderToString
+void jsx_raw
+void jsx_markdown
+void jsx_Fragment
+void jsx_jsx_runtime_jsx
+void jsx_jsx_runtime_jsxs
+void jsx_jsx_runtime_Fragment
+void jsx_jsx_dev_runtime_jsxDEV
 console.log("pack-check smoke ok")
+`,
+  )
+  await Bun.write(
+    `${fixture}/main.tsx`,
+    `import { htmlResponse } from "${pkg.name}/jsx"
+
+const view = (
+  <main className="page" data-kind="smoke">
+    <h1>{"<hello>"}</h1>
+    <input disabled value="x" />
+  </main>
+)
+const body = await htmlResponse(view).text()
+const expected = '<main class="page" data-kind="smoke"><h1>&lt;hello&gt;</h1><input disabled="" value="x"/></main>'
+if (body !== expected) throw new Error(\`unexpected jsx transform output: \${body}\`)
+console.log("pack-check jsx ok")
 `,
   )
 
@@ -271,6 +365,13 @@ console.log("pack-check smoke ok")
     smoke.stdout.includes("pack-check smoke ok"),
     "fixture smoke did not print success marker",
     smoke,
+  )
+  const jsxSmoke = await run(["bun", "main.tsx"], { cwd: fixture })
+  if (jsxSmoke.exitCode !== 0) fail("fixture JSX smoke run failed", jsxSmoke)
+  assert(
+    jsxSmoke.stdout.includes("pack-check jsx ok"),
+    "fixture JSX smoke did not print success marker",
+    jsxSmoke,
   )
 
   // --- 5. Unlisted subpaths fail resolution ------------------------------
@@ -308,8 +409,8 @@ console.log("pack-check smoke ok")
       `${files.size} files, ${(info.unpackedSize / 1024).toFixed(1)} KiB unpacked)`,
   )
   console.log(
-    `pack-check: ${Object.keys(SUBPATHS).length} subpaths + root typechecked under nodenext, ` +
-      `Bun smoke passed, no tests shipped, no install warnings`,
+    `pack-check: ${Object.keys(SUBPATHS).length + Object.keys(JSX_SUBPATHS).length} subpaths + root ` +
+      `typechecked under nodenext, Bun smoke passed, no tests shipped, no install warnings`,
   )
 } finally {
   await run(["rm", "-rf", tmp])
