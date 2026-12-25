@@ -212,11 +212,14 @@ Mushiki's job is to prepare the handlers and configuration.
 
 > **If Bun can do it, Mushiki should use Bun.**
 
-Route handlers can also be Bun-native static values (`Response`, `Bun.file()`, HTML bundles). With no middleware they pass through untouched (zero-copy / HMR); with middleware, `Response`/`BunFile` are wrapped so the chain still runs:
+Route handlers can also be Bun-native static values (`Response`, `Bun.file()`, HTML bundles, and `{ dir }` directory routes). With no middleware they pass through untouched (zero-copy / HMR / native directory serving); with middleware, `Response`/`BunFile` are wrapped so the chain still runs, and directory routes use the JS fallback:
 
 ```ts
+import { staticDir } from "mushiki"
+
 app.get("/logo.png", Bun.file("./logo.png"))
 app.get("/about", new Response("static"))
+app.get("/assets/*", staticDir("./public"))
 ```
 
 ---
@@ -792,6 +795,7 @@ More policies ship alongside:
 | `ipRestriction()` | CIDR allow/deny lists over `ctx.clientIp`; deny wins, `403` by default |
 | `sse()`        | route handler for Server-Sent Events: framing, heartbeat, disconnect cleanup |
 | `serveStatic()` | static files over `Bun.file()` with ETag, Range, and root containment |
+| `staticDir()` | Bun-native directory route value (`{ dir, statCache? }`) for zero-JS static serving |
 | `createOverloadGuard()` | concurrency limit + bounded FIFO queue + `503` shedding + `stats()` |
 
 `validate()` writes the validated value to `state.body` (for `source: "query"` too); pass `stateKey` to validate body and query on one route without overwriting. Repeated query keys arrive as `string[]`, single keys as `string`.
@@ -827,6 +831,8 @@ The default `mode: "origin"` is the tokenless behavior above. Set `mode: "token"
 `sse(producer, options?)` returns a route handler that streams `text/event-stream` frames. The producer receives a stream with `write({ data, event, id, retry, comment })`, `comment(text)`, `close()`, `closed`, and `onClose(callback)`. Multi-line data (LF, CRLF, or CR) is split into separate `data:` lines; line breaks and NUL bytes in `event`/`id` are sanitized so payloads cannot inject fields or extra events. `heartbeatMs` sends an idle `: heartbeat` comment frame (default off; writes reset the idle timer), and cleanup runs exactly once on disconnect, abort, write failure, or `close()`. Returning from the producer closes the stream; a synchronous throw — or an async throw before the response is handed back — goes to `onError` instead of opening an event stream. SSE responses are sent immediately and `compress()` leaves them untouched. Register auth middleware before the route as usual so unauthorized requests are rejected before the producer runs.
 
 `serveStatic({ root, prefix?, ... })` (also callable as `serveStatic(root, options?)`) is a middleware/handler for `GET`/`HEAD` over `Bun.file()`. It serves exact bytes with `Content-Type`/`Content-Length`/`Content-Range`, `ETag` + `If-None-Match` (`304`), single `Range` requests (`206`/`416`), `Accept-Ranges`, `Last-Modified`, and `Cache-Control` (`cacheControl`, `maxAge`, `immutable`; default `public, max-age=0, must-revalidate`). Paths are decoded segment by segment with strict root containment: traversal, encoded slashes/backslashes, absolute paths, null bytes, and symlinks resolving outside `root` are rejected with `400`/`404` without leaking filesystem paths; directories never list (optional `index` defaults to `index.html`). Missing files fall through to `next()` by default (`fallthrough: false` for a direct `404`), and `dotfiles` defaults to `"ignore"`. A read failure after metadata resolution goes to `onError`, not a partial `200`.
+
+`staticDir(dir, options?)` (also available as `mushiki/static-dir`) returns Bun's native directory route value `{ dir, statCache? }` for `app.get("/assets/*", staticDir("./public"))`. The route path must end in `/*`. With no middleware the value is passed to `Bun.serve()` untouched, so Bun's router serves it with no per-request JavaScript: kernel-level containment (`openat2(RESOLVE_IN_ROOT)` on Linux), weak `ETag`/`Last-Modified` with conditional `304`, single `Range`/`206`/`416`, `index.html`, trailing-slash `301` redirects, and `404` for missing or non-canonical paths. `statCache: false` disables Bun's per-path `Last-Modified` cache (~20 KB per route). Native directory routes have no custom headers, `Cache-Control`, dotfile filtering, fallthrough, or custom 404 hook — they serve dotfiles and return Bun's own `404` directly; use `serveStatic()` when you need any of those, or when serving from a route that is not a `/*` wildcard. Attaching middleware to a `staticDir()` route still works by wrapping the route in a JS implementation with the same canonical-path/ETag/Range/index/redirect behavior (it rejects escaping symlinks instead of clamping them); `app.request()` uses that same in-process fallback (wire-only headers such as `Date` are absent there).
 
 `createOverloadGuard({ maxConcurrent, maxQueue?, queueTimeoutMs?, retryAfterSeconds?, skip?, countStreaming? })` returns `{ middleware, stats() }`. At most `maxConcurrent` guarded requests run; excess requests wait FIFO up to `maxQueue` (default `0`), then get `503` with `Retry-After` and `Cache-Control: no-store`. Waiters time out after `queueTimeoutMs` (`503`) and are removed immediately when the request aborts (`499`), freeing queue slots. `stats()` returns `{ active, queued, shed }` snapshots. By default a slot is released when the handler returns its `Response`; set `countStreaming: true` to hold it until the response body ends or is cancelled. For health checks, either scope the guard to your API paths (`app.use("/api", guard.middleware)`) or pass `skip` (e.g. matching `/health`) so readiness/liveness stay reachable under load; keep health readiness independent of overload shedding to avoid load-balancer cascades. Recommended order: health bypass → `clientIp()` → `rateLimit()` → overload guard → auth/body.
 

@@ -28,6 +28,7 @@ import {
   serverTiming,
   serveStatic,
   session,
+  staticDir,
   setMetric,
   sse,
   startTime,
@@ -54,6 +55,8 @@ import {
   type RawBodyState,
   type ServeConfig,
   type ServerTimingOptions,
+  type StaticDirOptions,
+  type StaticRouteValue,
   type TimingData,
   type TimingMetric,
   type TimingState,
@@ -343,6 +346,16 @@ const staticMiddleware = serveStatic({ root: "./public", prefix: "/assets" })
 app.use("/assets", staticMiddleware)
 const staticRoute = serveStatic("./public", { prefix: "/files" })
 app.get("/files/*", staticRoute)
+
+const staticDirOptions: StaticDirOptions = { statCache: false }
+const nativeDirRoute: Bun.Serve.DirectoryRouteOptions = staticDir("./public", staticDirOptions)
+const nativeDirRouteValue: StaticRouteValue = staticDir("./public")
+app.get("/native/*", nativeDirRoute)
+app.get("/native-cached/*", nativeDirRouteValue)
+// @ts-expect-error staticDir dir must be a string
+staticDir(123)
+// @ts-expect-error statCache must be a boolean
+staticDir("./public", { statCache: "yes" })
 
 const streamHandler = sse<{ count: number }>((stream, ctx) => {
   const count: number = ctx.state.count

@@ -87,6 +87,7 @@ const SUBPATHS: Record<string, string> = {
   session: "session",
   sse: "sse",
   static: "serveStatic",
+  "static-dir": "staticDir",
   timeout: "timeout",
   validate: "validate",
 }
