@@ -26,7 +26,9 @@ Node.js dependencies.
 - `bun run test:types` — type-level tests (`test-d/`)
 - `bun run coverage:gate` — coverage ratchet (floors in `coverage.json`)
 - `bun run mutation` — mutation testing harness (`scripts/mutation.ts`)
-- `bun run bench` — in-process dispatch/benchmark scenarios
+- `bun run bench` — in-process dispatch scenarios checked against `bench/baseline.json` (`bench:update` to refresh)
+- `bun run bench:compare` — cross-framework comparison vs raw Bun.serve/Hono/Elysia (`--gate` enforces relative perf budgets)
+- `bun run bench:handler` / `bun run bench:throughput` — focused bare-handler overhead and loopback HTTP throughput
 - `bun run smoke` — end-to-end smoke check
 - `bun run soak` — deterministic bounded load/soak verification (`soak:nightly` for larger runs)
 - `bun run test:test262` — pinned TC39 test262 smoke subset via Node (`test:test262:full` for the full suite)
@@ -34,6 +36,9 @@ Node.js dependencies.
 - `bun run hooks:install` — enable `.githooks/` (pre-commit + pre-push)
 - `bun run bench/profile.ts [mode]` — perf harness with heap tracking
   (`bare|middleware|helmet|logger|logger-batch|logger-sample`)
+- Shared benchmark utilities live in `bench/harness.ts`; shared test helpers
+  (`send`, `testContext`, `runMiddleware`, `serveEphemeral`, `withServer`,
+  `createClock`, `mulberry32`) live in `test/helpers.ts`.
 
 ## Conventions
 
@@ -47,10 +52,15 @@ Node.js dependencies.
   `dist/**/*.d.ts` via `prepack`. Adding/removing a middleware subpath requires
   updating `package.json#exports` and `scripts/pack-check.ts`; never ship tests
   in the tarball.
-- Performance budget: bare route overhead stays within a few percent of
-  raw `Bun.serve` (see `bench/handler.ts`). Hot paths must have a sync
-  fast path — no unconditional `async` wrappers. `Response`/`BunFile`
-  statics pass through untouched when no middleware applies.
+- Performance is a feature: **a bad perf is a bug**. Bare route overhead
+  stays within a few percent of raw `Bun.serve` (see `bench/handler.ts`).
+  Hot paths must have a sync fast path — no unconditional `async` wrappers.
+  `Response`/`BunFile` statics pass through untouched when no middleware
+  applies. New middleware must be zero-cost when inactive (no allocations /
+  header cloning on the common path) and should add a benchmark scenario in
+  `scripts/bench.ts` when it touches a hot path; refresh `bench/baseline.json`
+  only after confirming no real regression. Compare against Hono/Elysia with
+  `bun run bench:compare` and check `--gate` for relative budgets.
 - Spec contracts (do not silently change): bodies over `limit` are cut
   off early with `413`; responses over `compress.maxSize` pass through
   for the CDN; `memoryStore` is single-instance (Redis via `store`).

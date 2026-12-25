@@ -1,24 +1,37 @@
+/**
+ * Bare route-handler overhead: raw Response.json vs Mushiki's compiled
+ * Bun.serve route handler (no Request construction / network).
+ *
+ *   bun run bench:handler
+ */
 import { createApp } from "../index.ts"
-
-const N = 2_000_000
+import { formatNs, formatPercentDelta, measureSync } from "./harness.ts"
 
 const rawHandler = () => Response.json({ id: "42" })
 const mushikiHandler = createApp()
   .get("/users/:id", () => Response.json({ id: "42" }))
-  .toBun().routes["/users/:id"]!.GET! as (req: Request, server: Bun.Server<any>) => Response | Promise<Response>
+  .toBun().routes["/users/:id"]!.GET! as (
+  req: Request,
+  server: Bun.Server<any>,
+) => Response | Promise<Response>
 
 const rawReq = { params: { id: "42" } } as unknown as Request
 const mushikiReq = { params: { id: "42" } } as unknown as Request
 const dummyServer = { requestIP: () => undefined } as unknown as Bun.Server<any>
 
-function time(name: string, fn: (req: Request) => Response | Promise<Response>) {
-  for (let i = 0; i < 100_000; i++) fn(mushikiReq)
-  const start = performance.now()
-  for (let i = 0; i < N; i++) fn(mushikiReq)
-  const ms = performance.now() - start
-  const ns = (ms / N) * 1e6
-  console.log(`${name.padEnd(18)} ${ns.toFixed(1)} ns/op  (${Math.round(N / (ms / 1000)).toLocaleString()} op/s)`)
-}
+const raw = measureSync(() => rawHandler(), {
+  warmup: 100_000,
+  samples: 5,
+  targetMs: 80,
+})
+const mushiki = measureSync(() => mushikiHandler(mushikiReq, dummyServer), {
+  warmup: 100_000,
+  samples: 5,
+  targetMs: 80,
+})
 
-time("raw handler", rawHandler)
-time("mushiki handler", (req) => (mushikiHandler as (req: Request, server: Bun.Server<any>) => Response | Promise<Response>)(req, dummyServer))
+console.log(`${"raw handler".padEnd(18)} ${formatNs(raw.nsPerOp).padStart(10)}  ${Math.round(raw.opsPerSec).toLocaleString()} op/s`)
+console.log(
+  `${"mushiki handler".padEnd(18)} ${formatNs(mushiki.nsPerOp).padStart(10)}  ` +
+    `${Math.round(mushiki.opsPerSec).toLocaleString()} op/s  ${formatPercentDelta(mushiki.nsPerOp, raw.nsPerOp)} vs raw`,
+)

@@ -4,7 +4,7 @@
  * `Bun.serve()`, a seeded PRNG, and a deterministic clock.
  */
 import { expect } from "bun:test"
-import type { App } from "../index.ts"
+import type { App, Context, Middleware } from "../index.ts"
 
 export type RequestOptions = {
   method?: string
@@ -133,6 +133,53 @@ export function setCookie(
   name: string,
 ): SetCookie | undefined {
   return setCookies(response).find((cookie) => cookie.name === name)
+}
+
+export type TestContextOptions<State = Record<string, unknown>> = {
+  req?: Request
+  params?: Record<string, string>
+  state?: State
+  route?: string
+  clientIp?: string
+  server?: Bun.Server<any>
+  signal?: AbortSignal
+}
+
+/**
+ * Minimal Context for unit-testing middleware directly (without an app or
+ * server). `state` defaults to `{}`; `signal` defaults to a fresh
+ * non-aborted AbortSignal. Prefer `app.request()` / `serveEphemeral()` for
+ * integration tests that need the full lifecycle and routing pipeline.
+ */
+export function testContext<State = Record<string, unknown>>(
+  options: TestContextOptions<State> = {},
+): Context<State> {
+  const ctx: Record<string, unknown> = {
+    req: options.req ?? new Request("http://test.local/"),
+    params: options.params ?? {},
+    state: (options.state ?? {}) as State,
+    signal: options.signal ?? new AbortController().signal,
+  }
+  if (options.route !== undefined) ctx.route = options.route
+  if (options.clientIp !== undefined) ctx.clientIp = options.clientIp
+  if (options.server !== undefined) ctx.server = options.server
+  return ctx as unknown as Context<State>
+}
+
+/**
+ * Invoke a middleware with a test context and a terminal responder.
+ * Returns both the response and the (possibly state-mutated) context.
+ */
+export async function runMiddleware<State = Record<string, unknown>>(
+  middleware: Middleware<State>,
+  options: TestContextOptions<State> & {
+    terminal?: (ctx?: Context<State>) => Response | Promise<Response>
+  } = {},
+): Promise<{ ctx: Context<State>; response: Response }> {
+  const ctx = testContext(options)
+  const terminal = options.terminal ?? (() => new Response("ok"))
+  const response = await middleware(ctx, terminal)
+  return { ctx, response }
 }
 
 export type EphemeralServer = {

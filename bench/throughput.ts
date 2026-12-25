@@ -1,27 +1,29 @@
+/**
+ * Loopback HTTP throughput: raw Bun.serve vs Mushiki on `/users/:id`.
+ *
+ *   bun run bench:throughput
+ */
 import { createApp } from "../index.ts"
+import { formatRps, median, runHttpLoad } from "./harness.ts"
 
-const TOTAL = 50_000
-const CONCURRENCY = 256
+const REQUESTS = Number(process.env.BENCH_REQUESTS ?? 20_000)
+const CONCURRENCY = Number(process.env.BENCH_CONCURRENCY ?? 64)
+const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 3)
 
-async function bench(name: string, base: string) {
-  const start = performance.now()
-  let done = 0
-  let ok = 0
-  let i = TOTAL
-
-  async function worker() {
-    while (i-- > 0) {
-      const res = await fetch(`${base}/users/${i % 1000}`)
-      if (res.ok) ok++
-      done++
-    }
+async function bench(name: string, baseUrl: string) {
+  const samples: number[] = []
+  await runHttpLoad({ baseUrl, path: "/users/42", requests: 200, concurrency: 32 })
+  for (let round = 0; round < ROUNDS; round++) {
+    const result = await runHttpLoad({
+      baseUrl,
+      path: "/users/42",
+      requests: REQUESTS,
+      concurrency: CONCURRENCY,
+    })
+    samples.push(result.rps)
   }
-
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker))
-  const ms = performance.now() - start
-  console.log(
-    `${name.padEnd(20)} ${done} req in ${ms.toFixed(0)}ms  ${(done / (ms / 1000) / 1000).toFixed(2)}k req/s  (${ok}/${done} ok)`,
-  )
+  const rps = median(samples)
+  console.log(`${name.padEnd(20)} ${formatRps(rps)} (median of ${ROUNDS})`)
 }
 
 const raw = Bun.serve({
@@ -33,11 +35,15 @@ const raw = Bun.serve({
 
 const mushiki = Bun.serve({
   port: 0,
-  ...createApp().get("/users/:id", ({ params }) => Response.json({ id: params.id })).toBun(),
+  ...createApp()
+    .get("/users/:id", ({ params }) => Response.json({ id: params.id }))
+    .toBun(),
 })
 
-await bench("raw Bun.serve", `http://localhost:${raw.port}`)
-await bench("mushiki", `http://localhost:${mushiki.port}`)
-
-raw.stop()
-mushiki.stop()
+try {
+  await bench("raw Bun.serve", `http://localhost:${raw.port}`)
+  await bench("mushiki", `http://localhost:${mushiki.port}`)
+} finally {
+  raw.stop(true)
+  mushiki.stop(true)
+}

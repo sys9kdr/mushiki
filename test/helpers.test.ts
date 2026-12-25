@@ -8,11 +8,13 @@ import {
   expectStatus,
   expectText,
   mulberry32,
+  runMiddleware,
   send,
   sendJson,
   serveEphemeral,
   setCookie,
   setCookies,
+  testContext,
   withServer,
 } from "./helpers.ts"
 
@@ -124,6 +126,41 @@ describe("expect helpers", () => {
     expect(setCookie(res, "theme")?.value).toBe("dark")
     expect(setCookie(res, "missing")).toBeUndefined()
     expect(setCookies(new Response("ok"))).toEqual([])
+  })
+})
+
+describe("middleware unit-test helpers", () => {
+  test("testContext fills defaults and optional fields", () => {
+    const ctx = testContext({ state: { n: 1 }, route: "/users/:id", clientIp: "127.0.0.1" })
+    expect(ctx.req).toBeInstanceOf(Request)
+    expect(ctx.params).toEqual({})
+    expect((ctx.state as { n: number }).n).toBe(1)
+    expect(ctx.route).toBe("/users/:id")
+    expect(ctx.clientIp).toBe("127.0.0.1")
+    expect(ctx.signal).toBeInstanceOf(AbortSignal)
+    expect(ctx.signal.aborted).toBe(false)
+  })
+
+  test("runMiddleware runs the middleware, terminal, and returns mutated context", async () => {
+    const middleware = async (ctx: any, next: any) => {
+      ctx.state.touched = true
+      const res = await next(ctx)
+      res.headers.set("x-after", "1")
+      return res
+    }
+    const { ctx, response } = await runMiddleware(middleware, {
+      state: {} as { touched?: boolean },
+      terminal: () => new Response("terminal"),
+    })
+    expect((ctx.state as { touched?: boolean }).touched).toBe(true)
+    expect(response.headers.get("x-after")).toBe("1")
+    expect(await response.text()).toBe("terminal")
+  })
+
+  test("runMiddleware defaults to a 200 'ok' terminal", async () => {
+    const { response } = await runMiddleware((_ctx, next) => next())
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe("ok")
   })
 })
 

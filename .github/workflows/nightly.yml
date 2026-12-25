@@ -42,10 +42,13 @@ jobs:
           bun-version: latest
       - run: bun install --frozen-lockfile
       - run: bun run bench -- --no-fail --json bench/report.json
+      - run: bun run bench:compare -- --gate --json bench/compare-report.json
       - uses: actions/upload-artifact@v4
         with:
           name: bench-report
-          path: bench/report.json
+          path: |
+            bench/report.json
+            bench/compare-report.json
 
   soak:
     runs-on: ubuntu-latest

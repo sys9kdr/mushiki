@@ -171,6 +171,7 @@
     "bench:update": "bun scripts/bench.ts --update-baseline",
     "bench:throughput": "bun run bench/throughput.ts",
     "bench:handler": "bun run bench/handler.ts",
+    "bench:compare": "bun run bench/compare.ts",
     "bench:oha": "bash bench/run.sh",
     "aot:build": "bun compile --no-script --trim --minify --outfile=dist/mushiki-server examples/dev.ts && bun compile --no-script --trim --minify --outfile=dist/mushiki-smoke examples/smoke.ts && bun compile --no-script --trim --minify --disallow-code-generation-from-strings=strict --asset ./examples/assets --outfile=dist/mushiki-production examples/aot-production.ts",
     "aot:smoke": "bun compile --no-script --trim --minify --outfile=dist/mushiki-smoke examples/smoke.ts && ./dist/mushiki-smoke",
@@ -185,7 +186,9 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "elysia": "1.4.34",
     "fast-check": "4.11.1",
+    "hono": "5.0.5",
     "typescript": "^7"
   },
   "peerDependencies": {

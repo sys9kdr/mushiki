@@ -291,16 +291,21 @@ function withErrorNoStore(response: Response): Response {
   if (!(response instanceof Response)) return response
   if (response.status < 400) return response
   if (response.headers.has("cache-control")) return response
-  const headers = new Headers(response.headers)
-  headers.set("cache-control", "no-store")
+  // Error responses are fresh per request in the common path. Setting the
+  // header in place avoids cloning the response body (a measurable cost on
+  // 4xx/5xx hot paths); fall back to a rebuilt response for immutable
+  // headers (e.g. Response.redirect()/fetch() responses).
   try {
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    })
-  } catch {
+    response.headers.set("cache-control", "no-store")
     return response
+  } catch {
+    try {
+      const out = new Response(response.body, response)
+      out.headers.set("cache-control", "no-store")
+      return out
+    } catch {
+      return response
+    }
   }
 }
 
