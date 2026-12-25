@@ -38,6 +38,7 @@ import {
   createApp,
   csrf,
   helmet,
+  ipRestriction,
   memorySessionStore,
   memoryStore,
   rateLimit,
@@ -151,7 +152,10 @@ function fastPathname(url: string): string {
   }
 }
 
-function dispatchFor(app: { toBun(): ServeConfig }): Dispatch {
+function dispatchFor(
+  app: { toBun(): ServeConfig },
+  server: Bun.Server<any> = BENCH_SERVER,
+): Dispatch {
   const { routes, fetch: fallback } = app.toBun()
   const compiled = Object.entries(routes).map(([pattern, handlers]) => ({
     pattern,
@@ -177,11 +181,11 @@ function dispatchFor(app: { toBun(): ServeConfig }): Dispatch {
     }
     ;(req as Request & { params: Record<string, string> }).params = bestParams ?? {}
     if (bestHandler !== undefined) {
-      if (typeof bestHandler === "function") return bestHandler(req, BENCH_SERVER)
+      if (typeof bestHandler === "function") return bestHandler(req, server)
       if (bestHandler instanceof Response) return bestHandler.clone() as Response
       return new Response(bestHandler as Bun.BunFile)
     }
-    return fallback(req, BENCH_SERVER)
+    return fallback(req, server)
   }
 }
 
@@ -327,6 +331,27 @@ const SCENARIOS: Scenario[] = [
             res.headers.get("access-control-allow-origin") === "https://example.test",
             "credentialed preflight reflects the allowlisted origin, never *",
           )
+        },
+      }
+    },
+  },
+  {
+    id: "middleware-ip-restriction-allow",
+    name: "IP restriction allowlist fast path",
+    expectStatus: 200,
+    setup: async () => {
+      const ipServer = {
+        requestIP: () => ({ address: "10.1.2.3" }),
+      } as unknown as Bun.Server<any>
+      const app = createApp()
+        .use(ipRestriction({ allowList: ["10.0.0.0/8", "2001:db8::/32"] }))
+        .get("/ip", () => new Response("ok"))
+      return {
+        dispatch: dispatchFor(app, ipServer),
+        makeRequest: () => req("/ip"),
+        verify: async (dispatch) => {
+          const res = await dispatch(req("/ip"))
+          assert(res.status === 200, "allowlisted IP reaches the handler")
         },
       }
     },

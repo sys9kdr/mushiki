@@ -67,6 +67,11 @@
       "bun": "./middleware/idle-timeout.ts",
       "default": "./middleware/idle-timeout.ts"
     },
+    "./ip-restriction": {
+      "types": "./dist/middleware/ip-restriction.d.ts",
+      "bun": "./middleware/ip-restriction.ts",
+      "default": "./middleware/ip-restriction.ts"
+    },
     "./logger": {
       "types": "./dist/middleware/logger.d.ts",
       "bun": "./middleware/logger.ts",

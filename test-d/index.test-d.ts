@@ -19,6 +19,7 @@ import {
   createJwtVerifier,
   createOverloadGuard,
   formatSSEEvent,
+  ipRestriction,
   jwt,
   serveStatic,
   session,
@@ -31,6 +32,7 @@ import {
   type BodyVerify,
   type Context,
   type Handler,
+  type IpRestrictionOptions,
   type JwtClaims,
   type JwtVerifier,
   type Middleware,
@@ -335,3 +337,32 @@ const streamHandler = sse<{ count: number }>((stream, ctx) => {
 app.get("/events", streamHandler)
 const frame: string = formatSSEEvent({ data: "x" })
 void frame
+
+const ipOptions: IpRestrictionOptions = {
+  allowList: ["192.0.2.0/24", "2001:db8::/32", "*"],
+  denyList: ["198.51.100.7", "::ffff:203.0.113.0/120"],
+  allowMissingIp: false,
+  onDenied: (ctx, ip) => {
+    const req: Request = ctx.req
+    const address: string | undefined = ip
+    void req
+    void address
+    return Response.json({ error: "forbidden" }, { status: 403 })
+  },
+}
+const withIpRestriction = app.use(ipRestriction(ipOptions))
+withIpRestriction.get("/ip", (ctx) => {
+  const count: number = ctx.state.count
+  const address: string | undefined = ctx.clientIp
+  void address
+  return new Response(String(count))
+})
+app.use(ipRestriction({ allowList: ["*"] }))
+// @ts-expect-error allowList entries must be strings
+ipRestriction({ allowList: [1] })
+// @ts-expect-error allowList must be an array
+ipRestriction({ allowList: "192.0.2.0/24" })
+// @ts-expect-error allowMissingIp must be a boolean
+ipRestriction({ allowMissingIp: "yes" })
+// @ts-expect-error onDenied must return a Response or Promise<Response>
+ipRestriction({ onDenied: () => "denied" })
