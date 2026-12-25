@@ -12,8 +12,8 @@
  *    handler does not run (see the "auto-options" expectation).
  */
 import { describe, expect, test } from "bun:test"
-import { createApp, cors } from "../index.ts"
-import { expectJson, expectStatus, expectText, send, withServer } from "./helpers.ts"
+import { authenticate, authorize, createApp, cors, observe } from "../index.ts"
+import { expectHeader, expectJson, expectStatus, expectText, send, withServer } from "./helpers.ts"
 
 type MatcherCase = {
   id: string
@@ -401,6 +401,280 @@ describe("app.request API", () => {
       cookies: { sid: "abc", theme: "dark" },
     })
     await expectJson(res, { cookie: "sid=abc; theme=dark", body: { a: 1 } })
+  })
+})
+
+describe("notFound context", () => {
+  test("global middleware state and the original request reach the fallback", async () => {
+    const app = createApp<{ tenant?: string; locale?: string }>()
+      .use(observe())
+      .use(async (ctx, next) => {
+        ctx.state.tenant = "acme"
+        ctx.state.locale = "ja-JP"
+        return next(ctx)
+      })
+      .get("/ok", () => new Response("ok"))
+      .notFound((req, ctx) =>
+        Response.json(
+          {
+            url: req.url,
+            method: req.method,
+            header: req.headers.get("x-probe"),
+            tenant: ctx.state.tenant,
+            locale: ctx.state.locale,
+            requestId: ctx.state.requestId,
+            trace: ctx.state.trace,
+            route: ctx.route ?? null,
+            params: ctx.params,
+            sameReq: ctx.req === req,
+          },
+          { status: 404 },
+        ),
+      )
+
+    const res = await app.request("/missing?q=1", {
+      headers: { "x-probe": "yes", "x-request-id": "req-123" },
+    })
+    expectStatus(res, 404)
+    const body = await expectJson<Record<string, unknown>>(res)
+    expect(body).toMatchObject({
+      url: "http://localhost/missing?q=1",
+      method: "GET",
+      header: "yes",
+      tenant: "acme",
+      locale: "ja-JP",
+      requestId: "req-123",
+      route: null,
+      params: {},
+      sameReq: true,
+    })
+    expect(typeof body.trace).toBe("string")
+    // observe() post-processing wraps the fallback response too.
+    expectHeader(res, "x-request-id", "req-123")
+    expect(res.headers.get("traceparent")).toBe(body.trace as string)
+  })
+
+  test("scoped middleware state reaches the fallback only under its scope", async () => {
+    const app = createApp<{ tenant?: string }>()
+      .use("/api", async (ctx, next) => {
+        ctx.state.tenant = "scoped"
+        return next(ctx)
+      })
+      .get("/api/ok", () => new Response("ok"))
+      .notFound((_req, ctx) =>
+        Response.json(
+          { tenant: ctx.state.tenant ?? null, route: ctx.route ?? null },
+          { status: 404 },
+        ),
+      )
+
+    await expectJson(await app.request("/api/missing"), {
+      tenant: "scoped",
+      route: null,
+    })
+    await expectJson(await app.request("/other/missing"), {
+      tenant: null,
+      route: null,
+    })
+  })
+
+  test("without middleware ctx.state is an empty object and the response is returned", async () => {
+    const app = createApp().notFound((req, ctx) =>
+      Response.json(
+        {
+          state: ctx.state,
+          route: ctx.route ?? null,
+          params: ctx.params,
+          path: new URL(req.url).pathname,
+        },
+        { status: 404 },
+      ),
+    )
+    const res = await app.request("/missing")
+    expectStatus(res, 404)
+    await expectJson(res, {
+      state: {},
+      route: null,
+      params: {},
+      path: "/missing",
+    })
+  })
+
+  test("deep path and query string preserve the original URL and state", async () => {
+    const app = createApp<{ trace?: string }>()
+      .use((ctx, next) => {
+        ctx.state.trace = "trace-deep"
+        return next(ctx)
+      })
+      .notFound((req, ctx) => {
+        const url = new URL(req.url)
+        return Response.json(
+          {
+            pathname: url.pathname,
+            search: url.search,
+            q: url.searchParams.get("q"),
+            trace: ctx.state.trace,
+          },
+          { status: 404 },
+        )
+      })
+
+    await expectJson(
+      await app.request("/a/b/c/d?q=hello%20world&x=1"),
+      {
+        pathname: "/a/b/c/d",
+        search: "?q=hello%20world&x=1",
+        q: "hello world",
+        trace: "trace-deep",
+      },
+    )
+  })
+
+  test("legacy one-argument callbacks still work", async () => {
+    const app = createApp().notFound((req) =>
+      Response.json(
+        { method: req.method, path: new URL(req.url).pathname },
+        { status: 404 },
+      ),
+    )
+    await expectJson(await app.request("/legacy"), {
+      method: "GET",
+      path: "/legacy",
+    })
+  })
+
+  test("fallback throws go through onError with ctx and middleware state intact", async () => {
+    const app = createApp<{ trace?: string }>()
+      .use((ctx, next) => {
+        ctx.state.trace = "trace-error"
+        return next(ctx)
+      })
+      .notFound(() => {
+        throw new Error("fallback boom")
+      })
+      .onError((error, ctx) =>
+        Response.json(
+          {
+            message: error instanceof Error ? error.message : String(error),
+            trace: ctx?.state.trace ?? null,
+            route: ctx?.route ?? null,
+            path: ctx ? new URL(ctx.req.url).pathname : null,
+          },
+          { status: 500 },
+        ),
+      )
+
+    const res = await app.request("/missing/error?x=1")
+    expectStatus(res, 500)
+    await expectJson(res, {
+      message: "fallback boom",
+      trace: "trace-error",
+      route: null,
+      path: "/missing/error",
+    })
+  })
+
+  test("middleware post-processing can add headers to the fallback response", async () => {
+    const app = createApp()
+      .use(async (ctx, next) => {
+        const res = await next(ctx)
+        res.headers.set("x-post", "1")
+        return res
+      })
+      .use("/api", async (ctx, next) => {
+        const res = await next(ctx)
+        res.headers.set("x-scoped-post", "1")
+        return res
+      })
+      .notFound((_req, ctx) =>
+        Response.json({ ok: false }, { status: 404, headers: { "x-from": "fallback" } }),
+      )
+
+    const scoped = await app.request("/api/missing")
+    expectStatus(scoped, 404)
+    expectHeader(scoped, "x-post", "1")
+    expectHeader(scoped, "x-scoped-post", "1")
+    expectHeader(scoped, "x-from", "fallback")
+
+    const other = await app.request("/missing")
+    expectHeader(other, "x-post", "1")
+    expectHeader(other, "x-scoped-post", null)
+  })
+
+  test("scoped auth rejects unmatched requests before notFound; authenticated user reaches it", async () => {
+    let fallbackCalls = 0
+    const app = createApp<{ user?: { name: string; role: string } }>()
+      .use("/api", authenticate((token) => {
+        if (token === "alice") return { name: "alice", role: "admin" }
+        if (token === "bob") return { name: "bob", role: "viewer" }
+        return null
+      }))
+      .use("/api/admin", authorize((user) => user.role === "admin"))
+      .get("/api/ok", () => new Response("ok"))
+      .notFound((_req, ctx) => {
+        fallbackCalls++
+        return Response.json(
+          { user: ctx.state.user ?? null, route: ctx.route ?? null },
+          { status: 404 },
+        )
+      })
+
+    const unauth = await app.request("/api/missing")
+    expectStatus(unauth, 401)
+    expect(fallbackCalls).toBe(0)
+
+    const forbidden = await app.request("/api/admin/missing", {
+      headers: { Authorization: "Bearer bob" },
+    })
+    expectStatus(forbidden, 403)
+    expect(fallbackCalls).toBe(0)
+
+    const authed = await app.request("/api/missing", {
+      headers: { Authorization: "Bearer alice" },
+    })
+    expectStatus(authed, 404)
+    expect(fallbackCalls).toBe(1)
+    await expectJson(authed, {
+      user: { name: "alice", role: "admin" },
+      route: null,
+    })
+
+    const admin = await app.request("/api/admin/missing", {
+      headers: { Authorization: "Bearer alice" },
+    })
+    expectStatus(admin, 404)
+    expect(fallbackCalls).toBe(2)
+    await expectJson(admin, {
+      user: { name: "alice", role: "admin" },
+      route: null,
+    })
+  })
+
+  test("concurrent unmatched requests do not leak state between invocations", async () => {
+    const app = createApp<{ tag?: string }>()
+      .use(async (ctx, next) => {
+        ctx.state.tag = ctx.req.headers.get("x-tag") ?? "none"
+        await Bun.sleep(ctx.state.tag === "slow" ? 20 : 1)
+        return next(ctx)
+      })
+      .notFound(async (_req, ctx) => {
+        await Bun.sleep(ctx.state.tag === "slow" ? 20 : 1)
+        return Response.json({ tag: ctx.state.tag }, { status: 404 })
+      })
+
+    const responses = await Promise.all(
+      ["slow", "fast", "other"].map(async (tag) => {
+        const res = await app.request(`/missing/${tag}`, {
+          headers: { "x-tag": tag },
+        })
+        return { tag, body: await res.json() }
+      }),
+    )
+    expect(responses).toEqual([
+      { tag: "slow", body: { tag: "slow" } },
+      { tag: "fast", body: { tag: "fast" } },
+      { tag: "other", body: { tag: "other" } },
+    ])
   })
 })
 

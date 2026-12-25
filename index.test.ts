@@ -445,10 +445,10 @@ describe("server exposure", () => {
     expect((await fetch(base + "/")).status).toBe(200)
   })
 
-  test("fallback receives the server", async () => {
+  test("fallback receives the server through ctx", async () => {
     let gotServer = false
-    const app = createApp().notFound((_req, server) => {
-      gotServer = !!server
+    const app = createApp().notFound((_req, ctx) => {
+      gotServer = !!ctx.server
       return new Response("nf", { status: 404 })
     })
     const base = await start(app)

@@ -600,15 +600,23 @@ If the custom handler itself throws, rejects, or returns a non-`Response`, Mushi
 
 Unmatched routes — and method mismatches on matched paths (there is no `405`) — return `404`.
 
-Customize the fallback with `notFound()`:
+Customize the fallback with `notFound()`. The handler receives `(req, ctx)` — the original `Request` and the request context after middleware has run — so it can read `ctx.state` (request id, trace, user, tenant, locale, ...), `ctx.params`, and the original URL/query:
 
 ```ts
-app.notFound(() =>
-  Response.json({ error: "Nothing here" }, { status: 404 }),
+app.notFound((req, ctx) =>
+  Response.json(
+    {
+      error: "Nothing here",
+      path: new URL(req.url).pathname,
+      requestId: ctx.state.requestId,
+      user: ctx.state.user,
+    },
+    { status: 404 },
+  ),
 )
 ```
 
-The fallback (including the default `404`) runs through global middleware and any path-scoped middleware matching the request path, so logging, CORS, and scoped auth still apply to 404s.
+Existing one-argument callbacks (`app.notFound((req) => ...)`) keep working. `ctx.route` is `undefined` on the fallback path, and throwing from the fallback routes to `onError` with the same context/state. The fallback (including the default `404`) runs through global middleware and any path-scoped middleware matching the request path, so logging, CORS, and scoped auth still apply to 404s — unauthorized unmatched requests are rejected before `notFound` runs, and middleware post-processing can modify the fallback response.
 
 ---
 
