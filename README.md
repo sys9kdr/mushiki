@@ -673,6 +673,10 @@ Seiro's purpose is not to make Bun look like another runtime.
 
 It is to make Bun pleasant to build applications with.
 
+### ECMAScript conformance (test262)
+
+`bun run test:test262` fetches a pinned sparse checkout of the TC39 `test262` suite into `.cache/test262` and runs a small Node-hosted smoke subset through the official `test262-harness`. Use `bun run test:test262:full` for the complete suite, or pass `--pattern <glob>` / `--dir <path>` to `bun scripts/test262.ts` for targeted runs. The nightly workflow runs the smoke subset as well.
+
 ### Bun 1.5 AOT compile
 
 Bun 1.5 can compile a Seiro app ahead of time into a standalone machine-code executable (no JIT at runtime):

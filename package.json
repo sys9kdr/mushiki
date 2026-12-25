@@ -15,6 +15,8 @@
     "test:types": "tsc --noEmit -p test-d/tsconfig.json",
     "test:fc": "bun test test/fast-check",
     "test:fc:nightly": "SEIRO_FC_RUNS=1000 bun test test/fast-check",
+    "test:test262": "bun scripts/test262.ts",
+    "test:test262:full": "bun scripts/test262.ts --full",
     "verify": "bun run typecheck && bun run test:types && bun test && bun run smoke",
     "verify:coverage": "bun run verify && bun run coverage:gate",
     "hooks:install": "git config core.hooksPath .githooks",

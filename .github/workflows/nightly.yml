@@ -18,6 +18,20 @@ jobs:
       - run: bun run test:fc:nightly
       - run: bun run mutation -- --jobs 4 --threshold 0.9
 
+  test262:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: bun install --frozen-lockfile
+      - run: bun run test:test262
+
   bench:
     runs-on: ubuntu-latest
     timeout-minutes: 15
