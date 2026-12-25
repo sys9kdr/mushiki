@@ -852,6 +852,13 @@ function pathnameOf(ctx: Context<any>): string {
       pathname = url
     }
   }
+  // Bun.serve() collapses repeated leading slashes in the request target
+  // (`//api/x` arrives as `/api/x`), and the route matcher does the same.
+  // Normalize here too so scoped middleware cannot be skipped by a leading
+  // slash while Bun's router still dispatches the route.
+  while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
+    pathname = pathname.slice(1)
+  }
   ;(ctx as Record<symbol, string>)[PATHNAME] = pathname
   return pathname
 }

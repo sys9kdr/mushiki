@@ -25,6 +25,8 @@ Node.js dependencies.
 - `bun run mutation` — mutation testing harness (`scripts/mutation.ts`)
 - `bun run bench` — in-process dispatch/benchmark scenarios
 - `bun run smoke` — end-to-end smoke check
+- `bun run soak` — deterministic bounded load/soak verification (`soak:nightly` for larger runs)
+- `bun run aot:contract` — Bun 1.5 AOT production deployment contract (explain + compile + smoke)
 - `bun run hooks:install` — enable `.githooks/` (pre-commit + pre-push)
 - `bun run bench/profile.ts [mode]` — perf harness with heap tracking
   (`bare|middleware|helmet|logger|logger-batch|logger-sample`)
