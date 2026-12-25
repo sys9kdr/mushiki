@@ -17,9 +17,13 @@ import {
   session,
   type App,
   type AuthState,
+  type BodyVerify,
   type Context,
   type Handler,
   type Middleware,
+  type MultipartBody,
+  type MultipartFile,
+  type RawBodyState,
   type ServeConfig,
 } from "../index.ts"
 
@@ -175,8 +179,30 @@ const withBody = app.use(body())
 withBody.post("/body", (ctx) => {
   const count: number = ctx.state.count
   void ctx.state.body
+  const rawBody: Uint8Array | undefined = ctx.state.rawBody
+  void rawBody
   return new Response(String(count))
 })
+
+const verify: BodyVerify = async (raw, ctx) => {
+  const bytes: Uint8Array = raw
+  void bytes
+  void ctx.req
+  return true
+}
+
+const withRawBody = app.use(body({ raw: true, verify }))
+withRawBody.post("/raw-body", (ctx) => {
+  const count: number = ctx.state.count
+  const rawBody: Uint8Array = ctx.state.rawBody
+  const parsed: MultipartBody | undefined = ctx.state.body
+  const file: MultipartFile | undefined = parsed?.files.upload as MultipartFile | undefined
+  void file?.data
+  return new Response(String(count + rawBody.byteLength))
+})
+
+const rawState: RawBodyState = { rawBody: new Uint8Array(0) }
+void rawState
 
 const withSession = app.use(session({ secret: "type-test-secret-0123456789abcdef" }))
 withSession.get("/session", (ctx) => {

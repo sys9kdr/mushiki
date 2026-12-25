@@ -476,13 +476,13 @@ describe("body adversarial", () => {
   })
 
 
-  test("multipart essence is rejected before content-length limit checks", async () => {
+  test("multipart declared content-length over limit returns 413 before parsing", async () => {
     const req = fakeReq(streamOf(bytes("x")), {
       "content-type": " Multipart/Form-Data ; boundary=x",
       "content-length": "100",
     })
     const { res, nextCalls } = await invoke(body({ limit: 1 }), ctxFor(req))
-    expect(res.status).toBe(400)
+    expect(res.status).toBe(413)
     expect(nextCalls).toBe(0)
   })
 

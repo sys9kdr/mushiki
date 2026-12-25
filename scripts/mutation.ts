@@ -318,12 +318,12 @@ const MUTANTS: Mutant[] = [
     id: "M25",
     file: "middleware/body.ts",
     find: [
-      "    ;(ctx.state as BodyState).body = parse(buffer, essence, charset)",
+      "    ;(ctx.state as BodyState).body = parse(buffer, essence, charset, boundary)",
       "  } catch {",
       "    return invalid()",
     ].join("\n"),
     replace: [
-      "    ;(ctx.state as BodyState).body = parse(buffer, essence, charset)",
+      "    ;(ctx.state as BodyState).body = parse(buffer, essence, charset, boundary)",
       "  } catch {",
       "    ;(ctx.state as BodyState).body = {}",
     ].join("\n"),
