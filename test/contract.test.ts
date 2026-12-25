@@ -111,8 +111,9 @@ describe("500 error envelope contract", () => {
       const dev = await app.request("/boom")
       expectStatus(dev, 500)
       const devBody: any = await dev.json()
-      expect(devBody.error).toBe("secret stack")
-      expect(typeof devBody.stack).toBe("string")
+      expect(devBody.error.code).toBe("internal_error")
+      expect(devBody.error.message).toBe("secret stack")
+      expect(typeof devBody.error.stack).toBe("string")
 
       const original = process.env.NODE_ENV
       process.env.NODE_ENV = "production"
@@ -120,7 +121,9 @@ describe("500 error envelope contract", () => {
         const prod = await app.request("/boom")
         expectStatus(prod, 500)
         const prodBody: any = await prod.json()
-        expect(prodBody).toEqual({ error: "Internal server error" })
+        expect(prodBody).toEqual({
+          error: { code: "internal_error", message: "Internal server error" },
+        })
         expect(JSON.stringify(prodBody)).not.toContain("secret")
       } finally {
         if (original === undefined) delete process.env.NODE_ENV
@@ -146,8 +149,8 @@ describe("500 error envelope contract", () => {
       const res = await app.request("/undef")
       expectStatus(res, 500)
       const parsed: any = await res.json()
-      expect(typeof parsed.error).toBe("string")
-      expect(parsed.error).toContain("must return a Response")
+      expect(typeof parsed.error.message).toBe("string")
+      expect(parsed.error.message).toContain("must return a Response")
     })
   })
 
@@ -158,7 +161,7 @@ describe("500 error envelope contract", () => {
     await silencingConsoleError(async () => {
       const res = await app.request("/reject")
       expectStatus(res, 500)
-      expect(typeof ((await res.json()) as any).error).toBe("string")
+      expect(typeof ((await res.json()) as any).error.message).toBe("string")
     })
   })
 })
@@ -298,7 +301,9 @@ describe("rate-limit contract", () => {
     expectHeader(res, "x-ratelimit-limit", "0")
     expectHeader(res, "x-ratelimit-remaining", "0")
     expectHeader(res, "retry-after", "60")
-    await expectText(res, "Too Many Requests")
+    await expectJson(res, {
+      error: { code: "too_many_requests", message: "Too Many Requests" },
+    })
   })
 
   test("rate-limit-xff-not-trusted (corrected to two requests: rotating XFF must not rotate the bucket)", async () => {
@@ -339,7 +344,7 @@ describe("csrf contract", () => {
   test("csrf-missing-token-rejected: no Origin signal fails closed", async () => {
     const res = await csrfApp().request("/submit", { method: "POST" })
     expectStatus(res, 403)
-    await expectText(res, "Forbidden")
+    await expectJson(res, { error: { code: "forbidden", message: "Forbidden" } })
   })
 
   test("csrf-origin-null-rejected", async () => {
@@ -348,7 +353,7 @@ describe("csrf contract", () => {
       headers: { Origin: "null" },
     })
     expectStatus(res, 403)
-    await expectText(res, "Forbidden")
+    await expectJson(res, { error: { code: "forbidden", message: "Forbidden" } })
   })
 
   test("csrf-safe-method-allowed, and same-origin POST passes", async () => {
@@ -394,9 +399,10 @@ describe("validate contract", () => {
     const res = await sendJson(validateApp(), "/users", { name: 123 })
     expectStatus(res, 400)
     const parsed: any = await res.json()
-    expect(parsed.error).toBe("Validation failed")
-    expect(Array.isArray(parsed.issues)).toBe(true)
-    expect(parsed.issues[0].message).toBe("name must be a string")
+    expect(parsed.error.code).toBe("validation_failed")
+    expect(parsed.error.message).toBe("Validation failed")
+    expect(Array.isArray(parsed.error.issues)).toBe(true)
+    expect(parsed.error.issues[0].message).toBe("name must be a string")
   })
 
   test("validate-valid-body", async () => {
@@ -409,8 +415,9 @@ describe("validate contract", () => {
     const res = await validateApp().request("/users", { method: "POST" })
     expectStatus(res, 400)
     const parsed: any = await res.json()
-    expect(parsed.error).toBe("Validation failed")
-    expect(Array.isArray(parsed.issues)).toBe(true)
+    expect(parsed.error.code).toBe("validation_failed")
+    expect(parsed.error.message).toBe("Validation failed")
+    expect(Array.isArray(parsed.error.issues)).toBe(true)
   })
 })
 
@@ -542,7 +549,9 @@ describe("remaining contract cases", () => {
       body: "0123456789ABCDEF",
     })
     expectStatus(res, 413)
-    await expectText(res, "Request body too large")
+    await expectJson(res, {
+      error: { code: "payload_too_large", message: "Request body too large" },
+    })
   })
 
   test("auto-head-auth-401 (corrected setup: authenticate(), not auth())", async () => {

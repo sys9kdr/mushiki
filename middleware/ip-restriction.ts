@@ -1,5 +1,6 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { errorResponse } from "./http-error.ts"
 
 export type IpRestrictionOptions = {
   /**
@@ -64,7 +65,7 @@ export function ipRestriction(options: IpRestrictionOptions = {}): Middleware {
     allowList,
     denyList,
     allowMissingIp = false,
-    onDenied = () => new Response("Forbidden", { status: 403 }),
+    onDenied = () => errorResponse(403, "Forbidden"),
   } = options
   if (typeof allowMissingIp !== "boolean") {
     throw new TypeError("ipRestriction allowMissingIp must be a boolean")

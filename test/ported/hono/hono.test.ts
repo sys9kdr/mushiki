@@ -877,7 +877,9 @@ describe("csrf, body, timeout, helmet, and methods", () => {
       body: exampleText2,
     })
     expect(tooLarge.status).toBe(413)
-    expect(await tooLarge.text()).toBe("Request body too large")
+    expect(await tooLarge.json()).toEqual({
+      error: { code: "payload_too_large", message: "Request body too large" },
+    })
   })
 
   test("timeout returns a custom timeout response and lets fast handlers pass", async () => {

@@ -62,8 +62,8 @@ Kubernetes, etc.). In particular:
 
 - Set `NODE_ENV=production` at **runtime**. Mushiki's default error handler
   reads `process.env.NODE_ENV` per request; production mode returns only
-  `{"error":"Internal server error"}` and does not include messages or
-  stacks.
+  `{"error":{"code":"internal_error","message":"Internal server error"}}`
+  and does not include messages or stacks.
 - Set `PORT`, `HOST`, secrets, and store endpoints at runtime. Do not bake
   secrets into the executable.
 - Use `--env PREFIX_*` only for explicitly public build-time values that

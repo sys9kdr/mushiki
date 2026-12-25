@@ -136,7 +136,9 @@ describe("csrf token mode", () => {
 
     const missing = await send(app, "/submit", { method: "POST" })
     expect(missing.status).toBe(403)
-    expect(await missing.text()).toBe("Forbidden")
+    expect(await missing.json()).toEqual({
+      error: { code: "forbidden", message: "Forbidden" },
+    })
     expect(missing.headers.get("x-csrf-token")).toBeNull()
     expect(hits()).toBe(1)
 

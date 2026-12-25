@@ -1,5 +1,6 @@
 import type { Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { errorResponse } from "./http-error.ts"
 
 export type AuthState<User> = { user?: User }
 
@@ -10,8 +11,7 @@ export type AuthenticateOptions = {
 
 // RFC 9110 §15.5.2: a 401 response MUST carry a WWW-Authenticate challenge.
 function defaultUnauthorized(): Response {
-  return new Response("Unauthorized", {
-    status: 401,
+  return errorResponse(401, "Unauthorized", {
     headers: { "WWW-Authenticate": "Bearer" },
   })
 }
@@ -61,7 +61,7 @@ export function authorize(
 ): Middleware<{ user?: any }> {
   const {
     unauthorized = defaultUnauthorized,
-    forbidden = () => new Response("Forbidden", { status: 403 }),
+    forbidden = () => errorResponse(403, "Forbidden"),
   } = options
 
   return markSingleNext((ctx, next) => {
@@ -151,8 +151,7 @@ export function basicAuth<User>(
   const unauthorized =
     options.unauthorized ??
     (() =>
-      new Response("Unauthorized", {
-        status: 401,
+      errorResponse(401, "Unauthorized", {
         headers: {
           "WWW-Authenticate": `Basic realm="${escapedRealm}"`,
           "Cache-Control": "no-store",
@@ -338,8 +337,7 @@ export function apiKey(
   const unauthorized =
     options.unauthorized ??
     (() =>
-      new Response("Unauthorized", {
-        status: 401,
+      errorResponse(401, "Unauthorized", {
         headers: { "Cache-Control": "no-store" },
       }))
 

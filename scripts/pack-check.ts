@@ -77,6 +77,7 @@ const SUBPATHS: Record<string, string> = {
   csrf: "csrf",
   etag: "etag",
   health: "health",
+  "http-error": "HttpError",
   helmet: "helmet",
   "idle-timeout": "idleTimeout",
   "ip-restriction": "ipRestriction",

@@ -87,6 +87,11 @@
       "bun": "./middleware/health.ts",
       "default": "./middleware/health.ts"
     },
+    "./http-error": {
+      "types": "./dist/middleware/http-error.d.ts",
+      "bun": "./middleware/http-error.ts",
+      "default": "./middleware/http-error.ts"
+    },
     "./helmet": {
       "types": "./dist/middleware/helmet.d.ts",
       "bun": "./middleware/helmet.ts",

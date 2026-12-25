@@ -91,7 +91,9 @@ describe("rate-limit oracle", () => {
       expect(res.headers.get("x-ratelimit-limit")).toBe("0")
       expect(res.headers.get("x-ratelimit-remaining")).toBe("0")
       expect(res.headers.get("x-ratelimit-reset")).toBe("5")
-      expect(await res.text()).toBe("Too Many Requests")
+      expect(await res.json()).toEqual({
+        error: { code: "too_many_requests", message: "Too Many Requests" },
+      })
     })
   })
 

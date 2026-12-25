@@ -64,8 +64,11 @@ describe("validate", () => {
         body: JSON.stringify({ name: "", age: -1 }),
       })
       expect(res.status).toBe(400)
-      const body = (await res.json()) as { issues: { message: string }[] }
-      expect(body.issues.length).toBeGreaterThan(0)
+      const body = (await res.json()) as {
+        error: { code: string; message: string; issues: { message: string }[] }
+      }
+      expect(body.error.code).toBe("validation_failed")
+      expect(body.error.issues.length).toBeGreaterThan(0)
     })
   })
 

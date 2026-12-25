@@ -560,7 +560,9 @@ describe("proxy", () => {
     const ctx = testContext()
     const res = await proxy(ctx, "http://127.0.0.1:1/unreachable")
     expect(res.status).toBe(502)
-    expect(await res.text()).toBe("Bad Gateway")
+    expect(await res.json()).toEqual({
+      error: { code: "bad_gateway", message: "Bad Gateway" },
+    })
     expect(res.headers.get("cache-control")).toBe("no-store")
 
     const custom = await proxy("http://127.0.0.1:1/", {
@@ -587,13 +589,17 @@ describe("proxy", () => {
       },
     })
     expect(fallback.status).toBe(501)
-    expect(await fallback.text()).toBe("Bad Gateway")
+    expect(await fallback.json()).toEqual({
+      error: { code: "not_implemented", message: "Bad Gateway" },
+    })
 
     const invalid = await proxy("http://127.0.0.1:1/", {
       onError: () => ({}) as unknown as Response,
     })
     expect(invalid.status).toBe(502)
-    expect(await invalid.text()).toBe("Bad Gateway")
+    expect(await invalid.json()).toEqual({
+      error: { code: "bad_gateway", message: "Bad Gateway" },
+    })
   })
 
   test("strips hop-by-hop response headers returned by a custom fetch", async () => {
@@ -645,7 +651,9 @@ describe("proxy", () => {
       async (up) => {
         const res = await proxy(`${up.baseUrl}/slow`, { timeoutMs: 40 })
         expect(res.status).toBe(504)
-        expect(await res.text()).toBe("Gateway Timeout")
+        expect(await res.json()).toEqual({
+          error: { code: "gateway_timeout", message: "Gateway Timeout" },
+        })
         expect(res.headers.get("cache-control")).toBe("no-store")
         const winner = await Promise.race([
           aborted.then(() => "aborted"),
@@ -675,7 +683,9 @@ describe("proxy", () => {
           },
         })
         expect(fallback.status).toBe(504)
-        expect(await fallback.text()).toBe("Gateway Timeout")
+        expect(await fallback.json()).toEqual({
+          error: { code: "gateway_timeout", message: "Gateway Timeout" },
+        })
       },
     )
   })
@@ -700,7 +710,9 @@ describe("proxy", () => {
         controller.abort()
         const res = await pending
         expect(res.status).toBe(499)
-        expect(await res.text()).toBe("Client Closed Request")
+        expect(await res.json()).toEqual({
+          error: { code: "client_closed_request", message: "Client Closed Request" },
+        })
         const winner = await Promise.race([
           aborted.then(() => "aborted"),
           new Promise<string>((resolve) => setTimeout(() => resolve("timeout"), 1000)),
@@ -1053,7 +1065,9 @@ describe("proxyMiddleware", () => {
           req: new Request("http://public.example/other"),
         })
         expect(notFound.response.status).toBe(404)
-        expect(await notFound.response.text()).toBe("Not Found")
+        expect(await notFound.response.json()).toEqual({
+          error: { code: "not_found", message: "Not Found" },
+        })
 
         const strictResolver = proxyMiddleware({
           target: () => undefined,
@@ -1133,7 +1147,9 @@ describe("proxyMiddleware", () => {
           req: new Request("http://public.example/api/42"),
         })
         expect(denied.response.status).toBe(403)
-        expect(await denied.response.text()).toBe("Forbidden")
+        expect(await denied.response.json()).toEqual({
+          error: { code: "forbidden", message: "Forbidden" },
+        })
         expect(denied.response.headers.get("cache-control")).toBe("no-store")
 
         const regexMw = proxyMiddleware({

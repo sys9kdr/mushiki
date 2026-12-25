@@ -1,5 +1,6 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { errorResponse } from "./http-error.ts"
 
 export interface StandardSchemaV1<Input = unknown, Output = Input> {
   readonly "~standard": {
@@ -113,10 +114,10 @@ function finish<State>(
       }
       return response
     }
-    return Response.json(
-      { error: "Validation failed", issues },
-      { status: 400 },
-    )
+    return errorResponse(400, "Validation failed", {
+      code: "validation_failed",
+      issues,
+    })
   }
 
   ;(ctx.state as Record<string, unknown>)[stateKey] = (result as { value: unknown }).value

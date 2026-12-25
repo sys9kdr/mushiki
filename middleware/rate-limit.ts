@@ -1,5 +1,6 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { errorResponse } from "./http-error.ts"
 
 export type RateLimitBucket = { count: number; resetAt: number }
 
@@ -106,7 +107,7 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
     prefix = "",
     skip,
     store = memoryStore(),
-    onLimit = () => new Response("Too Many Requests", { status: 429 }),
+    onLimit = () => errorResponse(429, "Too Many Requests"),
   } = options
   const key =
     options.key ??

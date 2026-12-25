@@ -24,7 +24,9 @@ describe("authenticate boundary and spec compliance", () => {
     const res = await mw(makeCtx() as any, ok)
     expect(res.status).toBe(401)
     expect(res.headers.get("WWW-Authenticate")).toBe("Bearer")
-    expect(await res.text()).toBe("Unauthorized")
+    expect(await res.json()).toEqual({
+      error: { code: "unauthorized", message: "Unauthorized" },
+    })
   })
 
   test("does not call verify when the token is missing", async () => {
@@ -201,7 +203,9 @@ describe("authorize boundary and spec compliance", () => {
       },
     )
     expect(res.status).toBe(403)
-    expect(await res.text()).toBe("Forbidden")
+    expect(await res.json()).toEqual({
+      error: { code: "forbidden", message: "Forbidden" },
+    })
     expect(nextCalled).toBe(0)
   })
 
@@ -440,7 +444,9 @@ describe("authorize adversarial and failure paths", () => {
     })
     expect(res.status).toBe(401)
     expect(res.headers.get("WWW-Authenticate")).toBe("Bearer")
-    expect(await res.text()).toBe("Unauthorized")
+    expect(await res.json()).toEqual({
+      error: { code: "unauthorized", message: "Unauthorized" },
+    })
     expect(checkCalls).toBe(0)
     expect(nextCalls).toBe(0)
   })

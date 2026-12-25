@@ -1,5 +1,6 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { errorResponse } from "./http-error.ts"
 
 export type OverloadGuardOptions = {
   /** Maximum concurrently running guarded requests. */
@@ -77,8 +78,7 @@ export function createOverloadGuard(options: OverloadGuardOptions): OverloadGuar
   const queue: Waiter[] = []
 
   const overloadResponse = (): Response =>
-    new Response("Service Unavailable", {
-      status: 503,
+    errorResponse(503, "Service Unavailable", {
       headers: {
         "retry-after": String(retryAfterSeconds),
         "cache-control": "no-store",

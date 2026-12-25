@@ -246,7 +246,10 @@ async function exerciseBinary(
     assert(boom.status === 500, `boom status ${boom.status}`)
     const boomBody = JSON.parse(boom.text) as Record<string, unknown>
     assert(
-      JSON.stringify(boomBody) === JSON.stringify({ error: "Internal server error" }),
+      JSON.stringify(boomBody) ===
+        JSON.stringify({
+          error: { code: "internal_error", message: "Internal server error" },
+        }),
       `production error envelope leaked details: ${boom.text}`,
     )
     assert(!boom.text.includes("aot-secret-error"), "production error response leaked message")

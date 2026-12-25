@@ -67,7 +67,9 @@ describe("basicAuth", () => {
       expect(res.status).toBe(401)
       expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="Restricted"')
       expect(res.headers.get("Cache-Control")).toBe("no-store")
-      expect(await res.text()).toBe("Unauthorized")
+      expect(await res.json()).toEqual({
+        error: { code: "unauthorized", message: "Unauthorized" },
+      })
       expect(nextCalls).toBe(0)
       expect(ctx.state.user).toBeUndefined()
     }
@@ -239,7 +241,9 @@ describe("apiKey", () => {
       expect(res.headers.get("WWW-Authenticate")).toBeNull()
       expect(res.headers.get("Cache-Control")).toBe("no-store")
       const body = await res.text()
-      expect(body).toBe("Unauthorized")
+      expect(JSON.parse(body)).toEqual({
+        error: { code: "unauthorized", message: "Unauthorized" },
+      })
       expect(body).not.toContain("secret-key")
       expect(nextCalls).toBe(0)
       expect(ctx.state.user).toBeUndefined()

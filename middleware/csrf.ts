@@ -1,5 +1,6 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { errorResponse } from "./http-error.ts"
 
 export type CsrfMode = "origin" | "token" | "both"
 
@@ -195,7 +196,7 @@ export function csrf(options: CsrfOptions = {}): Middleware {
     allowedOrigins = [],
     allowMissingOrigin = false,
     allowSameSite = false,
-    onForbidden = () => new Response("Forbidden", { status: 403 }),
+    onForbidden = () => errorResponse(403, "Forbidden"),
   } = options
 
   if (!Array.isArray(allowedOrigins)) {

@@ -542,8 +542,9 @@ describe("ported Elysia error handling", () => {
       const response = await app.request("/")
       expect(response.status).toBe(500)
       expect(response.headers.get("content-type")).toContain("application/json")
-      const body = (await response.json()) as { error: string }
-      expect(body.error).toBe(
+      const body = (await response.json()) as { error: { code: string; message: string } }
+      expect(body.error.code).toBe("internal_error")
+      expect(body.error.message).toBe(
         process.env.NODE_ENV === "production" ? "Internal server error" : "a",
       )
     } finally {

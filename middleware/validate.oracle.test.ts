@@ -112,7 +112,9 @@ describe("validate oracle", () => {
     })
     expect(res.status).toBe(400)
     expect(called).toBe(false)
-    expect(await res.json()).toEqual({ error: "Validation failed", issues: [] })
+    expect(await res.json()).toEqual({
+      error: { code: "validation_failed", message: "Validation failed", issues: [] },
+    })
   })
 
   test("explicit issues: undefined is treated as success", async () => {
@@ -320,8 +322,11 @@ describe("validate oracle", () => {
     const res = await invoke(mw, makeCtx())
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({
-      error: "Validation failed",
-      issues: [{ message: "async fail" }],
+      error: {
+        code: "validation_failed",
+        message: "Validation failed",
+        issues: [{ message: "async fail" }],
+      },
     })
   })
 
