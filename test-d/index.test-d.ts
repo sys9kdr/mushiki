@@ -62,6 +62,7 @@ import {
   type CsrfTokenSource,
   type EtagDigest,
   type EtagOptions,
+  type FallbackHandler,
   type Handler,
   type IpRestrictionOptions,
   type JwtClaims,
@@ -194,6 +195,45 @@ app.onError((err: unknown, ctx) => {
 // @ts-expect-error onError return type must be Response or Promise<Response>
 app.onError(() => "bad")
 
+// notFound receives the typed context (state, params, route, request).
+app.notFound((req, ctx) => {
+  const count: number = ctx.state.count
+  const route: string | undefined = ctx.route
+  const params: Record<string, string> = ctx.params
+  const url: string = req.url
+  const sameReq: Request = ctx.req
+  void count
+  void route
+  void params
+  void url
+  void sameReq
+  return new Response()
+})
+
+// Unknown state fields are rejected in the fallback too.
+app.notFound((_req, ctx) => {
+  // @ts-expect-error unknown state field
+  ctx.state.missing
+  return new Response()
+})
+
+// Legacy one-argument callbacks remain assignable.
+app.notFound((req) => new Response(req.method))
+
+// FallbackHandler is generic over App state and supports both shapes.
+const typedFallback: FallbackHandler<{ count: number }> = (req, ctx) => {
+  const count: number = ctx.state.count
+  void count
+  return new Response(req.url)
+}
+const legacyFallback: FallbackHandler = (req) => new Response(req.url)
+void typedFallback
+void legacyFallback
+
+// notFound must return a Response or Promise<Response>.
+// @ts-expect-error notFound return type must be Response or Promise<Response>
+app.notFound(() => "bad")
+
 // Plugin receives the typed app.
 app.plugin((pluginApp) => {
   pluginApp.get("/plugin", (ctx) => {
@@ -224,6 +264,15 @@ widened.get("/me", (ctx) => {
 app.get("/not-widened", (ctx) => {
   // @ts-expect-error user only exists after authenticate() widens the state
   ctx.state.user
+  return new Response()
+})
+
+// State widening applies to notFound on the widened app.
+widened.notFound((_req, ctx) => {
+  const count: number = ctx.state.count
+  const name: string | undefined = ctx.state.user?.name
+  void count
+  void name
   return new Response()
 })
 

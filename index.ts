@@ -76,9 +76,14 @@ export type ErrorHandler<State = {}> = (
   ctx?: Context<State>,
 ) => Response | Promise<Response>
 
-export type FallbackHandler = (
+/**
+ * Receives the unmatched request and its context (after global and
+ * path-scoped middleware have run, with `ctx.state` populated and
+ * `ctx.route` undefined). One-argument callbacks remain valid.
+ */
+export type FallbackHandler<State = {}> = (
   req: Request,
-  server?: Bun.Server<any>,
+  ctx: Context<State>,
 ) => Response | Promise<Response>
 
 /** Initial per-request state: a value (shallow-cloned per request) or a factory. */
@@ -198,7 +203,7 @@ export class App<State = {}> {
   private routes: Route<State>[] = []
   private middlewares: MiddlewareEntry<State>[] = []
   private errorHandler: ErrorHandler<State> = defaultErrorHandler
-  private fallback?: FallbackHandler
+  private fallback?: FallbackHandler<State>
   private wsHandler?: Bun.WebSocketHandler<any>
   private startHooks: LifecycleHook[] = []
   private shutdownHooks: ShutdownHook[] = []
@@ -459,7 +464,13 @@ export class App<State = {}> {
     return this
   }
 
-  notFound(handler: FallbackHandler): this {
+  /**
+   * Set the 404 fallback. The handler receives `(req, ctx)` with middleware
+   * state, params, and the original Request; legacy `(req) => Response`
+   * callbacks keep working. The fallback runs after global and path-scoped
+   * middleware, so auth still short-circuits unmatched paths before it runs.
+   */
+  notFound(handler: FallbackHandler<State>): this {
     assertFunction(handler, "notFound handler")
     this.fallback = handler
     this.requestPlan = undefined
@@ -762,7 +773,7 @@ export class App<State = {}> {
     const fetch = wrapRoute(
       compose(
         (ctx: Context<State>) =>
-          fallback ? fallback(ctx.req, ctx.server) : new Response("Not Found", { status: 404 }),
+          fallback ? fallback(ctx.req, ctx) : new Response("Not Found", { status: 404 }),
         fetchChain,
         handleError,
         this.initialState,
