@@ -92,6 +92,11 @@
       "bun": "./middleware/rate-limit.ts",
       "default": "./middleware/rate-limit.ts"
     },
+    "./server-timing": {
+      "types": "./dist/middleware/server-timing.d.ts",
+      "bun": "./middleware/server-timing.ts",
+      "default": "./middleware/server-timing.ts"
+    },
     "./session": {
       "types": "./dist/middleware/session.d.ts",
       "bun": "./middleware/session.ts",
