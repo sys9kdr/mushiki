@@ -42,7 +42,7 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`), plus the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, plus the `withHeaders` helper at `mushiki/headers`), and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ---
 
@@ -212,7 +212,7 @@ Mushiki's job is to prepare the handlers and configuration.
 
 > **If Bun can do it, Mushiki should use Bun.**
 
-Route handlers can also be Bun-native static values (`Response`, `Bun.file()`, HTML bundles, and `{ dir }` directory routes). With no middleware they pass through untouched (zero-copy / HMR / native directory serving); with middleware, `Response`/`BunFile` are wrapped so the chain still runs, and directory routes use the JS fallback:
+Route handlers can also be Bun-native static values (`Response`, `Bun.file()`, HTML bundles, and `{ dir }` directory routes). With no middleware and no finalize hooks they pass through untouched (zero-copy / HMR / native directory serving); with middleware or `app.finalize()`/`app.responseHeaders()`, `Response`/`BunFile`/directory routes are wrapped so the chain/finalizer still runs (static `HTMLBundle` routes cannot be wrapped and throw, like middleware-wrapped HTML bundles):
 
 ```ts
 import { staticDir } from "mushiki"
@@ -541,6 +541,29 @@ app.use((ctx, next) => {
 
 `timeout(ms)` narrows `ctx.signal` for downstream handlers via `next({ ...ctx, signal })`; `state.signal` remains available for backwards compatibility. Only the timeout timer produces `408` — client aborts and shutdown do not.
 
+### Response finalize
+
+`app.finalize((ctx, response) => ...)` registers a response finalizer that runs exactly once on every response exit: routes, the `notFound`/fetch fallback, `onError` responses (including the default `500` fallback when `onError` throws), automatic `HEAD`/`OPTIONS`, static routes, and `app.request()`. Finalizers run after all middleware post-processing and before lifecycle finalization, so `createMetrics()` records the final status, `onFinish`/`onClose` see the final response, and error responses still receive `Cache-Control: no-store`. A finalizer may mutate the response and return `undefined`, or return a replacement `Response` (sync or async); finalizers run in registration order and later ones see earlier replacements.
+
+```ts
+import { withHeaders } from "mushiki"
+
+app.finalize((ctx, res) =>
+  withHeaders(res, {
+    "x-request-id": ctx.state.requestId ?? "",
+    "x-content-type-options": "nosniff",
+  }),
+)
+
+// Sugar for header patches (static, or per-request/async callback):
+app.responseHeaders({ "x-app": "mushiki" })
+app.responseHeaders((ctx) => ({ "x-path": new URL(ctx.req.url).pathname }))
+```
+
+If a finalizer throws, rejects, or returns a non-`Response`, Mushiki logs the failure with `console.error`, does **not** re-enter `onError` or run remaining finalizers, and returns a bare plain-text `500` with `Cache-Control: no-store`.
+
+`withHeaders(response, patch)` (also `mushiki/headers`) applies a header patch in place when the response headers are mutable, or rebuilds the `Response` around the same body/status/statusText when headers are immutable — never `Response.clone()`/`body.tee()`. `patch` accepts a `Headers` instance, an array of `[name, value]` pairs, or a plain object whose values are strings, string arrays, or `null`/`undefined` to delete a header. Existing and patch-provided multiple `Set-Cookie` headers are preserved (patch cookies are appended). For `204`/`304` responses, body headers (`Content-Length`, `Content-Type`, `Content-Encoding`, `Transfer-Encoding`, `Content-Range`, `Content-MD5`, `Digest`) are skipped so a patch cannot add a body-forbidden header.
+
 The `health()` plugin turns the readiness signal into an endpoint:
 
 ```ts
@@ -592,7 +615,7 @@ app.onError((error, ctx) =>
 )
 ```
 
-If the custom handler itself throws, rejects, or returns a non-`Response`, Mushiki falls back to the default `500` instead of leaking Bun's HTML error page.
+If the custom handler itself throws, rejects, or returns a non-`Response`, Mushiki falls back to the default `500` instead of leaking Bun's HTML error page. Error responses still pass through `app.finalize()`/`app.responseHeaders()` (and helmet's finalizer hook), so cross-cutting headers can cover error paths; if a finalizer itself throws, Mushiki logs it and returns a bare `500` without re-entering `onError`.
 
 ---
 
@@ -832,7 +855,7 @@ app.use(body())
 
 `cors()` supports `origin` (string, `RegExp`, array, `true` to reflect, or a function), `methods`, `allowedHeaders`, `exposedHeaders`, `credentials`, and `maxAge`. Preflight (`OPTIONS`) requests are short-circuited with a `204`. `credentials: true` requires an explicit origin policy (allowlist, `true`, or a function) — combining it with the default `origin: "*"` throws instead of silently reflecting every origin. Anchor `RegExp` origins yourself (e.g. `/^https:\/\/app\.example\.com$/`); they are matched with `test()` as written.
 
-`helmet()` sets security headers like `Content-Security-Policy`, `Permissions-Policy` (camera/microphone/geolocation/payment/usb and similar disabled by default; `permissionsPolicy: { camera: ["self"] }` to allow, `false` to drop the header), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `Strict-Transport-Security`, with options to tweak or disable each one. `crossOriginEmbedderPolicy` accepts `true`/`"require-corp"` or `"credentialless"`. A header a handler sets explicitly wins over the helmet default. Headers are applied to responses the downstream chain returns; if the chain throws, the error handler's `500` response does not pass back through `helmet()`.
+`helmet()` sets security headers like `Content-Security-Policy`, `Permissions-Policy` (camera/microphone/geolocation/payment/usb and similar disabled by default; `permissionsPolicy: { camera: ["self"] }` to allow, `false` to drop the header), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `Strict-Transport-Security`, with options to tweak or disable each one. `crossOriginEmbedderPolicy` accepts `true`/`"require-corp"` or `"credentialless"`. A header a handler sets explicitly wins over the helmet default. `helmet()` now also registers a response finalizer, so `app.use(helmet())` (and scoped/route-level use) covers `404`/`notFound` and error responses — including `500` from a thrown handler or `onError` fallback — not just responses returned through the middleware chain. This is a behavior change from earlier versions where errors bypassed helmet; explicit handler/error-handler headers still win.
 
 `logger()` writes one JSON line per request (method, path, status, duration, request ID) and adds a `x-request-id` header to the response. An incoming request ID is forwarded when it is a plausible ID (non-empty, printable, at most 256 chars); otherwise a UUID is generated. When the chain throws, the error is rethrown for the error handler, so that `500` response carries no `x-request-id` header (the log entry does).
 

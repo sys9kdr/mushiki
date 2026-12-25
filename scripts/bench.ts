@@ -48,6 +48,7 @@ import {
   session,
   setCookie,
   setMetric,
+  withHeaders,
   type RouteHandler,
   type ServeConfig,
 } from "../index.ts"
@@ -306,6 +307,24 @@ const SCENARIOS: Scenario[] = [
           const res = await dispatch(req("/helmet"))
           assert(res.headers.get("content-security-policy"), "helmet sets a CSP")
           assert(!res.headers.has("x-powered-by"), "helmet removes X-Powered-By")
+        },
+      }
+    },
+  },
+  {
+    id: "finalize-response-headers",
+    name: "Response finalize + withHeaders dispatch overhead",
+    expectStatus: 200,
+    setup: async () => {
+      const app = createApp()
+        .finalize((_ctx, res) => withHeaders(res, { "x-finalized": "1" }))
+        .get("/finalized", () => new Response("ok"))
+      return {
+        dispatch: dispatchFor(app),
+        makeRequest: () => req("/finalized"),
+        verify: async (dispatch) => {
+          const res = await dispatch(req("/finalized"))
+          assert(res.headers.get("x-finalized") === "1", "finalize header is present")
         },
       }
     },

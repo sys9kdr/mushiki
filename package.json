@@ -82,6 +82,11 @@
       "bun": "./middleware/etag.ts",
       "default": "./middleware/etag.ts"
     },
+    "./headers": {
+      "types": "./dist/middleware/headers.d.ts",
+      "bun": "./middleware/headers.ts",
+      "default": "./middleware/headers.ts"
+    },
     "./health": {
       "types": "./dist/middleware/health.d.ts",
       "bun": "./middleware/health.ts",

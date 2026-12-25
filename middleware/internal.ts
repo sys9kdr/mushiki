@@ -1,4 +1,4 @@
-import type { Middleware } from "../index.ts"
+import type { Context, Middleware } from "../index.ts"
 
 /**
  * Internal marker for built-in middleware that is guaranteed to call
@@ -26,4 +26,31 @@ export function markAllowDuringDrain<T extends Function>(fn: T): T {
 
 export function isAllowDuringDrain(fn: unknown): boolean {
   return typeof fn === "function" && (fn as any)[ALLOW_DURING_DRAIN] === true
+}
+
+/**
+ * Optional response-finalizer metadata attached to built-in middleware.
+ * `app.use()`/route registration reads it so middleware such as helmet can
+ * also cover responses that never return through the middleware chain
+ * (notFound, thrown handler errors, and the default error handler).
+ */
+export type MiddlewareFinalizeHook = (
+  ctx: Context<any>,
+  response: Response,
+) => Response | void
+
+export const FINALIZE_HOOK = Symbol.for("mushiki.finalizeHook")
+
+export function markFinalizeHook<T extends Middleware<any>>(
+  middleware: T,
+  hook: MiddlewareFinalizeHook,
+): T {
+  Object.defineProperty(middleware, FINALIZE_HOOK, { value: hook })
+  return middleware
+}
+
+export function getFinalizeHook(middleware: unknown): MiddlewareFinalizeHook | undefined {
+  if (typeof middleware !== "function") return undefined
+  const hook = (middleware as any)[FINALIZE_HOOK]
+  return typeof hook === "function" ? hook : undefined
 }

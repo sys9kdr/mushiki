@@ -39,6 +39,7 @@ import {
   sse,
   startTime,
   verifyJwt,
+  withHeaders,
   wrapTime,
   type ApiKeyUser,
   type App,
@@ -62,7 +63,10 @@ import {
   type CsrfTokenSource,
   type EtagDigest,
   type EtagOptions,
+  type FinalizeHandler,
   type Handler,
+  type HeaderPatch,
+  type HeaderPatchValue,
   type IpRestrictionOptions,
   type JwtClaims,
   type JwtVerifier,
@@ -78,6 +82,7 @@ import {
   type ProxyMiddlewareOptions,
   type ProxyTarget,
   type RawBodyState,
+  type ResponseHeadersPatch,
   type ServeConfig,
   type ServerTimingOptions,
   type StaticDirOptions,
@@ -193,6 +198,54 @@ app.onError((err: unknown, ctx) => {
 // onError must return a Response or Promise<Response>.
 // @ts-expect-error onError return type must be Response or Promise<Response>
 app.onError(() => "bad")
+
+// --- response finalize / withHeaders ---------------------------------------
+
+const finalizer: FinalizeHandler<{ count: number }> = (ctx, response) => {
+  const count: number = ctx.state.count
+  return withHeaders(response, { "x-count": String(count) })
+}
+app.finalize(finalizer)
+app.finalize((ctx, response) => {
+  const count: number = ctx.state.count
+  void count
+  response.headers.set("x-mutated", "1")
+})
+app.finalize(async (_ctx, response) => response)
+app.finalize(() => undefined)
+// @ts-expect-error finalize requires a function
+app.finalize(123)
+// @ts-expect-error finalize must return a Response, void, or a promise of them
+app.finalize(() => "bad")
+
+const patch: HeaderPatch = { "x-a": "1", "x-b": null, "x-c": ["1", "2"] }
+const patchValue: HeaderPatchValue = ["1", "2"]
+void patchValue
+const responseHeadersPatch: ResponseHeadersPatch<{ count: number }> = (ctx) => ({
+  "x-count": String(ctx.state.count),
+})
+app.responseHeaders(patch)
+app.responseHeaders([["x-a", "1"]])
+app.responseHeaders(new Headers({ "x-a": "1" }))
+app.responseHeaders(responseHeadersPatch)
+app.responseHeaders(async (ctx, response) => {
+  const count: number = ctx.state.count
+  const status: number = response.status
+  void status
+  return { "x-count": String(count) }
+})
+// @ts-expect-error responseHeaders patch must be HeadersInit-like or a callback
+app.responseHeaders(123)
+// @ts-expect-error responseHeaders callback must return a patch
+app.responseHeaders(() => 123)
+
+const patched: Response = withHeaders(new Response("ok"), { "x-a": "1" })
+void patched
+withHeaders(new Response("ok"), [["set-cookie", "a=1"]])
+withHeaders(new Response("ok"), new Headers({ "x-a": "1" }))
+withHeaders(new Response("ok"), { "x-del": undefined })
+// @ts-expect-error header patch value must be string, string[], null, or undefined
+withHeaders(new Response("ok"), { "x-a": 1 })
 
 // Plugin receives the typed app.
 app.plugin((pluginApp) => {

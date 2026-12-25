@@ -1,5 +1,5 @@
 import type { Middleware } from "../index.ts"
-import { markSingleNext } from "./internal.ts"
+import { markFinalizeHook, markSingleNext } from "./internal.ts"
 
 export type HelmetOptions = {
   contentSecurityPolicy?: boolean | { directives?: Record<string, string[] | false> }
@@ -192,7 +192,17 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   checkBoolean("xXssProtection", xXssProtection)
   if (xXssProtection) toSet.push(["x-xss-protection", "0"])
 
+  const needsApply = (response: Response): boolean => {
+    const headers = response.headers
+    if (xPoweredBy && headers.has("x-powered-by")) return true
+    for (const [name] of toSet) {
+      if (!headers.has(name)) return true
+    }
+    return false
+  }
+
   const apply = (response: Response): Response => {
+    if (!needsApply(response)) return response
     // Response.error() (status 0) and other out-of-range statuses cannot be
     // passed to the Response constructor; fall back to mutating in place.
     if (response.status < 200 || response.status > 599) {
@@ -217,11 +227,14 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     return out
   }
 
-  return markSingleNext((ctx, next) => {
+  const middleware = markSingleNext((ctx, next) => {
     const out = next(ctx)
     if (out instanceof Promise) return out.then(apply)
     return apply(out)
   })
+  // Register a finalizer hook so `app.use(helmet())` also covers responses
+  // that never return through the middleware chain (errors, notFound).
+  return markFinalizeHook(middleware, (_ctx, response) => apply(response))
 }
 
 function checkBoolean(name: string, value: unknown) {

@@ -1,4 +1,5 @@
 import {
+  getFinalizeHook,
   isAllowDuringDrain,
   isSingleNext,
   markSingleNext,
@@ -9,11 +10,18 @@ import {
   finishRouteResponse,
   LIFECYCLE_EPOCH,
   LIFECYCLE_RUNTIME,
+  runAppFinalizers,
   signalForContext,
+  type FinalizeHandler,
   type LifecycleRuntime,
   type RequestScope,
   type WaitUntilErrorHandler,
 } from "./middleware/lifecycle.ts"
+import {
+  validateHeaderPatch,
+  withHeaders,
+  type HeaderPatch,
+} from "./middleware/headers.ts"
 import {
   CronScheduler,
   type CronErrorHandler,
@@ -75,6 +83,13 @@ export type ErrorHandler<State = {}> = (
   error: unknown,
   ctx?: Context<State>,
 ) => Response | Promise<Response>
+
+export type ResponseHeadersPatch<State = {}> =
+  | HeaderPatch
+  | ((
+      ctx: Context<State>,
+      response: Response,
+    ) => HeaderPatch | Promise<HeaderPatch>)
 
 export type FallbackHandler = (
   req: Request,
@@ -171,6 +186,7 @@ type Route<State> = {
   path: string
   methods: Method[]
   middlewares: Middleware<State>[]
+  finalizers: FinalizeHandler<State>[]
   handler: Handler<State> | StaticRouteValue
 }
 
@@ -197,6 +213,7 @@ const defaultErrorHandler: ErrorHandler<any> = (error, _ctx) => {
 export class App<State = {}> {
   private routes: Route<State>[] = []
   private middlewares: MiddlewareEntry<State>[] = []
+  private responseFinalizers: FinalizeHandler<State>[] = []
   private errorHandler: ErrorHandler<State> = defaultErrorHandler
   private fallback?: FallbackHandler
   private wsHandler?: Bun.WebSocketHandler<any>
@@ -369,15 +386,71 @@ export class App<State = {}> {
       for (const middleware of middlewares) {
         assertFunction(middleware, "middleware")
         this.middlewares.push({ scope: normalized, fn: middleware })
+        this.attachMiddlewareFinalizer(middleware, normalized)
       }
     } else {
       const all = [scope, ...middlewares]
       for (const middleware of all) {
         assertFunction(middleware, "middleware")
         this.middlewares.push({ fn: middleware })
+        this.attachMiddlewareFinalizer(middleware)
       }
     }
     return this
+  }
+
+  private attachMiddlewareFinalizer(
+    middleware: Middleware<any>,
+    scope?: string,
+  ): void {
+    const hook = getFinalizeHook(middleware)
+    if (!hook) return
+    if (scope === undefined || scope === "/") {
+      this.responseFinalizers.push(hook as FinalizeHandler<State>)
+      return
+    }
+    const scopePrefix = scope + "/"
+    this.responseFinalizers.push((ctx, response) =>
+      inScopePath(scope, pathnameOf(ctx), scopePrefix) ? hook(ctx, response) : response,
+    )
+  }
+
+  /**
+   * Register a response finalizer that runs exactly once on every response
+   * exit (routes, notFound/fetch fallback, error responses, auto HEAD/OPTIONS,
+   * static routes, and `app.request()`). It receives the request context and
+   * the final Response, and may mutate the response and return undefined or
+   * return a replacement Response (sync or async). Finalizers run in
+   * registration order before lifecycle finalizers (so metrics records the
+   * final status) and after all middleware post-processing.
+   *
+   * If a finalizer throws, rejects, or returns a non-Response, the error is
+   * logged with `console.error`, `onError` is not re-entered, remaining
+   * finalizers are skipped, and a bare plain-text `500` (with
+   * `Cache-Control: no-store`) is returned.
+   */
+  finalize(handler: FinalizeHandler<State>): this {
+    assertFunction(handler, "finalize handler")
+    this.responseFinalizers.push(handler)
+    this.requestPlan = undefined
+    return this
+  }
+
+  /**
+   * Sugar for `app.finalize()`: apply a header patch (the same forms as
+   * `withHeaders(response, patch)`) to every response, including error and
+   * notFound responses. Pass a callback `(ctx, response) => patch` for
+   * per-request or async headers.
+   */
+  responseHeaders(patch: ResponseHeadersPatch<State>): this {
+    if (typeof patch === "function") {
+      return this.finalize(async (ctx, response) => {
+        const resolved = await patch(ctx, response)
+        return withHeaders(response, resolved)
+      })
+    }
+    validateHeaderPatch(patch)
+    return this.finalize((_ctx, response) => withHeaders(response, patch))
   }
 
   get(path: string, ...args: RouteArgs<State>): this
@@ -667,6 +740,8 @@ export class App<State = {}> {
     const wsHandler = this.wsHandler
     const handleError = makeErrorHandler(errorHandler)
     const lifecycle = this.lifecycle
+    const appFinalizers =
+      this.responseFinalizers.length > 0 ? this.responseFinalizers.slice() : undefined
     const routes: Routes = {}
     const info = new Map<
       string,
@@ -674,6 +749,7 @@ export class App<State = {}> {
         chain: Middleware<State>[]
         getValue?: RouteHandler | StaticRouteValue
         routeMiddlewares: Middleware<State>[]
+        routeFinalizers: FinalizeHandler<State>[]
         cloneParams: boolean
       }
     >()
@@ -696,6 +772,7 @@ export class App<State = {}> {
         pathInfo = {
           chain,
           routeMiddlewares: [],
+          routeFinalizers: [],
           cloneParams: route.path.includes(":"),
         }
         info.set(route.path, pathInfo)
@@ -704,6 +781,11 @@ export class App<State = {}> {
       for (const middleware of route.middlewares) {
         if (!pathInfo.routeMiddlewares.includes(middleware)) {
           pathInfo.routeMiddlewares.push(middleware)
+        }
+      }
+      for (const finalizer of route.finalizers) {
+        if (!pathInfo.routeFinalizers.includes(finalizer)) {
+          pathInfo.routeFinalizers.push(finalizer)
         }
       }
 
@@ -716,6 +798,7 @@ export class App<State = {}> {
         pathInfo.cloneParams,
         route.path,
         lifecycle,
+        combineFinalizers(appFinalizers, route.finalizers),
       )
       const entry = (routes[route.path] ??= {})
       for (const method of route.methods) {
@@ -747,6 +830,8 @@ export class App<State = {}> {
           ),
           path,
           lifecycle,
+          false,
+          combineFinalizers(appFinalizers, pathInfo.routeFinalizers),
         )
       }
     }
@@ -771,11 +856,23 @@ export class App<State = {}> {
       ),
       undefined,
       lifecycle,
+      false,
+      appFinalizers,
     )
 
     const base: ServeConfigWithoutWebSocket = {
       routes,
-      error: (error) => handleError(error),
+      error: (error) => {
+        const response = handleError(error)
+        if (appFinalizers === undefined || appFinalizers.length === 0) return response
+        const finalize = (res: Response) =>
+          runAppFinalizers(
+            appFinalizers,
+            makeDrainContext(new Request("http://localhost/"), undefined, undefined),
+            res,
+          )
+        return response instanceof Promise ? response.then(finalize) : finalize(response)
+      },
       fetch,
     }
 
@@ -835,7 +932,16 @@ export class App<State = {}> {
       this.requestPlan = plan
     }
     const { routes, fetch } = plan
-    if (this.rejectingRequests) return drainResponse()
+    if (this.rejectingRequests) {
+      const response = drainResponse()
+      const finalizers = this.responseFinalizers
+      if (finalizers.length === 0) return response
+      return runAppFinalizers(
+        finalizers.slice(),
+        makeDrainContext(req, undefined, undefined),
+        response,
+      )
+    }
     let pathname: string
     try {
       pathname = new URL(req.url).pathname
@@ -875,7 +981,12 @@ export class App<State = {}> {
       throw new TypeError(`static directory route ${path} must end with "/*"`)
     }
     const middlewares = args.slice(0, -1) as Middleware<State>[]
-    this.routes.push({ path, methods, handler, middlewares })
+    const finalizers: FinalizeHandler<State>[] = []
+    for (const middleware of middlewares) {
+      const hook = getFinalizeHook(middleware)
+      if (hook) finalizers.push(hook as FinalizeHandler<State>)
+    }
+    this.routes.push({ path, methods, handler, middlewares, finalizers })
     this.requestPlan = undefined
     return this
   }
@@ -922,6 +1033,7 @@ type ComposedHandler = (
   server?: Bun.Server<any>,
   runtime?: LifecycleRuntime,
   epoch?: number,
+  onContext?: (ctx: Context<any>) => void,
 ) => Response | Promise<Response>
 
 function compose<State>(
@@ -934,7 +1046,7 @@ function compose<State>(
 ): RouteHandler {
   if (chain.length === 0) {
     const handler = terminal as Handler<State>
-    const composed: ComposedHandler = (req, server, runtime, epoch) => {
+    const composed: ComposedHandler = (req, server, runtime, epoch, onContext) => {
       const ctx = makeContext<State>(
         req,
         server,
@@ -944,6 +1056,7 @@ function compose<State>(
         runtime,
         epoch ?? 0,
       )
+      onContext?.(ctx)
       try {
         const result = handler(ctx)
         if (result instanceof Response) return result
@@ -1007,7 +1120,7 @@ function compose<State>(
     }
   }
 
-  const composed: ComposedHandler = (req, server, runtime, epoch) => {
+  const composed: ComposedHandler = (req, server, runtime, epoch, onContext) => {
     const ctx = makeContext<State>(
       req,
       server,
@@ -1017,6 +1130,7 @@ function compose<State>(
       runtime,
       epoch ?? 0,
     )
+    onContext?.(ctx)
     try {
       const result = next(ctx)
       if (result instanceof Response) return result
@@ -1220,33 +1334,94 @@ function makeContext<State>(
   ) as unknown as Context<State>
 }
 
+function combineFinalizers<State>(
+  base: readonly FinalizeHandler<State>[] | undefined,
+  extra: readonly FinalizeHandler<State>[],
+): readonly FinalizeHandler<State>[] | undefined {
+  if (extra.length === 0) return base
+  if (base === undefined || base.length === 0) return extra.length === 1 ? extra : extra.slice()
+  return [...base, ...extra]
+}
+
+function makeDrainContext<State>(
+  req: Request,
+  server: Bun.Server<any> | undefined,
+  route: string | undefined,
+): Context<State> {
+  const params = (req as Request & { params?: Record<string, string> }).params
+  const drainParams = params ? { ...params } : {}
+  return {
+    req,
+    params: drainParams,
+    state: {} as State,
+    route,
+    server,
+    signal: req.signal,
+  } as unknown as Context<State>
+}
+
 function wrapRoute<State>(
   handler: RouteHandler,
   route: string | undefined,
   lifecycle: LifecycleRuntime,
   allowDuringDrain = false,
+  finalizers?: readonly FinalizeHandler<any>[],
 ): RouteHandler {
   const composed = handler as unknown as ComposedHandler
+  if (finalizers === undefined || finalizers.length === 0) {
+    return (req, server) => {
+      if (lifecycle.rejecting() && !allowDuringDrain) return drainResponse()
+      const epoch = lifecycle.beginRequest()
+      let result: Response | Promise<Response>
+      try {
+        result = composed(req, server, lifecycle, epoch)
+      } catch (error) {
+        failRouteRequest(req, lifecycle, epoch, error)
+        throw error
+      }
+      if (result instanceof Promise) {
+        return result.then(
+          (response) => finishRouteResponse(req, lifecycle, route, epoch, response),
+          (error) => {
+            failRouteRequest(req, lifecycle, epoch, error)
+            throw error
+          },
+        )
+      }
+      return finishRouteResponse(req, lifecycle, route, epoch, result)
+    }
+  }
   return (req, server) => {
-    if (lifecycle.rejecting() && !allowDuringDrain) return drainResponse()
+    if (lifecycle.rejecting() && !allowDuringDrain) {
+      return runAppFinalizers(
+        finalizers,
+        makeDrainContext(req, server, route),
+        drainResponse(),
+      )
+    }
     const epoch = lifecycle.beginRequest()
+    let ctx: Context<any> | undefined
+    const capture = (context: Context<any>) => {
+      ctx = context
+    }
     let result: Response | Promise<Response>
     try {
-      result = composed(req, server, lifecycle, epoch)
+      result = composed(req, server, lifecycle, epoch, capture)
     } catch (error) {
       failRouteRequest(req, lifecycle, epoch, error)
       throw error
     }
     if (result instanceof Promise) {
       return result.then(
-        (response) => finishRouteResponse(req, lifecycle, route, epoch, response),
+        (response) =>
+          finishRouteResponse(req, lifecycle, route, epoch, response, ctx, finalizers),
         (error) => {
           failRouteRequest(req, lifecycle, epoch, error)
           throw error
         },
       )
     }
-    return finishRouteResponse(req, lifecycle, route, epoch, result)
+    return finishRouteResponse(req, lifecycle, route, epoch, result, ctx, finalizers)
   }
 }
 
@@ -1258,6 +1433,7 @@ function toRouteValue<State>(
   cloneParams: boolean,
   route: string,
   lifecycle: LifecycleRuntime,
+  finalizers?: readonly FinalizeHandler<any>[],
 ): RouteHandler | StaticRouteValue {
   if (typeof handler === "function") {
     return wrapRoute(
@@ -1265,15 +1441,20 @@ function toRouteValue<State>(
       route,
       lifecycle,
       isAllowDuringDrain(handler),
+      finalizers,
     )
   }
-  // Bun-native fast path: no middleware, Bun serves the value directly
-  // (zero-copy files, HTML live reload, directory routes).
-  if (chain.length === 0) return handler
+  // Bun-native fast path: no middleware and no finalize hooks, Bun serves the
+  // value directly (zero-copy files, HTML live reload, directory routes).
+  if (chain.length === 0 && (finalizers === undefined || finalizers.length === 0)) {
+    return handler
+  }
   return wrapRoute(
     compose(staticTerminal(handler, route), chain, handleError, initialState, cloneParams, route),
     route,
     lifecycle,
+    false,
+    finalizers,
   )
 }
 
@@ -1294,7 +1475,9 @@ function staticTerminal<State>(value: StaticRouteValue, route: string): Next<Sta
     return (ctx) => serveStaticDirRoute(value, ctx!.req, route)
   }
 
-  throw new Error("Static HTMLBundle routes cannot have middleware; use a function handler instead")
+  throw new Error(
+    "Static HTMLBundle routes cannot have middleware or finalize; use a function handler instead",
+  )
 }
 
 const PATHNAME = Symbol("mushiki.pathname")
@@ -1602,6 +1785,8 @@ export { cors } from "./middleware/cors.ts"
 export type { CorsOptions, CorsOrigin } from "./middleware/cors.ts"
 export { helmet } from "./middleware/helmet.ts"
 export type { HelmetOptions } from "./middleware/helmet.ts"
+export { withHeaders } from "./middleware/headers.ts"
+export type { HeaderPatch, HeaderPatchValue } from "./middleware/headers.ts"
 export { health } from "./middleware/health.ts"
 export type { HealthOptions } from "./middleware/health.ts"
 export { body } from "./middleware/body.ts"
@@ -1721,6 +1906,7 @@ export {
   waitUntil,
 } from "./middleware/lifecycle.ts"
 export type {
+  FinalizeHandler,
   LifecycleCallback,
   LifecycleInfo,
   WaitUntilErrorHandler,
