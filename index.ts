@@ -1604,6 +1604,8 @@ export { cookie, setCookie } from "./middleware/cookie.ts"
 export type { CookieState, SetCookieOptions } from "./middleware/cookie.ts"
 export { compress } from "./middleware/compress.ts"
 export type { CompressOptions } from "./middleware/compress.ts"
+export { etag } from "./middleware/etag.ts"
+export type { EtagDigest, EtagOptions, ETagDigest, ETagOptions } from "./middleware/etag.ts"
 export { memoryStore, rateLimit } from "./middleware/rate-limit.ts"
 export type {
   MemoryStoreOptions,

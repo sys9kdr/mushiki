@@ -21,6 +21,7 @@ import {
   csrf,
   csrfToken,
   endTime,
+  etag,
   formatSSEEvent,
   ipRestriction,
   jwt,
@@ -41,6 +42,8 @@ import {
   type CsrfOptions,
   type CsrfTokenOptions,
   type CsrfTokenSource,
+  type EtagDigest,
+  type EtagOptions,
   type Handler,
   type IpRestrictionOptions,
   type JwtClaims,
@@ -476,3 +479,35 @@ csrf({ mode: "token", secret: "s", algorithm: "md5" })
 csrf({ mode: "token", secret: "s", maxAge: "1h" })
 // @ts-expect-error csrfToken secret must be a string or array
 csrfToken(app as unknown as Context, { secret: 1 })
+
+// --- etag middleware ---------------------------------------------------------
+
+const etagOptions: EtagOptions = {
+  weak: true,
+  maxSize: 4096,
+  retainedHeaders: ["cache-control", "etag"],
+  generateDigest: (body, ctx, res) => {
+    const bytes: Uint8Array = body
+    const method: string = ctx.req.method
+    const status: number = res.status
+    void method
+    void status
+    return `len-${bytes.byteLength}`
+  },
+}
+const etagMiddleware: Middleware = etag(etagOptions)
+app.use(etagMiddleware)
+app.use(etag())
+
+const asyncDigest: EtagDigest = async (body) => `len-${body.byteLength}`
+const asyncEtag: Middleware = etag({ generateDigest: asyncDigest })
+app.use(asyncEtag)
+
+// @ts-expect-error etag weak must be a boolean
+etag({ weak: "yes" })
+// @ts-expect-error etag maxSize must be a number
+etag({ maxSize: "4096" })
+// @ts-expect-error etag retainedHeaders must be strings
+etag({ retainedHeaders: [1] })
+// @ts-expect-error etag digest body is Uint8Array
+etag({ generateDigest: (body: string) => body })
