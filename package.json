@@ -22,6 +22,11 @@
       "bun": "./middleware/body.ts",
       "default": "./middleware/body.ts"
     },
+    "./cache": {
+      "types": "./dist/middleware/cache.d.ts",
+      "bun": "./middleware/cache.ts",
+      "default": "./middleware/cache.ts"
+    },
     "./cache-policy": {
       "types": "./dist/middleware/cache-policy.d.ts",
       "bun": "./middleware/cache-policy.ts",

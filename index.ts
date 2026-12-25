@@ -1716,6 +1716,16 @@ export {
 export type { ObserveOptions, ObserveState, ParsedTraceparent } from "./middleware/observe.ts"
 export { createMetrics } from "./middleware/metrics.ts"
 export type { Metrics, MetricsEvent, MetricsOptions, MetricsSink } from "./middleware/metrics.ts"
+export { cache, memoryCacheStore } from "./middleware/cache.ts"
+export type {
+  CacheEntry,
+  CacheMiddleware,
+  CacheOptions,
+  CacheStore,
+  CacheTagSource,
+  MemoryCacheStore,
+  MemoryCacheStoreOptions,
+} from "./middleware/cache.ts"
 export { cachePolicy, noStore, noStoreError } from "./middleware/cache-policy.ts"
 export type { CachePolicyOptions } from "./middleware/cache-policy.ts"
 export { cron, parseCron } from "./middleware/cron.ts"

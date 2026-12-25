@@ -67,6 +67,7 @@ type PackResult = {
 const SUBPATHS: Record<string, string> = {
   auth: "authenticate",
   body: "body",
+  cache: "cache",
   "cache-policy": "cachePolicy",
   "client-ip": "clientIp",
   compress: "compress",
