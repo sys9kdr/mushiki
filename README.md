@@ -596,11 +596,13 @@ If the custom handler itself throws, rejects, or returns a non-`Response`, Mushi
 
 ---
 
-# Not Found
+# Not Found and 405
 
-Unmatched routes — and method mismatches on matched paths (there is no `405`) — return `404`.
+Unmatched paths return `404`.
 
-Customize the fallback with `notFound()`:
+A request whose path matches a registered route pattern but whose method has no handler returns `405 Method Not Allowed` with an `Allow` header listing the effective methods for that path (deduplicated and deterministic, in `GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS` order). The automatic `HEAD` and `OPTIONS` entries count as registered methods, so `Allow` includes `HEAD` when a `GET` route exists and includes `OPTIONS` for every registered path; unknown request methods are never added. The query string does not affect matching, and an incoming `Allow` request header is ignored. The matched handler is not invoked, and a `405` is a normal response rather than an error (it does not call `onError` or the custom `notFound()` handler).
+
+Customize the fallback for unmatched paths with `notFound()`:
 
 ```ts
 app.notFound(() =>
@@ -608,7 +610,9 @@ app.notFound(() =>
 )
 ```
 
-The fallback (including the default `404`) runs through global middleware and any path-scoped middleware matching the request path, so logging, CORS, and scoped auth still apply to 404s.
+Both `404` fallbacks and `405` responses run through global middleware and any path-scoped middleware matching the request path, so logging, CORS, and scoped auth still apply. Route-level middleware attached to a route handler does not run for `404`/`405`; it runs for matched methods and for automatic `OPTIONS` (see below).
+
+Under `Bun.serve()`, Bun's HTTP parser may reject non-standard method tokens (for example `BREW`) with `501` before reaching Mushiki's fetch fallback; `app.request()` still returns `405` for those methods on a matched path.
 
 ---
 
@@ -840,8 +844,8 @@ app.use(body())
 
 Every route path also gets automatic `HEAD` and `OPTIONS` handlers:
 
-* `HEAD` mirrors the `GET` route — same handler (body stripped by Bun) and same middleware chain, including route-level middleware — when no explicit `HEAD` is registered.
-* `OPTIONS` runs the path's middleware chain (global, path-scoped, and route-level), otherwise returning `404` — so preflight requests pass through middleware like `cors()` even when it is registered at route level. An explicit `OPTIONS` handler wins over the automatic one.
+* `HEAD` mirrors the `GET` route — same handler (body stripped by Bun) and same middleware chain, including route-level middleware — when no explicit `HEAD` is registered. It is included in a `405` response's `Allow` header.
+* `OPTIONS` runs the path's middleware chain (global, path-scoped, and route-level), otherwise returning `404` — so preflight requests pass through middleware like `cors()` even when it is registered at route level. An explicit `OPTIONS` handler wins over the automatic one. Automatic `OPTIONS` is included in `Allow` for every registered path.
 
 More policies ship alongside:
 

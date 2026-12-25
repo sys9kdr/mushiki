@@ -294,6 +294,29 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "dispatch-method-not-allowed-405",
+    name: "Fallback 405 dispatch overhead",
+    expectStatus: 405,
+    setup: async () => {
+      const app = createApp()
+        .use(passthrough() as never)
+        .use("/api", passthrough() as never)
+        .get("/known", () => new Response("ok"))
+      const makeRequest = () => req("/known", { method: "POST" })
+      return {
+        dispatch: dispatchFor(app),
+        makeRequest,
+        verify: async (dispatch) => {
+          const res = await dispatch(makeRequest())
+          assert(
+            res.headers.get("allow") === "GET, HEAD, OPTIONS",
+            "405 Allow lists effective methods",
+          )
+        },
+      }
+    },
+  },
+  {
     id: "middleware-helmet",
     name: "Helmet middleware dispatch overhead",
     expectStatus: 200,

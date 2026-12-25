@@ -150,7 +150,7 @@ describe("http conformance: status and headers", () => {
     expect(setCookies(cookies).map((c) => `${c.name}=${c.value}`)).toEqual(["a=1", "b=2"])
   })
 
-  test("404 and method mismatch are plain-text and run the middleware chain", async () => {
+  test("404 and 405 are plain-text and run the middleware chain", async () => {
     const app = streamingApp()
     const missing = await app.request("/missing")
     expectStatus(missing, 404)
@@ -158,8 +158,10 @@ describe("http conformance: status and headers", () => {
     expect(missing.headers.get("x-content-type-options")).toBe("nosniff")
 
     const mismatch = await app.request("/ok", { method: "DELETE" })
-    expectStatus(mismatch, 404)
-    await expectText(mismatch, "Not Found")
+    expectStatus(mismatch, 405)
+    expect(mismatch.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+    await expectText(mismatch, "Method Not Allowed")
+    expect(mismatch.headers.get("x-content-type-options")).toBe("nosniff")
   })
 })
 

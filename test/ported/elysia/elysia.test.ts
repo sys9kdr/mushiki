@@ -554,7 +554,7 @@ describe("ported Elysia error handling", () => {
   // Adapted from upstream test/core/handle-error.test.ts ("use custom
   // error", "inject headers to error") and test/path/path.test.ts
   // ("custom error").
-  test("custom notFound handles unmatched paths/methods and runs global middleware", async () => {
+  test("custom notFound handles unmatched paths (405 for method mismatch) and runs global middleware", async () => {
     const app = createApp()
       .use(async (ctx, next) => {
         const response = await next(ctx)
@@ -575,8 +575,9 @@ describe("ported Elysia error handling", () => {
     expect(missing.headers.get("x-fallback")).toBe("1")
 
     const wrongMethod = await app.request("/only-get", { method: "POST" })
-    expect(wrongMethod.status).toBe(404)
-    expect(await wrongMethod.text()).toBe("Not Stonk :( /only-get")
+    expect(wrongMethod.status).toBe(405)
+    expect(wrongMethod.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+    expect(await wrongMethod.text()).toBe("Method Not Allowed")
     expect(wrongMethod.headers.get("x-fallback")).toBe("1")
   })
 })

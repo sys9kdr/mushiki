@@ -58,7 +58,7 @@ describe("Express-compatible routing", () => {
   })
 
   // Adapted from test/app.router.js: methods tests and test/app.js.
-  test("dispatches each HTTP method and 404s a method mismatch", async () => {
+  test("dispatches each HTTP method and auto-OPTIONS returns 404", async () => {
     const app = createApp()
       .get("/method", ({ req }) => new Response(req.method))
       .post("/method", ({ req }) => new Response(req.method))

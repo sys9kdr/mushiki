@@ -20,8 +20,9 @@ type MatcherCase = {
   routes: string[]
   method: string
   path: string
-  /** "METHOD /pattern", "fallback", or "auto-options". */
+  /** "METHOD /pattern", "fallback", "auto-options", or "405". */
   expect: string
+  allow?: string
   params?: Record<string, string>
 }
 
@@ -48,13 +49,13 @@ const matcherCases: MatcherCase[] = [
   { id: "wildcard-trailing-slash-rest", routes: ["GET /files/*"], method: "GET", path: "/files/a/", expect: "GET /files/*", params: {} },
   { id: "exact-beats-wildcard-empty-rest", routes: ["GET /files/", "GET /files/*"], method: "GET", path: "/files/", expect: "GET /files/", params: {} },
   { id: "param-empty-vs-wildcard-empty", routes: ["GET /users/:id", "GET /users/*"], method: "GET", path: "/users/", expect: "GET /users/*", params: {} },
-  { id: "method-mismatch-exact-fallback", routes: ["GET /users"], method: "POST", path: "/users", expect: "fallback", params: {} },
-  { id: "method-mismatch-param-fallback", routes: ["GET /users/:id"], method: "DELETE", path: "/users/123", expect: "fallback", params: {} },
-  { id: "method-mismatch-wildcard-fallback", routes: ["POST /files/*"], method: "GET", path: "/files/a", expect: "fallback", params: {} },
+  { id: "method-mismatch-exact-405", routes: ["GET /users"], method: "POST", path: "/users", expect: "405", allow: "GET, HEAD, OPTIONS" },
+  { id: "method-mismatch-param-405", routes: ["GET /users/:id"], method: "DELETE", path: "/users/123", expect: "405", allow: "GET, HEAD, OPTIONS" },
+  { id: "method-mismatch-wildcard-405", routes: ["POST /files/*"], method: "GET", path: "/files/a", expect: "405", allow: "POST, OPTIONS" },
   { id: "auto-head-mirrors-get-exact", routes: ["GET /users"], method: "HEAD", path: "/users", expect: "GET /users", params: {} },
   { id: "auto-head-mirrors-get-param", routes: ["GET /users/:id"], method: "HEAD", path: "/users/42", expect: "GET /users/:id", params: { id: "42" } },
   { id: "auto-head-mirrors-get-wildcard", routes: ["GET /files/*"], method: "HEAD", path: "/files/a/b", expect: "GET /files/*", params: {} },
-  { id: "auto-head-without-get-fallback", routes: ["POST /users"], method: "HEAD", path: "/users", expect: "fallback", params: {} },
+  { id: "auto-head-without-get-405", routes: ["POST /users"], method: "HEAD", path: "/users", expect: "405", allow: "POST, OPTIONS" },
   // Corrected: auto OPTIONS dispatches to the path's chain with a 404
   // terminal; the GET handler does not run.
   { id: "auto-options-existing-exact-path", routes: ["GET /users"], method: "OPTIONS", path: "/users", expect: "auto-options" },
@@ -101,6 +102,18 @@ describe("app.request route matching (verified against Bun.serve)", () => {
         expectStatus(res, 404)
         expect(res.headers.get("x-route")).toBeNull()
         await expectText(res, "Not Found")
+        return
+      }
+      if (c.expect === "405") {
+        expectStatus(res, 405)
+        expect(res.headers.get("x-route")).toBeNull()
+        expect(res.headers.get("allow")).toBe(c.allow!)
+        if (c.method === "HEAD") {
+          expect(Number(res.headers.get("content-length"))).toBeGreaterThan(0)
+          await expectText(res, "")
+        } else {
+          await expectText(res, "Method Not Allowed")
+        }
         return
       }
       expectStatus(res, c.expect === "fallback" ? 418 : 200)
@@ -209,11 +222,17 @@ describe("app.request matching beyond the generated table", () => {
     expectStatus(await app.request("/users/9"), 404)
   })
 
-  test("all() matches every method; unknown methods hit the fallback", async () => {
+  test("all() matches every method; unknown methods get 405 without entering Allow", async () => {
     const app = createApp().all("/x", ({ req }) => new Response(req.method))
     await expectText(await app.request("/x", { method: "DELETE" }), "DELETE")
+    const unknown = await app.request("/x", { method: "PROPFIND" })
+    expectStatus(unknown, 405)
+    expect(unknown.headers.get("allow")).toBe("GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
     const getOnly = createApp().get("/x", () => new Response("get"))
-    expectStatus(await getOnly.request("/x", { method: "PROPFIND" }), 404)
+    const propfind = await getOnly.request("/x", { method: "PROPFIND" })
+    expectStatus(propfind, 405)
+    expect(propfind.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+    expect(propfind.headers.get("allow")).not.toContain("PROPFIND")
   })
 
   test("auto OPTIONS runs route-level middleware but not the handler", async () => {
@@ -238,6 +257,226 @@ describe("app.request matching beyond the generated table", () => {
       "https://app.example",
     )
     expect(handlerRan).toBe(false)
+  })
+})
+
+describe("405 Method Not Allowed", () => {
+  test("wrong method returns 405 with accurate Allow and skips handler/notFound/onError", async () => {
+    let handlerHits = 0
+    let notFoundHits = 0
+    let errorHits = 0
+    const app = createApp()
+      .get("/items", () => {
+        handlerHits++
+        return new Response("get")
+      })
+      .post("/items", () => {
+        handlerHits++
+        return new Response("post")
+      })
+    app.notFound(() => {
+      notFoundHits++
+      return new Response("missing", { status: 404 })
+    })
+    app.onError(() => {
+      errorHits++
+      return new Response("error", { status: 500 })
+    })
+
+    const res = await app.request("/items", { method: "PUT" })
+    expectStatus(res, 405)
+    expect(res.headers.get("allow")).toBe("GET, HEAD, POST, OPTIONS")
+    await expectText(res, "Method Not Allowed")
+    expect(handlerHits).toBe(0)
+    expect(notFoundHits).toBe(0)
+    expect(errorHits).toBe(0)
+
+    const missing = await app.request("/missing", { method: "PUT" })
+    expectStatus(missing, 404)
+    expect(missing.headers.get("allow")).toBeNull()
+    await expectText(missing, "missing")
+  })
+
+  test("Allow is deduped and deterministic across registration order and duplicates", async () => {
+    const app = createApp()
+      .post("/x", () => new Response("post"))
+      .put("/x", () => new Response("put"))
+      .get("/x", () => new Response("get"))
+      .get("/x", () => new Response("get-again"))
+      .delete("/x", () => new Response("delete"))
+    const res = await app.request("/x", { method: "PATCH" })
+    expectStatus(res, 405)
+    const allow = res.headers.get("allow")!
+    expect(allow).toBe("GET, HEAD, POST, PUT, DELETE, OPTIONS")
+    const parts = allow.split(", ")
+    expect(new Set(parts).size).toBe(parts.length)
+    expect(parts.every((part) => part.length > 0)).toBe(true)
+  })
+
+  test("param and wildcard paths list only methods for matching patterns", async () => {
+    const app = createApp()
+      .get("/users/:id", () => new Response("get-user"))
+      .post("/users/:id", () => new Response("post-user"))
+      .put("/files/*", () => new Response("put-file"))
+      .delete("/other", () => new Response("delete-other"))
+
+    const param = await app.request("/users/42?x=1", { method: "PATCH" })
+    expectStatus(param, 405)
+    expect(param.headers.get("allow")).toBe("GET, HEAD, POST, OPTIONS")
+
+    const wildcard = await app.request("/files/a/b", { method: "GET" })
+    expectStatus(wildcard, 405)
+    expect(wildcard.headers.get("allow")).toBe("PUT, OPTIONS")
+
+    const tooDeep = await app.request("/users/42/extra", { method: "PATCH" })
+    expectStatus(tooDeep, 404)
+    expect(tooDeep.headers.get("allow")).toBeNull()
+
+    const noRest = await app.request("/files", { method: "GET" })
+    expectStatus(noRest, 404)
+    expect(noRest.headers.get("allow")).toBeNull()
+
+    const unknown = await app.request("/unknown", { method: "PATCH" })
+    expectStatus(unknown, 404)
+    expect(unknown.headers.get("allow")).toBeNull()
+  })
+
+  test("shape conflicts union methods from every matching pattern", async () => {
+    const app = createApp()
+      .get("/users/me", () => new Response("me"))
+      .post("/users/:id", () => new Response("post"))
+      .put("/files/*", () => new Response("file"))
+    const res = await app.request("/users/me", { method: "DELETE" })
+    expectStatus(res, 405)
+    expect(res.headers.get("allow")).toBe("GET, HEAD, POST, OPTIONS")
+    const files = await app.request("/files/a", { method: "DELETE" })
+    expectStatus(files, 405)
+    expect(files.headers.get("allow")).toBe("PUT, OPTIONS")
+  })
+
+  test("unknown methods are excluded from Allow and spoofed request Allow is ignored", async () => {
+    const app = createApp().get("/only", () => new Response("get"))
+    for (const method of ["PROPFIND", "BREW"]) {
+      const res = await app.request("/only", {
+        method,
+        headers: { Allow: "POST, BREW, GET, GET" },
+      })
+      expectStatus(res, 405)
+      expect(res.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+      expect(res.headers.get("allow")).not.toContain(method)
+    }
+  })
+
+  test("auto HEAD/OPTIONS and explicit methods shape Allow", async () => {
+    const app = createApp()
+      .post("/post-only", () => new Response("post"))
+      .get("/get-only", () => new Response("get"))
+      .get("/explicit", () => new Response("get"))
+      .options("/explicit", () => new Response("options"))
+      .head("/head-only", () => new Response(null, { status: 200 }))
+
+    const headMissing = await app.request("/post-only", { method: "HEAD" })
+    expectStatus(headMissing, 405)
+    expect(headMissing.headers.get("allow")).toBe("POST, OPTIONS")
+    expect(Number(headMissing.headers.get("content-length"))).toBeGreaterThan(0)
+    await expectText(headMissing, "")
+
+    const autoOptions = await app.request("/post-only", { method: "OPTIONS" })
+    expectStatus(autoOptions, 404)
+
+    const headOk = await app.request("/get-only", { method: "HEAD" })
+    expectStatus(headOk, 200)
+
+    const explicit = await app.request("/explicit", { method: "PUT" })
+    expectStatus(explicit, 405)
+    expect(explicit.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+
+    const headOnly = await app.request("/head-only", { method: "GET" })
+    expectStatus(headOnly, 405)
+    expect(headOnly.headers.get("allow")).toBe("HEAD, OPTIONS")
+  })
+
+  test("405 runs global and scoped middleware but not route-level middleware or handler", async () => {
+    let globalHits = 0
+    let scopedHits = 0
+    let routeMwHits = 0
+    let handlerHits = 0
+    const app = createApp()
+      .use(async (_ctx, next) => {
+        globalHits++
+        const res = await next()
+        res.headers.set("x-global", "1")
+        return res
+      })
+      .use("/admin", (ctx, next) => {
+        scopedHits++
+        if (ctx.req.headers.get("authorization") !== "Bearer ok") {
+          return new Response("Unauthorized", { status: 401 })
+        }
+        return next(ctx)
+      })
+      .get(
+        "/admin/secret",
+        (_ctx, next) => {
+          routeMwHits++
+          return next()
+        },
+        () => {
+          handlerHits++
+          return new Response("secret")
+        },
+      )
+
+    const denied = await app.request("/admin/secret", { method: "POST" })
+    expectStatus(denied, 401)
+    expect(denied.headers.get("x-global")).toBe("1")
+    expect(denied.headers.get("allow")).toBeNull()
+    expect(scopedHits).toBe(1)
+    expect(routeMwHits).toBe(0)
+    expect(handlerHits).toBe(0)
+
+    const allowed = await app.request("/admin/secret", {
+      method: "POST",
+      headers: { authorization: "Bearer ok" },
+    })
+    expectStatus(allowed, 405)
+    expect(allowed.headers.get("x-global")).toBe("1")
+    expect(allowed.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+    expect(scopedHits).toBe(2)
+    expect(routeMwHits).toBe(0)
+    expect(handlerHits).toBe(0)
+
+    const wrongMethod = await app.request("/admin/secret", { method: "DELETE" })
+    expectStatus(wrongMethod, 401)
+    expect(wrongMethod.headers.get("allow")).toBeNull()
+  })
+
+  test("405 is not an error while handler throws still reach onError", async () => {
+    let errorHits = 0
+    const app = createApp()
+      .get("/boom", () => {
+        throw new Error("boom")
+      })
+      .post("/ok", () => new Response("ok"))
+    app.onError((error) => {
+      errorHits++
+      return new Response((error as Error).message, { status: 500 })
+    })
+    const original = console.error
+    console.error = () => {}
+    try {
+      const notAllowed = await app.request("/boom", { method: "POST" })
+      expectStatus(notAllowed, 405)
+      expect(notAllowed.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+      expect(errorHits).toBe(0)
+
+      const thrown = await app.request("/boom")
+      expectStatus(thrown, 500)
+      await expectText(thrown, "boom")
+      expect(errorHits).toBe(1)
+    } finally {
+      console.error = original
+    }
   })
 })
 
@@ -418,6 +657,7 @@ describe("app.request parity with a real Bun.serve()", () => {
       Response.json({ path: new URL(req.url).pathname }),
     )
     .post("/echo", async ({ req }) => Response.json({ body: await req.text() }))
+    .post("/post-only", () => new Response("post"))
     .options("/explicit", () => new Response("explicit-options"))
 
   const cases: { name: string; path: string; init?: RequestInit }[] = [
@@ -428,7 +668,11 @@ describe("app.request parity with a real Bun.serve()", () => {
     { name: "wildcard", path: "/files/a/b/c" },
     { name: "wildcard empty rest", path: "/files/" },
     { name: "unmatched 404", path: "/missing" },
-    { name: "method mismatch 404", path: "/users/me", init: { method: "DELETE" } },
+    { name: "method mismatch 405", path: "/users/me", init: { method: "DELETE" } },
+    { name: "wildcard method mismatch 405", path: "/files/a/b", init: { method: "PUT" } },
+    { name: "method mismatch with query 405", path: "/users/42?x=1", init: { method: "PATCH" } },
+    { name: "unknown method 405", path: "/users/me", init: { method: "PROPFIND" } },
+    { name: "HEAD without GET 405", path: "/post-only", init: { method: "HEAD" } },
     { name: "auto HEAD", path: "/users/42", init: { method: "HEAD" } },
     { name: "auto OPTIONS", path: "/users/me", init: { method: "OPTIONS" } },
     { name: "explicit OPTIONS", path: "/explicit", init: { method: "OPTIONS" } },
@@ -462,6 +706,7 @@ describe("app.request parity with a real Bun.serve()", () => {
           "x-global",
           "access-control-allow-origin",
           "access-control-allow-credentials",
+          "allow",
         ]) {
           expect(real.headers.get(header)).toBe(
             inProcess.headers.get(header),
