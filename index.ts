@@ -1651,6 +1651,18 @@ export {
 export type { ClientIpOptions, TrustProxy } from "./middleware/client-ip.ts"
 export { ipRestriction } from "./middleware/ip-restriction.ts"
 export type { IpRestrictionOptions } from "./middleware/ip-restriction.ts"
+export { proxy, proxyMiddleware } from "./middleware/proxy.ts"
+export type {
+  ProxyAllowRule,
+  ProxyBaseOptions,
+  ProxyErrorInfo,
+  ProxyForwarded,
+  ProxyForwardedValue,
+  ProxyHeaders,
+  ProxyInit,
+  ProxyMiddlewareOptions,
+  ProxyTarget,
+} from "./middleware/proxy.ts"
 export {
   abortableStream,
   bindSignal,

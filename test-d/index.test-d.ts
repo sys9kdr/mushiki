@@ -25,6 +25,8 @@ import {
   formatSSEEvent,
   ipRestriction,
   jwt,
+  proxy,
+  proxyMiddleware,
   serverTiming,
   serveStatic,
   session,
@@ -51,6 +53,12 @@ import {
   type Middleware,
   type MultipartBody,
   type MultipartFile,
+  type ProxyAllowRule,
+  type ProxyBaseOptions,
+  type ProxyHeaders,
+  type ProxyInit,
+  type ProxyMiddlewareOptions,
+  type ProxyTarget,
   type RawBodyState,
   type ServeConfig,
   type ServerTimingOptions,
@@ -511,3 +519,76 @@ etag({ maxSize: "4096" })
 etag({ retainedHeaders: [1] })
 // @ts-expect-error etag digest body is Uint8Array
 etag({ generateDigest: (body: string) => body })
+
+// --- proxy helper/middleware -------------------------------------------------
+
+const proxyResult: Promise<Response> = proxy("http://upstream.test/path")
+const proxyWithInit: Promise<Response> = proxy("http://upstream.test/path", {
+  method: "POST",
+  body: "payload",
+  headers: { "x-test": "1", cookie: null },
+  forwarded: { for: "203.0.113.1", host: "api.example.test", proto: "https" },
+  timeoutMs: 1000,
+  redirect: "manual",
+  allowlist: ["http://upstream.test", /^https:\/\//, (url) => url.protocol === "http:"],
+  buildUrl: (target, req, ctx) => `${target.origin}${new URL(req.url).pathname}`,
+  errorStatus: 502,
+  timeoutStatus: 504,
+  onError: async (_error, info) => new Response(info.url.href, { status: 502 }),
+})
+const proxyWithRequest: Promise<Response> = proxy("http://upstream.test/", new Request("http://local.test/"))
+void proxyResult
+void proxyWithInit
+void proxyWithRequest
+
+app.get("/proxy", async (ctx) => {
+  const response: Response = await proxy(ctx, "http://upstream.test/", {
+    request: ctx.req,
+    forwarded: true,
+    signal: ctx.signal,
+    headers: new Headers({ "x-test": "1" }),
+  })
+  return response
+})
+
+const proxyOptions: ProxyMiddlewareOptions = {
+  target: (ctx) => `http://upstream.test${new URL(ctx.req.url).pathname}`,
+  prefix: "/api",
+  methods: ["GET", "POST"],
+  fallthrough: false,
+  forwarded: {
+    for: (ctx) => ctx.clientIp,
+    host: "public.example.test",
+    proto: "https",
+  },
+  allowlist: ["http://upstream.test"],
+  timeoutMs: 5000,
+  acceptEncoding: "identity",
+  headers: [["x-test", "1"]],
+  onTimeout: () => new Response("Gateway Timeout", { status: 504 }),
+}
+const proxyMw: Middleware = proxyMiddleware(proxyOptions)
+app.use(proxyMw)
+const proxyBase: ProxyBaseOptions = { timeoutMs: 10, redirect: "follow" }
+void proxyBase
+const proxyHeaders: ProxyHeaders = { "x-a": "1", "x-b": null }
+void proxyHeaders
+const proxyInit: ProxyInit = { method: "GET", headers: { "x-a": "1" } }
+void proxyInit
+const proxyRule: ProxyAllowRule = /upstream\.test/
+void proxyRule
+const proxyTarget: ProxyTarget = new URL("http://upstream.test/")
+void proxyTarget
+
+// @ts-expect-error proxy target must be a URL or function
+proxyMiddleware({ target: 123 })
+// @ts-expect-error proxy timeoutMs must be a number
+proxy("http://upstream.test/", { timeoutMs: "1s" })
+// @ts-expect-error proxy redirect policy is restricted
+proxy("http://upstream.test/", { redirect: "sometimes" })
+// @ts-expect-error proxy allowlist entries are origins/RegExp/predicates
+proxy("http://upstream.test/", { allowlist: [123] })
+// @ts-expect-error proxy forwarded.for must be a string or resolver
+proxy("http://upstream.test/", { forwarded: { for: 123 } })
+// @ts-expect-error proxyMiddleware prefix must be a string
+proxyMiddleware({ target: "http://upstream.test", prefix: 1 })

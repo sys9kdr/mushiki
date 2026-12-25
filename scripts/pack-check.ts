@@ -82,6 +82,7 @@ const SUBPATHS: Record<string, string> = {
   metrics: "createMetrics",
   observe: "observe",
   overload: "createOverloadGuard",
+  proxy: "proxy",
   "rate-limit": "rateLimit",
   "server-timing": "serverTiming",
   session: "session",
