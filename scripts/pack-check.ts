@@ -72,6 +72,7 @@ const SUBPATHS: Record<string, string> = {
   compress: "compress",
   cookie: "cookie",
   cors: "cors",
+  cron: "cron",
   csrf: "csrf",
   etag: "etag",
   health: "health",
