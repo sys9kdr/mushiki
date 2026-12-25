@@ -1,12 +1,153 @@
 {
-  "name": "seiro",
-  "module": "index.ts",
-  "types": "index.ts",
+  "name": "@sys9kdr/seiro",
+  "version": "0.2.0",
+  "description": "Tiny meta-framework for Bun: Express-like API that compiles to native Bun.serve routes",
   "type": "module",
+  "module": "index.ts",
+  "types": "dist/index.d.ts",
   "exports": {
-    ".": "./index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "bun": "./index.ts",
+      "default": "./index.ts"
+    },
+    "./package.json": "./package.json",
+    "./auth": {
+      "types": "./dist/middleware/auth.d.ts",
+      "bun": "./middleware/auth.ts",
+      "default": "./middleware/auth.ts"
+    },
+    "./body": {
+      "types": "./dist/middleware/body.d.ts",
+      "bun": "./middleware/body.ts",
+      "default": "./middleware/body.ts"
+    },
+    "./cache-policy": {
+      "types": "./dist/middleware/cache-policy.d.ts",
+      "bun": "./middleware/cache-policy.ts",
+      "default": "./middleware/cache-policy.ts"
+    },
+    "./client-ip": {
+      "types": "./dist/middleware/client-ip.d.ts",
+      "bun": "./middleware/client-ip.ts",
+      "default": "./middleware/client-ip.ts"
+    },
+    "./compress": {
+      "types": "./dist/middleware/compress.d.ts",
+      "bun": "./middleware/compress.ts",
+      "default": "./middleware/compress.ts"
+    },
+    "./cookie": {
+      "types": "./dist/middleware/cookie.d.ts",
+      "bun": "./middleware/cookie.ts",
+      "default": "./middleware/cookie.ts"
+    },
+    "./cors": {
+      "types": "./dist/middleware/cors.d.ts",
+      "bun": "./middleware/cors.ts",
+      "default": "./middleware/cors.ts"
+    },
+    "./csrf": {
+      "types": "./dist/middleware/csrf.d.ts",
+      "bun": "./middleware/csrf.ts",
+      "default": "./middleware/csrf.ts"
+    },
+    "./health": {
+      "types": "./dist/middleware/health.d.ts",
+      "bun": "./middleware/health.ts",
+      "default": "./middleware/health.ts"
+    },
+    "./helmet": {
+      "types": "./dist/middleware/helmet.d.ts",
+      "bun": "./middleware/helmet.ts",
+      "default": "./middleware/helmet.ts"
+    },
+    "./idle-timeout": {
+      "types": "./dist/middleware/idle-timeout.d.ts",
+      "bun": "./middleware/idle-timeout.ts",
+      "default": "./middleware/idle-timeout.ts"
+    },
+    "./logger": {
+      "types": "./dist/middleware/logger.d.ts",
+      "bun": "./middleware/logger.ts",
+      "default": "./middleware/logger.ts"
+    },
+    "./metrics": {
+      "types": "./dist/middleware/metrics.d.ts",
+      "bun": "./middleware/metrics.ts",
+      "default": "./middleware/metrics.ts"
+    },
+    "./observe": {
+      "types": "./dist/middleware/observe.d.ts",
+      "bun": "./middleware/observe.ts",
+      "default": "./middleware/observe.ts"
+    },
+    "./overload": {
+      "types": "./dist/middleware/overload.d.ts",
+      "bun": "./middleware/overload.ts",
+      "default": "./middleware/overload.ts"
+    },
+    "./rate-limit": {
+      "types": "./dist/middleware/rate-limit.d.ts",
+      "bun": "./middleware/rate-limit.ts",
+      "default": "./middleware/rate-limit.ts"
+    },
+    "./session": {
+      "types": "./dist/middleware/session.d.ts",
+      "bun": "./middleware/session.ts",
+      "default": "./middleware/session.ts"
+    },
+    "./sse": {
+      "types": "./dist/middleware/sse.d.ts",
+      "bun": "./middleware/sse.ts",
+      "default": "./middleware/sse.ts"
+    },
+    "./static": {
+      "types": "./dist/middleware/static.d.ts",
+      "bun": "./middleware/static.ts",
+      "default": "./middleware/static.ts"
+    },
+    "./timeout": {
+      "types": "./dist/middleware/timeout.d.ts",
+      "bun": "./middleware/timeout.ts",
+      "default": "./middleware/timeout.ts"
+    },
+    "./validate": {
+      "types": "./dist/middleware/validate.d.ts",
+      "bun": "./middleware/validate.ts",
+      "default": "./middleware/validate.ts"
+    }
+  },
+  "files": [
+    "index.ts",
+    "middleware/*.ts",
+    "!middleware/*.test.ts",
+    "dist/**/*.d.ts",
+    "docs/*.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "bun": ">=1.5.0"
   },
   "license": "MIT",
+  "keywords": [
+    "bun",
+    "framework",
+    "middleware",
+    "router"
+  ],
+  "homepage": "https://github.com/sys9kdr/seiro#readme",
+  "bugs": {
+    "url": "https://github.com/sys9kdr/seiro/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sys9kdr/seiro.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "dev": "bun run examples/dev.ts",
     "test": "bun test",
@@ -17,7 +158,11 @@
     "test:fc:nightly": "SEIRO_FC_RUNS=1000 bun test test/fast-check",
     "test:test262": "bun scripts/test262.ts",
     "test:test262:full": "bun scripts/test262.ts --full",
-    "verify": "bun run typecheck && bun run test:types && bun test && bun run smoke",
+    "build:types": "bun scripts/build-types.ts",
+    "prepack": "bun run build:types",
+    "pack": "bun pm pack",
+    "pack:check": "bun scripts/pack-check.ts",
+    "verify": "bun run typecheck && bun run test:types && bun test && bun run smoke && bun run pack:check",
     "verify:coverage": "bun run verify && bun run coverage:gate",
     "hooks:install": "git config core.hooksPath .githooks",
     "mutation": "bun scripts/mutation.ts",
@@ -44,24 +189,11 @@
     "typescript": "^7"
   },
   "peerDependencies": {
-    "typescript": "^7"
+    "@types/bun": ">=1.0.0"
   },
-  "version": "0.1.0",
-  "description": "Tiny meta-framework for Bun: Express-like API that compiles to native Bun.serve routes",
-  "keywords": [
-    "bun",
-    "framework",
-    "middleware",
-    "router"
-  ],
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/sys9kdr/seiro.git"
-  },
-  "files": [
-    "index.ts",
-    "middleware/*.ts",
-    "README.md",
-    "LICENSE"
-  ]
+  "peerDependenciesMeta": {
+    "@types/bun": {
+      "optional": true
+    }
+  }
 }

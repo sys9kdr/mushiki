@@ -24,6 +24,7 @@ jobs:
       - run: bun run test:types
       - run: bun run coverage:gate
       - run: bun run smoke
+      - run: bun run pack:check
       - run: bun run soak
 
   aot:

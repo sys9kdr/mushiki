@@ -7,7 +7,7 @@ Seiro provides an Express/Hono-like API for defining routes and middleware, then
 > **Seiro doesn't replace Bun. It generates the application layer that Bun runs.**
 
 ```ts
-import { createApp } from "seiro"
+import { createApp } from "@sys9kdr/seiro"
 
 const app = createApp()
 
@@ -23,6 +23,26 @@ Bun.serve({
   ...app.toBun(),
 })
 ```
+
+---
+
+# Install
+
+```bash
+bun add @sys9kdr/seiro
+```
+
+Seiro is published on npm as `@sys9kdr/seiro`; the unscoped `seiro` package name belongs to an unrelated project. The package ships TypeScript source for Bun plus generated `.d.ts` declarations (no JavaScript build, and Node.js is not a supported runtime).
+
+Import the root API, or import a policy from its explicit subpath:
+
+```ts
+import { createApp } from "@sys9kdr/seiro"
+import { cors } from "@sys9kdr/seiro/cors"
+import { helmet } from "@sys9kdr/seiro/helmet"
+```
+
+Subpaths are enumerated in `package.json` (`@sys9kdr/seiro/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ---
 
@@ -497,7 +517,7 @@ await app.start({ port: 3000 })
 Every request gets one scope with a `ctx.signal` that composes the client-disconnect signal with shutdown (aborted at the drain deadline/force, **not** at drain start). Standalone helpers register against that scope and survive `next({ ...ctx })`:
 
 ```ts
-import { onFinish, onCancel, onClose, waitUntil, bindSignal } from "seiro"
+import { onFinish, onCancel, onClose, waitUntil, bindSignal } from "@sys9kdr/seiro"
 
 app.use((ctx, next) => {
   const start = performance.now()
@@ -714,7 +734,7 @@ Production-oriented verification ships with the repository:
 * `bun run soak` — deterministic bounded load/soak checks for throughput sanity, memory growth, streamed backpressure/cancellation, graceful shutdown, and bounded logger/store queues. `bun run soak:nightly` runs a larger workload; both avoid tight timing thresholds.
 * `test/security-matrix.test.ts` — consolidated security regression matrix across middleware combinations (scope bypass, cookie tossing, CSRF, CORS, rate-limit keys, body limits, static traversal, SSE cleanup).
 * `test/http-conformance.test.ts` — HTTP semantics/conformance coverage for statuses, headers, HEAD/OPTIONS, redirects, streaming, and error envelopes, including `Bun.serve()` parity checks.
-* CI runs the full suite plus `soak` and the pinned Bun 1.5 AOT checks; nightly runs larger fast-check/mutation, `soak:nightly`, and the AOT contract.
+* CI runs the full suite plus `soak`, the pinned Bun 1.5 AOT checks, and `bun run pack:check` (tarball contents, clean install, `nodenext` declaration fixture, Bun smoke); nightly runs larger fast-check/mutation, `soak:nightly`, and the AOT contract.
 
 ---
 
@@ -723,7 +743,7 @@ Production-oriented verification ships with the repository:
 Seiro's core stays small, but a set of policies ship with the package:
 
 ```ts
-import { createApp, cors, helmet, logger, body } from "seiro"
+import { createApp, cors, helmet, logger, body } from "@sys9kdr/seiro"
 
 app.use(helmet())
 app.use(cors())
@@ -873,7 +893,7 @@ Response
 # Complete Example
 
 ```ts
-import { createApp, type Middleware } from "seiro"
+import { createApp, type Middleware } from "@sys9kdr/seiro"
 
 const app = createApp()
 
