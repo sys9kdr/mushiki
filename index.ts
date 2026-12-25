@@ -1173,3 +1173,13 @@ export type {
 } from "./middleware/session.ts"
 export { clientIp, resolveClientIp } from "./middleware/client-ip.ts"
 export type { ClientIpOptions, TrustProxy } from "./middleware/client-ip.ts"
+export { formatSSEEvent, sse } from "./middleware/sse.ts"
+export type { SSEEvent, SSEOptions, SSEStream } from "./middleware/sse.ts"
+export { serveStatic } from "./middleware/static.ts"
+export type { ServeStaticHandler, ServeStaticOptions } from "./middleware/static.ts"
+export { createOverloadGuard } from "./middleware/overload.ts"
+export type {
+  OverloadGuard,
+  OverloadGuardOptions,
+  OverloadStats,
+} from "./middleware/overload.ts"
