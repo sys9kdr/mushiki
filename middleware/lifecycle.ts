@@ -24,6 +24,7 @@ export type WaitUntilErrorHandler = (
  */
 export type LifecycleRuntime = {
   draining(): boolean
+  rejecting(): boolean
   shutdownSignal(): AbortSignal
   addScope(scope: RequestScope): void
   removeScope(scope: RequestScope): void

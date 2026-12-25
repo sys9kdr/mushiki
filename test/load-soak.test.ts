@@ -210,11 +210,11 @@ describe("load/soak: graceful shutdown", () => {
       await entered.promise
 
       // The server remains reachable while shutdown hooks drain, but
-      // readiness and normal routes report unavailable/503 during drain.
+      // readiness already reports unavailable.
       const healthDuring = await fetch(`${base}/health`)
       expect(healthDuring.status).toBe(503)
       expect(await healthDuring.json()).toEqual({ status: "unavailable" })
-      expect((await fetch(`${base}/live`)).status).toBe(503)
+      expect((await fetch(`${base}/live`)).status).toBe(200)
 
       gate.resolve()
       await Promise.all([stop1, stop2])

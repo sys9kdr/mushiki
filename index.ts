@@ -190,6 +190,7 @@ export class App<State = {}> {
   private stoppingServer?: Bun.Server<any>
   private shutdownPromise?: Promise<boolean>
   private drainingState = false
+  private rejectingRequests = false
   private shutdownController = new AbortController()
   private activeScopes = new Set<RequestScope>()
   private drainWaiters: Array<() => void> = []
@@ -198,6 +199,7 @@ export class App<State = {}> {
   private forceRequested = false
   private readonly lifecycle: LifecycleRuntime = {
     draining: () => this.drainingState,
+    rejecting: () => this.rejectingRequests,
     shutdownSignal: () => this.shutdownController.signal,
     addScope: (scope) => {
       this.activeScopes.add(scope)
@@ -471,6 +473,7 @@ export class App<State = {}> {
     }
     const { handleSignals = true, ...serveOptions } = options
     this.drainingState = false
+    this.rejectingRequests = false
     this.forceRequested = false
     this.stoppingServer = undefined
     this.shutdownController = new AbortController()
@@ -555,6 +558,7 @@ export class App<State = {}> {
       this.server = undefined
       this.stoppingServer = server
       this.drainingState = true
+      this.rejectingRequests = true
       this.shutdownErrors = []
       const drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS
       const hookTimeoutMs = options.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS
@@ -568,6 +572,8 @@ export class App<State = {}> {
           this.forceShutdown()
         }
       }
+
+      this.rejectingRequests = false
 
       if (!this.forceRequested) {
         await this.drainWaitUntil({ timeoutMs: waitUntilTimeoutMs })
@@ -758,7 +764,7 @@ export class App<State = {}> {
           ? new Request(input, init)
           : input
     const { routes, fetch } = this.toBun()
-    if (this.drainingState) return drainResponse()
+    if (this.rejectingRequests) return drainResponse()
     let pathname: string
     try {
       pathname = new URL(req.url).pathname
@@ -1088,7 +1094,7 @@ function wrapRoute<State>(
   allowDuringDrain = false,
 ): RouteHandler {
   return (req, server) => {
-    if (lifecycle.draining() && !allowDuringDrain) return drainResponse()
+    if (lifecycle.rejecting() && !allowDuringDrain) return drainResponse()
     const scope = createRequestScope(req, lifecycle, route)
     const result = handler(req, server)
     if (result instanceof Promise) {
