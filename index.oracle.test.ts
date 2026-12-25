@@ -165,7 +165,7 @@ test("middleware after next can transform the downstream response", async () => 
   expect(await res.text()).toBe("wrapped:ok");
 });
 
-test("global middleware runs for notFound fallback and method mismatch without 405", async () => {
+test("global middleware runs for notFound fallback and method mismatch 405", async () => {
   let hits = 0;
   const app = createApp();
   app.use(async (ctx, next) => {
@@ -182,8 +182,9 @@ test("global middleware runs for notFound fallback and method mismatch without 4
   expect(hits).toBe(1);
 
   res = await fetch(url + "/only", { method: "POST" });
-  expect(res.status).toBe(404);
-  expect(res.status).not.toBe(405);
+  expect(res.status).toBe(405);
+  expect(res.headers.get("allow")).toBe("GET, HEAD, OPTIONS");
+  expect(await res.text()).toBe("Method Not Allowed");
   expect(hits).toBe(2);
 
   res = await fetch(url + "/only");
@@ -238,7 +239,8 @@ test("scoped middleware applies to fallback and method mismatch only inside scop
   expect(otherHits).toBe(1);
 
   res = await fetch(url + "/api/ok", { method: "POST" });
-  expect(res.status).toBe(404);
+  expect(res.status).toBe(405);
+  expect(res.headers.get("allow")).toBe("GET, HEAD, OPTIONS");
   expect(apiHits).toBe(2);
 });
 

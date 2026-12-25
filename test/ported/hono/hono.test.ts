@@ -81,7 +81,9 @@ describe("routing and request basics", () => {
 
     expect((await app.request("/users/new")).status).toBe(200)
     expect((await app.request("/users/new/")).status).toBe(404)
-    expect((await app.request("/users/new", { method: "POST" })).status).toBe(404)
+    const mismatch = await app.request("/users/new", { method: "POST" })
+    expect(mismatch.status).toBe(405)
+    expect(mismatch.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
   })
 
   test("params, query strings, headers, and pathname are exposed via Web APIs", async () => {
@@ -977,6 +979,7 @@ describe("csrf, body, timeout, helmet, and methods", () => {
     expect(await opt.text()).toBe("OK")
 
     const post = await app.request("/page", { method: "POST" })
-    expect(post.status).toBe(404)
+    expect(post.status).toBe(405)
+    expect(post.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
   })
 })

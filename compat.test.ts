@@ -64,10 +64,13 @@ describe("Hono-style routing", () => {
     expect((await fetch(base + "/x/")).status).toBe(404)
   })
 
-  test("wrong method on an existing path returns 404", async () => {
+  test("wrong method on an existing path returns 405 with Allow", async () => {
     const app = createApp().get("/only-get", () => new Response("get"))
     const base = await start(app)
-    expect((await fetch(base + "/only-get", { method: "POST" })).status).toBe(404)
+    const res = await fetch(base + "/only-get", { method: "POST" })
+    expect(res.status).toBe(405)
+    expect(res.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+    expect(await res.text()).toBe("Method Not Allowed")
   })
 
   test("middleware sees route params before the handler runs", async () => {

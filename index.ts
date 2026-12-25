@@ -172,6 +172,18 @@ const ALL_METHODS = [
 type _AllMethodsCovered = Exclude<Method, (typeof ALL_METHODS)[number]> extends never ? true : false
 const _allMethodsCovered: _AllMethodsCovered = true
 
+// Deterministic Allow header ordering for 405 responses (GET/HEAD paired,
+// OPTIONS last), independent of route registration order.
+const ALLOW_METHOD_ORDER = [
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+] as const satisfies readonly Method[]
+
 type Route<State> = {
   path: string
   methods: Method[]
@@ -762,18 +774,26 @@ export class App<State = {}> {
       }
     }
 
-    // Always provide fetch: unmatched paths and method mismatches run the
-    // fallback (or a default 404) through global middleware and any
-    // path-scoped middleware matching the request path. This also keeps an
-    // app with no routes servable instead of failing inside Bun.serve().
+    // Always provide fetch: unmatched paths and method mismatches run
+    // through global middleware and any path-scoped middleware matching the
+    // request path. A path that matches a registered route pattern but has
+    // no handler for the method gets a 405 with Allow; otherwise the
+    // fallback (or a default 404) answers. This also keeps an app with no
+    // routes servable instead of failing inside Bun.serve().
+    const routeAllows = compileRouteAllows(routes)
     const fetchChain: Middleware<State>[] = []
     for (let i = 0; i < this.middlewares.length; i++) {
       fetchChain.push(scoped(this.middlewares[i]!))
     }
     const fetch = wrapRoute(
       compose(
-        (ctx: Context<State>) =>
-          fallback ? fallback(ctx.req, ctx) : new Response("Not Found", { status: 404 }),
+        (ctx: Context<State>) => {
+          const notAllowed = methodNotAllowedForPath(routeAllows, pathnameOf(ctx))
+          if (notAllowed) return notAllowed
+          return fallback
+            ? fallback(ctx.req, ctx)
+            : new Response("Not Found", { status: 404 })
+        },
         fetchChain,
         handleError,
         this.initialState,
@@ -813,8 +833,12 @@ export class App<State = {}> {
    * wildcard consumes the remaining segments (possibly one empty segment,
    * so `/files/*` matches `/files/` but not `/files`) and, like Bun,
    * contributes no entry to `ctx.params`. A path whose pattern matches but
-   * has no handler for the method — and any unmatched path — goes to the
-   * `fetch` fallback, exactly as Bun falls through to `fetch`.
+   * has no handler for the method goes to the `fetch` fallback like Bun, and
+   * the fallback returns `405 Method Not Allowed` with an `Allow` header
+   * listing the effective methods for that path (including auto HEAD/OPTIONS);
+   * an unmatched path goes to the fallback (`notFound()` or `404`). Both run
+   * through global and path-scoped middleware, and route-level middleware is
+   * not run for the fallback/405 path.
    *
    * Relative inputs resolve against `http://localhost`. `ctx.server` and
    * `ctx.clientIp` are undefined (there is no socket). HEAD responses have
@@ -1451,12 +1475,14 @@ function normalizeScope(scope: string): string {
   return normalized === "" ? "/" : normalized
 }
 
-// --- In-process route matching for App.request() -------------------------
+// --- In-process route matching for App.request() and 405 detection -------
 //
-// Only used by request(): under Bun.serve() Bun's own router matches. The
-// rules below reproduce Bun's observable behavior (see App.request docs):
-// segment kinds rank exact < :param < trailing /*, compared left to right,
-// and identical shapes resolve to the later registration.
+// Under Bun.serve() Bun's own router dispatches successful requests. The
+// rules below reproduce Bun's observable behavior for App.request() (see
+// its docs) and for the fetch-fallback 405 check, which only needs to know
+// whether a path matched any route pattern: segment kinds rank exact <
+// :param < trailing /*, compared left to right, and identical shapes
+// resolve to the later registration.
 
 type SegmentKind = 0 | 1 | 2 // exact, param, wildcard
 
@@ -1465,6 +1491,75 @@ type RouteMatch = {
   handler: RouteHandler | StaticRouteValue
   params: Record<string, string>
   kinds: SegmentKind[]
+}
+
+type RouteAllowTable = {
+  exact: Map<string, Method[]>
+  dynamic: Array<{ segments: string[]; methods: Method[] }>
+}
+
+/**
+ * Snapshot the effective route table (including auto HEAD/OPTIONS) for 405
+ * detection. Literal patterns use an exact pathname map; param/wildcard
+ * patterns are checked with the same matcher as App.request().
+ */
+function compileRouteAllows(routes: Routes): RouteAllowTable {
+  const exact = new Map<string, Method[]>()
+  const dynamic: RouteAllowTable["dynamic"] = []
+  for (const [pattern, entry] of Object.entries(routes)) {
+    const methods: Method[] = []
+    for (const method of ALLOW_METHOD_ORDER) {
+      if (entry[method] !== undefined) methods.push(method)
+    }
+    if (methods.length === 0) continue
+    const segments = pattern.split("/")
+    let isDynamic = false
+    for (let i = 0; i < segments.length; i++) {
+      const segment = segments[i]!
+      if (segment.startsWith(":") || (segment === "*" && i === segments.length - 1)) {
+        isDynamic = true
+        break
+      }
+    }
+    if (isDynamic) dynamic.push({ segments, methods })
+    else exact.set(pattern, methods)
+  }
+  return { exact, dynamic }
+}
+
+/**
+ * Union of methods from every route pattern matching the pathname. A method
+ * is allowed if any matching pattern registers it, because Bun's method-first
+ * dispatch would route that method to the best matching pattern.
+ */
+function methodNotAllowedForPath(
+  table: RouteAllowTable,
+  pathname: string,
+): Response | undefined {
+  let allow: Set<Method> | undefined
+  const exact = table.exact.get(pathname)
+  if (exact !== undefined) allow = new Set(exact)
+  if (table.dynamic.length > 0) {
+    const pathSegments = pathname.split("/")
+    for (let i = 0; i < table.dynamic.length; i++) {
+      const route = table.dynamic[i]!
+      if (!matchPattern(route.segments, pathSegments)) continue
+      if (allow === undefined) allow = new Set()
+      for (let j = 0; j < route.methods.length; j++) {
+        allow.add(route.methods[j]!)
+      }
+    }
+  }
+  if (allow === undefined) return undefined
+  let header = ""
+  for (const method of ALLOW_METHOD_ORDER) {
+    if (!allow.has(method)) continue
+    header = header === "" ? method : `${header}, ${method}`
+  }
+  return new Response("Method Not Allowed", {
+    status: 405,
+    headers: { allow: header },
+  })
 }
 
 function matchRoute(
