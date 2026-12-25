@@ -14,6 +14,13 @@ import {
   type RequestScope,
   type WaitUntilErrorHandler,
 } from "./middleware/lifecycle.ts"
+import {
+  CronScheduler,
+  type CronErrorHandler,
+  type CronHandler,
+  type CronOptions,
+  type CronSchedule,
+} from "./middleware/cron.ts"
 export type Context<State = {}> = {
   req: Request
   params: Record<string, string>
@@ -187,6 +194,7 @@ export class App<State = {}> {
   private wsHandler?: Bun.WebSocketHandler<any>
   private startHooks: LifecycleHook[] = []
   private shutdownHooks: ShutdownHook[] = []
+  private readonly cronScheduler = new CronScheduler()
   private readonly initialState: () => State
   private server?: Bun.Server<any>
   private stoppingServer?: Bun.Server<any>
@@ -488,6 +496,24 @@ export class App<State = {}> {
     return this
   }
 
+  /**
+   * Register a Bun-native in-process scheduled job (`Bun.cron`). The schedule
+   * and timezone are validated immediately; the job is registered when
+   * `app.start()` runs and stopped by `app.stop()`/shutdown. Neither
+   * `toBun()` nor `app.request()` starts timers.
+   */
+  cron(schedule: CronSchedule, handler: CronHandler, options?: CronOptions): this {
+    this.cronScheduler.add(schedule, handler, options)
+    return this
+  }
+
+  /** Route errors thrown or rejected by cron handlers to a callback. */
+  onCronError(handler: CronErrorHandler): this {
+    assertFunction(handler, "cron error handler")
+    this.cronScheduler.onError(handler)
+    return this
+  }
+
   async start(
     options: ServeOptions & { handleSignals?: boolean } = {},
   ): Promise<Bun.Server<any>> {
@@ -517,7 +543,9 @@ export class App<State = {}> {
       for (const hook of this.startHooks) {
         await hook(server)
       }
+      this.cronScheduler.start()
     } catch (error) {
+      this.cronScheduler.stop()
       this.removeSignalHandlers()
       this.server = undefined
       server.stop(true)
@@ -586,6 +614,7 @@ export class App<State = {}> {
       this.drainingState = true
       this.rejectingRequests = true
       this.shutdownErrors = []
+      this.cronScheduler.stop()
       const drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS
       const hookTimeoutMs = options.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS
       const waitUntilTimeoutMs = options.waitUntilTimeoutMs ?? DEFAULT_WAIT_UNTIL_TIMEOUT_MS
@@ -1677,6 +1706,16 @@ export { createMetrics } from "./middleware/metrics.ts"
 export type { Metrics, MetricsEvent, MetricsOptions, MetricsSink } from "./middleware/metrics.ts"
 export { cachePolicy, noStore, noStoreError } from "./middleware/cache-policy.ts"
 export type { CachePolicyOptions } from "./middleware/cache-policy.ts"
+export { cron, parseCron } from "./middleware/cron.ts"
+export type {
+  CronContext,
+  CronErrorHandler,
+  CronHandler,
+  CronJob,
+  CronOptions,
+  CronParseOptions,
+  CronSchedule,
+} from "./middleware/cron.ts"
 export { idleTimeout } from "./middleware/idle-timeout.ts"
 export { formatSSEEvent, sse } from "./middleware/sse.ts"
 export type { SSEEvent, SSEOptions, SSEStream } from "./middleware/sse.ts"

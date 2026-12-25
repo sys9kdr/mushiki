@@ -47,6 +47,11 @@
       "bun": "./middleware/cors.ts",
       "default": "./middleware/cors.ts"
     },
+    "./cron": {
+      "types": "./dist/middleware/cron.d.ts",
+      "bun": "./middleware/cron.ts",
+      "default": "./middleware/cron.ts"
+    },
     "./csrf": {
       "types": "./dist/middleware/csrf.d.ts",
       "bun": "./middleware/csrf.ts",

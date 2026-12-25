@@ -18,6 +18,7 @@ import {
   createApp,
   createJwtVerifier,
   createOverloadGuard,
+  cron,
   csrf,
   csrfToken,
   endTime,
@@ -25,6 +26,7 @@ import {
   formatSSEEvent,
   ipRestriction,
   jwt,
+  parseCron,
   serverTiming,
   serveStatic,
   session,
@@ -39,6 +41,13 @@ import {
   type BasicAuthUser,
   type BodyVerify,
   type Context,
+  type CronContext,
+  type CronErrorHandler,
+  type CronHandler,
+  type CronJob,
+  type CronOptions,
+  type CronParseOptions,
+  type CronSchedule,
   type CsrfOptions,
   type CsrfTokenOptions,
   type CsrfTokenSource,
@@ -511,3 +520,65 @@ etag({ maxSize: "4096" })
 etag({ retainedHeaders: [1] })
 // @ts-expect-error etag digest body is Uint8Array
 etag({ generateDigest: (body: string) => body })
+
+// --- cron --------------------------------------------------------------------
+
+const cronJobHandler: CronHandler = (ctx) => {
+  const expression: string = ctx.cron
+  const tz: string | undefined = ctx.tz
+  const name: string | undefined = ctx.name
+  const scheduledTime: number = ctx.scheduledTime
+  const job: CronJob = ctx.job
+  const running: boolean = job.running
+  const chained: CronJob = job.unref().ref()
+  void expression
+  void tz
+  void name
+  void scheduledTime
+  void running
+  void chained
+  return Promise.resolve()
+}
+const cronErrorHandler: CronErrorHandler = (error, ctx) => {
+  const failure: unknown = error
+  const context: CronContext = ctx
+  const job: CronJob = context.job
+  void failure
+  void job
+}
+const cronOptions: CronOptions = {
+  tz: "America/New_York",
+  unref: true,
+  name: "cleanup",
+  onError: cronErrorHandler,
+}
+const withCron = app.cron("* * * * *", cronJobHandler, cronOptions)
+type _CronChain = Expect<Equal<typeof withCron, typeof app>>
+const withCronError = app.onCronError(cronErrorHandler)
+type _CronErrorChain = Expect<Equal<typeof withCronError, typeof app>>
+const cronSchedule: CronSchedule = "0 9 * * MON-FRI"
+app.cron(cronSchedule, () => {})
+app.plugin(cron("@hourly", (ctx) => {
+  const expression: string = ctx.cron
+  void expression
+}))
+const cronParseOptions: CronParseOptions = { tz: "UTC" }
+const nextRun: Date | null = cron.parse("0 9 * * *", Date.now(), cronParseOptions)
+const nextRunFromHelper: Date | null = parseCron("@daily", new Date(), { tz: "UTC" })
+void nextRun
+void nextRunFromHelper
+
+// @ts-expect-error cron handler must be a function
+app.cron("* * * * *", "nope")
+// @ts-expect-error cron tz must be a string
+app.cron("* * * * *", () => {}, { tz: 1 })
+// @ts-expect-error cron unref must be a boolean
+app.cron("* * * * *", () => {}, { unref: "yes" })
+// @ts-expect-error cron onError must be a function
+app.cron("* * * * *", () => {}, { onError: "no" })
+// @ts-expect-error unknown cron option
+app.cron("* * * * *", () => {}, { bogus: true })
+// @ts-expect-error onCronError requires a function
+app.onCronError("nope")
+// @ts-expect-error parseCron returns Date | null, not string
+const badNextRun: string = parseCron("@daily")

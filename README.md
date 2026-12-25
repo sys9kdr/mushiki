@@ -548,6 +548,22 @@ app.plugin(health({ path: "/healthz", readiness: () => db.connected }))
 A `readiness` check that returns `false` or throws yields `503`; responses
 carry `Cache-Control: no-store`.
 
+### Scheduled jobs
+
+`app.cron(schedule, handler, options?)` wraps Bun 1.5's in-process `Bun.cron()`. Schedules, time zones, and options are validated at registration — invalid expressions, unknown IANA time zones, and expressions with no future occurrence (e.g. February 30) throw immediately. Jobs register only when `app.start()` runs; `toBun()` and `app.request()` never start timers. They stop at the start of `app.stop()`/shutdown and register again on restart; repeated start/stop cycles do not leak jobs or timers.
+
+```ts
+app.cron("*/5 * * * *", async ({ job, cron }) => {
+  await cleanupTempFiles()
+}, { tz: "UTC", name: "cleanup", unref: true })
+```
+
+The handler receives a `CronContext`: `cron` (the expression), optional `tz` and `name`, `scheduledTime` (invocation time in ms since the epoch), and `job` — a `CronJob` handle with `cron`, `tz`, `name`, `running`, `stop()`, `ref()`, and `unref()`. Returning a promise preserves Bun's no-overlap guarantee: the next run is scheduled only after the handler settles. Synchronous throws and rejected promises are caught and reported instead of becoming uncaught exceptions or unhandled rejections, and the job keeps firing. Route failures to `app.onCronError((error, ctx) => ...)` or a per-job `options.onError`; the default logs with `console.error`, and a throwing/rejecting error handler is isolated.
+
+`options.unref: true` (or `job.unref()`) lets the process exit while the job is scheduled; the default keeps it alive like Bun. Preview the next fire time with `parseCron(expression, relativeDate?, { tz? })` or `cron.parse(...)`, both wrapping `Bun.cron.parse`. `cron(schedule, handler, options?)` is also a plugin helper (`app.plugin(cron(...))`); `cron`, `parseCron`, and the cron types are exported from `mushiki` and `mushiki/cron`.
+
+In-process jobs live only in the current process and do not survive restarts or reboots. Under `bun --hot`, Bun stops all in-process cron jobs immediately before re-evaluating the module graph, so `app.cron(...)` registrations re-register on reload without leaking timers. OS-level cron jobs are not registered automatically — call `Bun.cron(path, schedule, title)` and `Bun.cron.remove(title)` explicitly (for example in a setup script) when you need a job that persists across restarts.
+
 ---
 
 # Errors
