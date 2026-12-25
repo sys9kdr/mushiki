@@ -201,8 +201,7 @@ export class App<State = {}> {
   private waitUntilPending = new Set<Promise<unknown>>()
   private waitUntilErrorHandler?: WaitUntilErrorHandler
   private forceRequested = false
-  private planVersion = 0
-  private requestPlan?: { version: number; routes: Routes; fetch: RouteHandler }
+  private requestPlan?: { routes: Routes; fetch: RouteHandler }
   private readonly lifecycle: LifecycleRuntime = {
     draining: () => this.drainingState,
     rejecting: () => this.rejectingRequests,
@@ -345,7 +344,7 @@ export class App<State = {}> {
     scope: string | Middleware<any>,
     ...middlewares: Middleware<any>[]
   ): this {
-    this.planVersion++
+    this.requestPlan = undefined
     if (typeof scope === "string") {
       if (middlewares.length === 0) {
         throw new TypeError(`app.use("${scope}") requires at least one middleware`)
@@ -440,20 +439,20 @@ export class App<State = {}> {
   onError(handler: ErrorHandler<State>): this {
     assertFunction(handler, "error handler")
     this.errorHandler = handler
-    this.planVersion++
+    this.requestPlan = undefined
     return this
   }
 
   notFound(handler: FallbackHandler): this {
     assertFunction(handler, "notFound handler")
     this.fallback = handler
-    this.planVersion++
+    this.requestPlan = undefined
     return this
   }
 
   websocket(handler: Bun.WebSocketHandler<any>): this {
     this.wsHandler = handler
-    this.planVersion++
+    this.requestPlan = undefined
     return this
   }
 
@@ -793,9 +792,9 @@ export class App<State = {}> {
           ? new Request(input, init)
           : input
     let plan = this.requestPlan
-    if (!plan || plan.version !== this.planVersion) {
+    if (!plan) {
       const { routes, fetch } = this.toBun()
-      plan = { version: this.planVersion, routes, fetch }
+      plan = { routes, fetch }
       this.requestPlan = plan
     }
     const { routes, fetch } = plan
@@ -835,7 +834,7 @@ export class App<State = {}> {
     }
     const middlewares = args.slice(0, -1) as Middleware<State>[]
     this.routes.push({ path, methods, handler, middlewares })
-    this.planVersion++
+    this.requestPlan = undefined
     return this
   }
 }
@@ -1076,6 +1075,8 @@ async function runWithTimeout(
   }
 }
 
+const RESOLVED_SIGNAL = Symbol("seiro.signal")
+
 class RequestContext<State> {
   req: Request
   params: Record<string, string>
@@ -1102,26 +1103,18 @@ class RequestContext<State> {
   }
 
   // Lazy per-request signal: no AbortSignal composition or scope allocation
-  // unless a handler/middleware actually reads ctx.signal. On first read it
-  // promotes to an own data property (like clientIp) so spread copies it.
+  // unless a handler/middleware actually reads ctx.signal. Resolved signal is
+  // cached on a symbol so reading it never changes the object shape.
   get signal(): AbortSignal {
+    const existing = (this as any)[RESOLVED_SIGNAL] as AbortSignal | undefined
+    if (existing !== undefined) return existing
     const signal = signalForContext(this as unknown as Context<State>)
-    Object.defineProperty(this, "signal", {
-      value: signal,
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    })
+    ;(this as any)[RESOLVED_SIGNAL] = signal
     return signal
   }
 
   set signal(value: AbortSignal) {
-    Object.defineProperty(this, "signal", {
-      value,
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    })
+    ;(this as any)[RESOLVED_SIGNAL] = value
   }
 
   // One shared prototype accessor for every request. On first read/write,
