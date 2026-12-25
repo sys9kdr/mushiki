@@ -381,6 +381,87 @@ describe("serveStatic", () => {
     expect((await badNotFound.request("/static/missing.txt")).status).toBe(502)
   })
 
+  test("cached metadata invalidates when files change, disappear, or become directories", async () => {
+    const app = makeApp()
+    const filePath = `${root}/mutable.txt`
+    await Bun.write(filePath, "first")
+    const first = await app.request("/static/mutable.txt")
+    expect(await first.text()).toBe("first")
+    const etag = first.headers.get("etag")!
+    const warm = await app.request("/static/mutable.txt")
+    expect(await warm.text()).toBe("first")
+
+    const nextBody = "second-longer-content"
+    await Bun.write(filePath, nextBody)
+    const changed = await app.request("/static/mutable.txt")
+    expect(changed.status).toBe(200)
+    expect(await changed.text()).toBe(nextBody)
+    expect(changed.headers.get("content-length")).toBe(String(nextBody.length))
+    expect(changed.headers.get("etag")).not.toBe(etag)
+
+    const stale = await app.request("/static/mutable.txt", {
+      headers: { "if-none-match": etag },
+    })
+    expect(stale.status).toBe(200)
+    expect(await stale.text()).toBe(nextBody)
+
+    Bun.spawnSync(["rm", filePath])
+    expect((await app.request("/static/mutable.txt")).status).toBe(404)
+
+    Bun.spawnSync(["mkdir", filePath])
+    expect((await app.request("/static/mutable.txt")).status).toBe(404)
+    Bun.spawnSync(["rmdir", filePath])
+  })
+
+  test("symlink retarget after caching cannot escape root", async () => {
+    const linkPath = `${root}/retarget.txt`
+    const insidePath = `${root}/retarget-inside.txt`
+    const otherInsidePath = `${root}/retarget-other.txt`
+    const outsidePath = `${base}/retarget-secret.txt`
+    await Bun.write(insidePath, "inside-data")
+    await Bun.write(otherInsidePath, "other-data")
+    await Bun.write(outsidePath, "escape-data")
+    Bun.spawnSync(["touch", "-r", insidePath, outsidePath])
+    Bun.spawnSync(["ln", "-sf", "retarget-inside.txt", linkPath])
+    const app = makeApp()
+    const inside = await app.request("/static/retarget.txt")
+    expect(inside.status).toBe(200)
+    expect(await inside.text()).toBe("inside-data")
+
+    Bun.spawnSync(["ln", "-sf", outsidePath, linkPath])
+    const escaped = await app.request("/static/retarget.txt")
+    expect([403, 404]).toContain(escaped.status)
+    expect(await escaped.text()).not.toContain("escape-data")
+
+    Bun.spawnSync(["ln", "-sf", "retarget-other.txt", linkPath])
+    const retargeted = await app.request("/static/retarget.txt")
+    expect(retargeted.status).toBe(200)
+    expect(await retargeted.text()).toBe("other-data")
+  })
+
+  test("open permission failure goes through onError", async () => {
+    if (typeof process.getuid === "function" && process.getuid() === 0) return
+    const filePath = `${root}/unreadable.txt`
+    await Bun.write(filePath, "secret")
+    Bun.spawnSync(["chmod", "000", filePath])
+    let errorSeen: unknown
+    const app = createApp()
+      .onError((error) => {
+        errorSeen = error
+        return new Response("handled", { status: 502 })
+      })
+      .use(serveStatic({ root, prefix: "/static" }))
+    try {
+      const res = await app.request("/static/unreadable.txt")
+      expect(res.status).toBe(502)
+      expect(await res.text()).toBe("handled")
+      expect((errorSeen as { code?: string }).code).toBe("EACCES")
+    } finally {
+      Bun.spawnSync(["chmod", "644", filePath])
+      Bun.spawnSync(["rm", "-f", filePath])
+    }
+  })
+
   test("validates options", () => {
     expect(() => serveStatic(null as any)).toThrow(TypeError)
     expect(() => serveStatic({ root: "" })).toThrow(TypeError)

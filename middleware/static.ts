@@ -115,6 +115,38 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
   const headersOption = options.headers
   const notFoundOption = options.notFound
 
+  type StaticMeta = {
+    canonical: string
+    size: number
+    mtimeMs: number
+    contentType: string
+    lastModified: string
+    etag: string | null
+    needsRealpath: boolean
+    opened: boolean
+  }
+  type Prepared =
+    | Response
+    | {
+        status: number
+        headers: Headers
+        range: { start: number; end: number } | null
+      }
+
+  // Metadata cache keyed by candidate path. Fresh `size`/`lastModified`
+  // probes from Bun.file validate each entry, and canonical resolution is
+  // re-checked so symlink retargets cannot escape the root. Only regular
+  // native Bun files are cached; mocked/non-Blob files use the cold path.
+  const cache = new Map<string, StaticMeta>()
+
+  const remember = (candidate: string, meta: StaticMeta): void => {
+    if (cache.size >= MAX_CACHE_ENTRIES && !cache.has(candidate)) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+    cache.set(candidate, meta)
+  }
+
   const cacheControlFor = (relativePath: string): string => {
     if (typeof cacheControlOption === "function") return cacheControlOption(relativePath)
     if (typeof cacheControlOption === "string") return cacheControlOption
@@ -157,11 +189,204 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     return notFoundResponse()
   }
 
-  const handle = async (
+  const buildHeaders = (meta: StaticMeta, relativePath: string): Headers => {
+    const headers = new Headers()
+    headers.set("content-type", meta.contentType)
+    headers.set("content-length", String(meta.size))
+    headers.set("accept-ranges", "bytes")
+    headers.set("cache-control", cacheControlFor(relativePath))
+    headers.set("last-modified", meta.lastModified)
+    if (meta.etag !== null) headers.set("etag", meta.etag)
+    const extra =
+      typeof headersOption === "function" ? headersOption(relativePath) : headersOption
+    if (extra) {
+      for (const [name, value] of Object.entries(extra)) headers.set(name, value)
+    }
+    return headers
+  }
+
+  const prepare = (
+    ctx: Context<any>,
+    method: string,
+    meta: StaticMeta,
+    relativePath: string,
+  ): Prepared => {
+    const headers = buildHeaders(meta, relativePath)
+    if (meta.etag !== null && matchesIfNoneMatch(ctx.req.headers.get("if-none-match"), meta.etag)) {
+      headers.delete("content-length")
+      headers.delete("content-type")
+      return new Response(null, { status: 304, headers })
+    }
+
+    const rangeHeader = ctx.req.headers.get("range")
+    const range = rangeHeader === null ? null : parseRange(rangeHeader, meta.size)
+    if (range === "unsatisfiable") {
+      headers.set("content-range", `bytes */${meta.size}`)
+      headers.delete("content-length")
+      headers.delete("content-type")
+      return new Response(null, { status: 416, headers })
+    }
+
+    let status = 200
+    if (range !== null) {
+      status = 206
+      headers.set("content-range", `bytes ${range.start}-${range.end}/${meta.size}`)
+      headers.set("content-length", String(range.end - range.start + 1))
+    }
+    if (method === "HEAD") return new Response(null, { status, headers })
+    return { status, headers, range }
+  }
+
+  const makeMeta = (
+    canonical: string,
+    size: number,
+    mtimeMs: number,
+    contentType: string,
+    needsRealpath: boolean,
+  ): StaticMeta => ({
+    canonical,
+    size,
+    mtimeMs: Math.floor(mtimeMs),
+    contentType,
+    lastModified: new Date(mtimeMs).toUTCString(),
+    etag: useEtag ? makeEtag(size, mtimeMs) : null,
+    needsRealpath,
+    opened: false,
+  })
+
+  const serveWarm = (
     ctx: Context<any>,
     next: Next<any> | undefined,
-    relativeRaw: string,
+    method: string,
+    relativePath: string,
+    candidate: string,
+  ): Response | Promise<Response> | null => {
+    const file = Bun.file(candidate)
+    if (!(file instanceof Blob)) return null
+    const size = file.size
+    const mtimeMs = file.lastModified
+    if (mtimeMs === MISSING_MTIME) {
+      cache.delete(candidate)
+      return miss(ctx, next)
+    }
+    const meta = cache.get(candidate)
+    if (meta === undefined || meta.size !== size || meta.mtimeMs !== mtimeMs) return null
+
+    let canonical: string | null
+    if (meta.needsRealpath || meta.canonical !== candidate) {
+      canonical = realpath(candidate)
+    } else {
+      canonical = tryResolveSync(candidate)
+      if (canonical === null) {
+        cache.delete(candidate)
+        return null
+      }
+    }
+    if (canonical === null) {
+      cache.delete(candidate)
+      return miss(ctx, next)
+    }
+    if (canonical !== meta.canonical) {
+      cache.delete(candidate)
+      return null
+    }
+    if (!meta.opened && method !== "HEAD") return null
+
+    const servedFile = canonical === candidate ? file : Bun.file(canonical)
+    const prepared = prepare(ctx, method, meta, relativePath)
+    if (prepared instanceof Response) return prepared
+    const bodyFile =
+      prepared.range !== null
+        ? servedFile.slice(prepared.range.start, prepared.range.end + 1)
+        : servedFile
+    return new Response(bodyFile, { status: prepared.status, headers: prepared.headers })
+  }
+
+  const serveCold = async (
+    ctx: Context<any>,
+    next: Next<any> | undefined,
+    method: string,
+    relativePath: string,
+    candidate: string,
   ): Promise<Response> => {
+    const file = Bun.file(candidate)
+    const native = file instanceof Blob
+    const previous = cache.get(candidate)
+    let stat: Awaited<ReturnType<Bun.BunFile["stat"]>>
+    try {
+      stat = await file.stat()
+    } catch (error) {
+      if (previous !== undefined) cache.delete(candidate)
+      if (isMissingError(error)) return miss(ctx, next)
+      throw error
+    }
+    if (!stat.isFile()) {
+      if (previous !== undefined) cache.delete(candidate)
+      return miss(ctx, next)
+    }
+
+    let canonical = tryResolveSync(candidate)
+    let needsRealpath = false
+    let forceFresh = previous !== undefined
+    if (canonical === null) {
+      needsRealpath = true
+      forceFresh = true
+    } else if (canonical !== candidate) {
+      forceFresh = true
+    }
+    if (forceFresh) canonical = realpath(candidate)
+    if (canonical === null) {
+      cache.delete(candidate)
+      return miss(ctx, next)
+    }
+    if (!isInsideRoot(canonical, root)) {
+      cache.delete(candidate)
+      return notFoundResponse()
+    }
+
+    const servedFile = canonical === candidate ? file : Bun.file(canonical)
+    const meta = makeMeta(
+      canonical,
+      stat.size,
+      stat.mtimeMs,
+      servedFile.type || "application/octet-stream",
+      needsRealpath,
+    )
+    const prepared = prepare(ctx, method, meta, relativePath)
+    if (prepared instanceof Response) {
+      if (native) remember(candidate, meta)
+      return prepared
+    }
+
+    const bodyFile =
+      prepared.range !== null
+        ? servedFile.slice(prepared.range.start, prepared.range.end + 1)
+        : servedFile
+    let body: ReadableStream<Uint8Array>
+    try {
+      body = await openBody(bodyFile)
+    } catch (error) {
+      if (isMissingError(error)) return miss(ctx, next)
+      throw error
+    }
+    if (native) {
+      meta.opened = true
+      remember(candidate, meta)
+    }
+    return new Response(body, { status: prepared.status, headers: prepared.headers })
+  }
+
+  const middleware = ((ctx: Context<any>, next?: Next<any>) => {
+    const method = ctx.req.method
+    if (method !== "GET" && method !== "HEAD") {
+      return next ? next(ctx) : notFoundResponse()
+    }
+    const pathname = requestPathname(ctx.req)
+    if (pathname === null) return badRequest()
+    const relativeRaw = relativeUnderPrefix(pathname, prefix)
+    if (relativeRaw === null) {
+      return next ? next(ctx) : notFoundResponse()
+    }
     const decoded = decodeRelative(relativeRaw)
     if (decoded === null) return badRequest()
     const { parts, directory } = decoded
@@ -182,89 +407,9 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
 
     const relativePath = parts.join("/")
     const candidate = root === "/" ? `/${relativePath}` : `${root}/${relativePath}`
-    const file = Bun.file(candidate)
-    let stat: Awaited<ReturnType<Bun.BunFile["stat"]>>
-    try {
-      stat = await file.stat()
-    } catch (error) {
-      if (isMissingError(error)) return miss(ctx, next)
-      throw error
-    }
-    if (!stat.isFile()) return miss(ctx, next)
-
-    const canonical = resolveExisting(candidate)
-    if (canonical === null) return miss(ctx, next)
-    if (!isInsideRoot(canonical, root)) return notFoundResponse()
-
-    const servedFile = canonical === candidate ? file : Bun.file(canonical)
-    const size = stat.size
-    const etag = useEtag ? makeEtag(size, stat.mtimeMs) : null
-    const headers = new Headers()
-    headers.set("content-type", servedFile.type || "application/octet-stream")
-    headers.set("content-length", String(size))
-    headers.set("accept-ranges", "bytes")
-    headers.set("cache-control", cacheControlFor(relativePath))
-    headers.set("last-modified", new Date(stat.mtimeMs).toUTCString())
-    if (etag !== null) headers.set("etag", etag)
-    const extra =
-      typeof headersOption === "function" ? headersOption(relativePath) : headersOption
-    if (extra) {
-      for (const [name, value] of Object.entries(extra)) headers.set(name, value)
-    }
-
-    const method = ctx.req.method
-    if (etag !== null && matchesIfNoneMatch(ctx.req.headers.get("if-none-match"), etag)) {
-      const notModified = new Headers(headers)
-      notModified.delete("content-length")
-      notModified.delete("content-type")
-      return new Response(null, { status: 304, headers: notModified })
-    }
-
-    let range: { start: number; end: number } | "unsatisfiable" | null = null
-    const rangeHeader = ctx.req.headers.get("range")
-    if (rangeHeader !== null) range = parseRange(rangeHeader, size)
-    if (range === "unsatisfiable") {
-      const headers416 = new Headers(headers)
-      headers416.set("content-range", `bytes */${size}`)
-      headers416.delete("content-length")
-      headers416.delete("content-type")
-      return new Response(null, { status: 416, headers: headers416 })
-    }
-
-    let status = 200
-    if (range !== null) {
-      status = 206
-      headers.set("content-range", `bytes ${range.start}-${range.end}/${size}`)
-      headers.set("content-length", String(range.end - range.start + 1))
-    }
-    if (method === "HEAD") {
-      return new Response(null, { status, headers })
-    }
-
-    const bodyFile =
-      range !== null ? servedFile.slice(range.start, range.end + 1) : servedFile
-    let body: ReadableStream<Uint8Array>
-    try {
-      body = await openBody(bodyFile)
-    } catch (error) {
-      if (isMissingError(error)) return miss(ctx, next)
-      throw error
-    }
-    return new Response(body, { status, headers })
-  }
-
-  const middleware = ((ctx: Context<any>, next?: Next<any>) => {
-    const method = ctx.req.method
-    if (method !== "GET" && method !== "HEAD") {
-      return next ? next(ctx) : notFoundResponse()
-    }
-    const pathname = requestPathname(ctx.req)
-    if (pathname === null) return badRequest()
-    const relativeRaw = relativeUnderPrefix(pathname, prefix)
-    if (relativeRaw === null) {
-      return next ? next(ctx) : notFoundResponse()
-    }
-    return handle(ctx, next, relativeRaw)
+    const warm = serveWarm(ctx, next, method, relativePath, candidate)
+    if (warm !== null) return warm
+    return serveCold(ctx, next, method, relativePath, candidate)
   }) as ServeStaticHandler
 
   return markSingleNext(middleware) as ServeStaticHandler
@@ -343,11 +488,14 @@ function canonicalRoot(root: string): string {
   return stripTrailingSlash(real ?? lexical)
 }
 
-function resolveExisting(path: string): string | null {
+const MISSING_MTIME = 4503599627370495
+const MAX_CACHE_ENTRIES = 1024
+
+function tryResolveSync(path: string): string | null {
   try {
     return stripTrailingSlash(Bun.resolveSync(path, "/"))
   } catch {
-    return realpath(path)
+    return null
   }
 }
 
