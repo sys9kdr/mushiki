@@ -1,7 +1,76 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 
+export type CsrfMode = "origin" | "token" | "both"
+
+export type CsrfTokenEncoding = "base64" | "base64url" | "hex"
+
+export type CsrfTokenAlgorithm =
+  | "blake2b256"
+  | "blake2b512"
+  | "sha256"
+  | "sha384"
+  | "sha512"
+  | "sha512-256"
+
+export type CsrfTokenSourceMode = "header" | "body" | "both" | "form"
+
+export type CsrfTokenSourceOptions = {
+  header?: string | boolean
+  formField?: string | boolean
+  bodyField?: string | boolean
+  body?: string | boolean
+  form?: string | boolean
+}
+
+export type CsrfTokenExtractor = (
+  ctx: Context<any>,
+) => string | null | undefined | Promise<string | null | undefined>
+
+export type CsrfTokenSource =
+  | CsrfTokenSourceMode
+  | CsrfTokenSourceOptions
+  | CsrfTokenExtractor
+
+export type CsrfSessionId<State = any> =
+  | string
+  | ((ctx: Context<State>) => string | null | undefined)
+
+export type CsrfTokenOptions<State = any> = {
+  /**
+   * Signing secret(s) for Bun.CSRF. Required in production; outside
+   * production omitting it falls back to Bun's per-process random default
+   * secret (with a one-time warning), which breaks across restarts and
+   * multiple instances. An array rotates: generation uses the first secret
+   * and verification tries each in order.
+   */
+  secret?: string | string[]
+  /**
+   * Bind tokens to the requesting principal (session id, user id, ...).
+   * A token generated for one session id only verifies for that same id.
+   */
+  sessionId?: CsrfSessionId<State>
+  /** Lifetime of generated tokens in milliseconds (Bun default: 24 hours). */
+  expiresIn?: number
+  /**
+   * Maximum accepted token age in milliseconds (Bun default: 24 hours).
+   * On `csrfToken()`, used as the generated lifetime when `expiresIn` is
+   * omitted.
+   */
+  maxAge?: number
+  /** Token encoding. Default Bun's `"base64url"`. */
+  encoding?: CsrfTokenEncoding
+  /** HMAC algorithm. Default Bun's `"sha256"`. */
+  algorithm?: CsrfTokenAlgorithm
+}
+
 export type CsrfOptions = {
+  /**
+   * `"origin"` (default) preserves the Origin / Fetch-Metadata check only.
+   * `"token"` verifies a Bun.CSRF token on unsafe methods. `"both"`
+   * requires both the origin check and a valid token.
+   */
+  mode?: CsrfMode
   /**
    * Exact serialized origins allowed to make state-changing requests in
    * addition to the request's own origin, e.g. `"https://app.example.com"`
@@ -27,9 +96,70 @@ export type CsrfOptions = {
   allowSameSite?: boolean
   /** Custom rejection response. Default: `403 Forbidden`. */
   onForbidden?: (ctx: Context) => Response | Promise<Response>
+  /** Token mode signing secret(s). See `CsrfTokenOptions.secret`. */
+  secret?: string | string[]
+  /** Token mode session/principal binding. See `CsrfTokenOptions.sessionId`. */
+  sessionId?: CsrfSessionId
+  /** Token mode generated-token lifetime in milliseconds. */
+  expiresIn?: number
+  /** Token mode maximum accepted token age in milliseconds. */
+  maxAge?: number
+  /** Token mode token encoding. */
+  encoding?: CsrfTokenEncoding
+  /** Token mode HMAC algorithm. */
+  algorithm?: CsrfTokenAlgorithm
+  /**
+   * Where unsafe requests may carry the token. Default `"both"`: the
+   * `x-csrf-token` header and the `_csrf` form field. A string selects a
+   * preset, an object customizes/disable either source, or a function is a
+   * custom extractor `(ctx) => token | Promise<token>`.
+   */
+  tokenSource?: CsrfTokenSource
+  /** Alias for configuring the header token source directly. */
+  header?: string | boolean
+  /** Alias for configuring the header token source directly. */
+  headerName?: string | boolean
+  /** Alias for configuring the form body field directly. */
+  formField?: string | boolean
+  /** Alias for configuring the form body field directly. */
+  bodyField?: string | boolean
 }
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
+const DEFAULT_CSRF_HEADER = "x-csrf-token"
+const DEFAULT_CSRF_FORM_FIELD = "_csrf"
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const ENCODINGS = new Set<CsrfTokenEncoding>(["base64", "base64url", "hex"])
+const ALGORITHMS = new Set<CsrfTokenAlgorithm>([
+  "blake2b256",
+  "blake2b512",
+  "sha256",
+  "sha384",
+  "sha512",
+  "sha512-256",
+])
+
+const CSRF_CONFIG = Symbol("mushiki.csrf.config")
+
+type ResolvedTokenSource = {
+  header: string | false
+  formField: string | false
+  extractor?: CsrfTokenExtractor
+}
+
+type ResolvedTokenConfig = {
+  secrets: string[] | undefined
+  sessionId: CsrfSessionId | undefined
+  expiresIn: number | undefined
+  maxAge: number | undefined
+  encoding: CsrfTokenEncoding | undefined
+  algorithm: CsrfTokenAlgorithm | undefined
+  source: ResolvedTokenSource
+}
+
+type CsrfContext = Context<any> & {
+  [CSRF_CONFIG]?: () => ResolvedTokenConfig
+}
 
 /**
  * CSRF defense for cookie-authenticated apps, Origin / Fetch-Metadata
@@ -47,10 +177,19 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
  * This complements, not replaces, `SameSite` session cookies: Lax already
  * blocks cross-site POST cookies in modern browsers, this covers same-site
  * attackers, older browsers, and `SameSite=None` deployments.
+ *
+ * `mode: "token"` or `"both"` adds Bun.CSRF token verification on unsafe
+ * methods (Bun's native HMAC-signed tokens, with optional `sessionId`
+ * binding and expiry). Safe methods still pass. Tokens are never added to
+ * responses or logs; call `csrfToken(ctx, options?)` when rendering forms.
  */
 export function csrf(options: CsrfOptions = {}): Middleware {
   if (options === null || typeof options !== "object") {
     throw new TypeError("csrf options must be an object")
+  }
+  const mode = options.mode === undefined ? "origin" : options.mode
+  if (mode !== "origin" && mode !== "token" && mode !== "both") {
+    throw new TypeError('csrf mode must be "origin", "token", or "both"')
   }
   const {
     allowedOrigins = [],
@@ -73,6 +212,17 @@ export function csrf(options: CsrfOptions = {}): Middleware {
     throw new TypeError("csrf onForbidden must be a function")
   }
   const allowed = new Set(allowedOrigins)
+
+  if (mode !== "origin") {
+    return createTokenCsrf(
+      options,
+      mode,
+      allowed,
+      allowMissingOrigin,
+      allowSameSite,
+      onForbidden,
+    )
+  }
 
   return markSingleNext((ctx, next) => {
     try {
@@ -104,6 +254,457 @@ export function csrf(options: CsrfOptions = {}): Middleware {
       return Promise.reject(error)
     }
   })
+}
+
+function createTokenCsrf(
+  options: CsrfOptions,
+  mode: "token" | "both",
+  allowed: Set<string>,
+  allowMissingOrigin: boolean,
+  allowSameSite: boolean,
+  onForbidden: (ctx: Context) => Response | Promise<Response>,
+): Middleware {
+  const config: ResolvedTokenConfig = {
+    secrets: resolveSecrets(options.secret, "csrf"),
+    sessionId: assertSessionId(options.sessionId, "csrf"),
+    expiresIn:
+      options.expiresIn === undefined
+        ? undefined
+        : assertDuration(options.expiresIn, "csrf expiresIn"),
+    maxAge:
+      options.maxAge === undefined ? undefined : assertDuration(options.maxAge, "csrf maxAge"),
+    encoding: assertEncoding(options.encoding, "csrf"),
+    algorithm: assertAlgorithm(options.algorithm, "csrf"),
+    source: resolveTokenSource(options),
+  }
+  if (config.expiresIn === undefined && config.maxAge !== undefined) {
+    config.expiresIn = config.maxAge
+  }
+  if (config.maxAge === undefined && config.expiresIn !== undefined) {
+    config.maxAge = config.expiresIn
+  }
+  // One accessor function shared by every request: no secret/token is
+  // stored as a visible context property and cloning via spread keeps it.
+  const configAccessor = () => config
+
+  return markSingleNext((ctx, next) => {
+    try {
+      const method = ctx.req.method
+      if (
+        method === "GET" ||
+        method === "HEAD" ||
+        method === "OPTIONS" ||
+        SAFE_METHODS.has(method.toUpperCase())
+      ) {
+        ;(ctx as CsrfContext)[CSRF_CONFIG] = configAccessor
+        return next(ctx)
+      }
+      if (
+        mode === "both" &&
+        !isAllowed(ctx.req, allowed, allowMissingOrigin, allowSameSite)
+      ) {
+        return forbiddenResponse(ctx, onForbidden)
+      }
+      const extracted = extractToken(ctx, config.source)
+      if (extracted instanceof Promise) {
+        return extracted.then((token) => {
+          if (token === undefined || !verifyToken(ctx, token, config)) {
+            return forbiddenResponse(ctx, onForbidden)
+          }
+          ;(ctx as CsrfContext)[CSRF_CONFIG] = configAccessor
+          return next(ctx)
+        })
+      }
+      if (extracted === undefined || !verifyToken(ctx, extracted, config)) {
+        return forbiddenResponse(ctx, onForbidden)
+      }
+      ;(ctx as CsrfContext)[CSRF_CONFIG] = configAccessor
+      return next(ctx)
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  })
+}
+
+function forbiddenResponse(
+  ctx: Context<any>,
+  onForbidden: (ctx: Context) => Response | Promise<Response>,
+): Response | Promise<Response> {
+  const response = onForbidden(ctx)
+  if (response instanceof Promise) {
+    return response.then((resolved) => {
+      if (!(resolved instanceof Response)) {
+        throw new TypeError("csrf onForbidden must return a Response")
+      }
+      return resolved
+    })
+  }
+  if (!(response instanceof Response)) {
+    throw new TypeError("csrf onForbidden must return a Response")
+  }
+  return response
+}
+
+function resolveSecrets(
+  secret: string | string[] | undefined,
+  who: "csrf" | "csrfToken",
+): string[] | undefined {
+  if (secret !== undefined) {
+    const secrets = Array.isArray(secret) ? secret : [secret]
+    if (secrets.length === 0) {
+      throw new TypeError(`${who} secret must be a non-empty string or array of strings`)
+    }
+    for (const value of secrets) {
+      if (typeof value !== "string" || value.length === 0) {
+        throw new TypeError(`${who} secret must be a non-empty string or array of strings`)
+      }
+    }
+    return secrets
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new TypeError(
+      `${who} token mode requires an explicit secret in production; pass secret (from the environment)`,
+    )
+  }
+  warnDefaultSecretOnce()
+  return undefined
+}
+
+let warnedDefaultSecret = false
+function warnDefaultSecretOnce(): void {
+  if (warnedDefaultSecret) return
+  warnedDefaultSecret = true
+  console.warn(
+    "csrf token mode without an explicit secret uses Bun.CSRF's per-process random default " +
+      "secret; set `secret` for multi-instance deployments or restarts.",
+  )
+}
+
+function assertDuration(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(`${label} must be a non-negative integer number of milliseconds`)
+  }
+  return value
+}
+
+function assertEncoding(
+  value: unknown,
+  who: string,
+): CsrfTokenEncoding | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "string" || !ENCODINGS.has(value as CsrfTokenEncoding)) {
+    throw new TypeError(`${who} encoding must be "base64", "base64url", or "hex"`)
+  }
+  return value as CsrfTokenEncoding
+}
+
+function assertAlgorithm(
+  value: unknown,
+  who: string,
+): CsrfTokenAlgorithm | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "string" || !ALGORITHMS.has(value as CsrfTokenAlgorithm)) {
+    throw new TypeError(
+      `${who} algorithm must be one of blake2b256, blake2b512, sha256, sha384, sha512, sha512-256`,
+    )
+  }
+  return value as CsrfTokenAlgorithm
+}
+
+function assertSessionId(
+  value: unknown,
+  who: string,
+): CsrfSessionId | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === "function") return value as CsrfSessionId
+  if (typeof value === "string" && value.length > 0) return value
+  throw new TypeError(`${who} sessionId must be a function or non-empty string`)
+}
+
+function resolveSessionId(
+  sessionId: CsrfSessionId | undefined,
+  ctx: Context<any>,
+): string | undefined {
+  if (sessionId === undefined) return undefined
+  const value = typeof sessionId === "function" ? sessionId(ctx) : sessionId
+  if (value === undefined || value === null || value === "") return undefined
+  if (typeof value !== "string") {
+    throw new TypeError("csrf sessionId must return a string, null, or undefined")
+  }
+  return value
+}
+
+function applyHeaderSource(current: string | false, value: unknown): string | false {
+  if (value === undefined) return current
+  if (value === false) return false
+  if (value === true) return DEFAULT_CSRF_HEADER
+  if (typeof value === "string" && value.length > 0 && HEADER_NAME.test(value)) {
+    return value
+  }
+  throw new TypeError(
+    `csrf header token source must be a valid header name, true, or false: ${JSON.stringify(value)}`,
+  )
+}
+
+function applyFormSource(current: string | false, value: unknown): string | false {
+  if (value === undefined) return current
+  if (value === false) return false
+  if (value === true) return DEFAULT_CSRF_FORM_FIELD
+  if (typeof value === "string" && value.length > 0) return value
+  throw new TypeError(
+    `csrf form field token source must be a non-empty string, true, or false: ${JSON.stringify(value)}`,
+  )
+}
+
+function resolveTokenSource(options: CsrfOptions): ResolvedTokenSource {
+  let header: string | false = DEFAULT_CSRF_HEADER
+  let formField: string | false = DEFAULT_CSRF_FORM_FIELD
+  let extractor: CsrfTokenExtractor | undefined
+
+  const source = options.tokenSource
+  if (source !== undefined) {
+    if (typeof source === "function") {
+      extractor = source
+      header = false
+      formField = false
+    } else if (typeof source === "string") {
+      if (source === "header") {
+        formField = false
+      } else if (source === "body" || source === "form") {
+        header = false
+      } else if (source !== "both") {
+        throw new TypeError('csrf tokenSource must be "header", "body", "both", an object, or a function')
+      }
+    } else if (source !== null && typeof source === "object" && !Array.isArray(source)) {
+      header = applyHeaderSource(header, source.header)
+      formField = applyFormSource(formField, source.formField)
+      formField = applyFormSource(formField, source.bodyField)
+      formField = applyFormSource(formField, source.body)
+      formField = applyFormSource(formField, source.form)
+    } else {
+      throw new TypeError("csrf tokenSource must be a string, object, or function")
+    }
+  }
+
+  header = applyHeaderSource(header, options.header)
+  header = applyHeaderSource(header, options.headerName)
+  formField = applyFormSource(formField, options.formField)
+  formField = applyFormSource(formField, options.bodyField)
+
+  if (extractor === undefined && header === false && formField === false) {
+    throw new TypeError("csrf tokenSource must enable header, formField, or a custom extractor")
+  }
+  return { header, formField, extractor }
+}
+
+function normalizeToken(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function singleTokenValue(value: unknown): string | undefined {
+  if (typeof value === "string") return normalizeToken(value)
+  if (Array.isArray(value)) {
+    if (value.length !== 1) return undefined
+    return normalizeToken(value[0])
+  }
+  return undefined
+}
+
+function ownFieldToken(container: unknown, field: string): string | undefined {
+  if (container === null || typeof container !== "object") return undefined
+  if (!Object.hasOwn(container, field)) return undefined
+  return singleTokenValue((container as Record<string, unknown>)[field])
+}
+
+function tokenFromParsedBody(body: unknown, field: string): string | undefined {
+  if (body === null || typeof body !== "object") return undefined
+  if (Object.hasOwn(body, "fields")) {
+    const fields = (body as { fields?: unknown }).fields
+    if (fields !== null && typeof fields === "object" && !Array.isArray(fields)) {
+      const value = ownFieldToken(fields, field)
+      if (value !== undefined) return value
+    }
+  }
+  return ownFieldToken(body, field)
+}
+
+function contentTypeEssence(req: Request): string {
+  const value = req.headers.get("content-type")
+  if (value === null) return ""
+  const semi = value.indexOf(";")
+  return (semi === -1 ? value : value.slice(0, semi)).trim().toLowerCase()
+}
+
+function readRawBodyToken(
+  req: Request,
+  field: string,
+): Promise<string | undefined> | undefined {
+  const essence = contentTypeEssence(req)
+  if (
+    essence !== "application/x-www-form-urlencoded" &&
+    essence !== "multipart/form-data"
+  ) {
+    return undefined
+  }
+  if (req.body === null || req.bodyUsed) return undefined
+  let clone: Request
+  try {
+    clone = req.clone() as Request
+  } catch {
+    return undefined
+  }
+  if (essence === "application/x-www-form-urlencoded") {
+    return clone.text().then(
+      (text) => {
+        try {
+          const params = new URLSearchParams(text)
+          const values = params.getAll(field)
+          if (values.length !== 1) return undefined
+          return normalizeToken(values[0])
+        } catch {
+          return undefined
+        }
+      },
+      () => undefined,
+    )
+  }
+  return clone.formData().then(
+    (form) => {
+      const values = form.getAll(field)
+      if (values.length !== 1) return undefined
+      return singleTokenValue(values[0])
+    },
+    () => undefined,
+  )
+}
+
+function extractToken(
+  ctx: Context<any>,
+  source: ResolvedTokenSource,
+): string | undefined | Promise<string | undefined> {
+  if (source.extractor !== undefined) {
+    const result = source.extractor(ctx)
+    if (result instanceof Promise) {
+      return result.then((value) => normalizeToken(value), () => undefined)
+    }
+    return normalizeToken(result)
+  }
+  if (source.header !== false) {
+    const header = normalizeToken(ctx.req.headers.get(source.header))
+    if (header !== undefined) return header
+  }
+  if (source.formField === false) return undefined
+  const parsed = (ctx.state as { body?: unknown } | undefined)?.body
+  if (parsed !== undefined) {
+    return tokenFromParsedBody(parsed, source.formField)
+  }
+  const raw = readRawBodyToken(ctx.req, source.formField)
+  return raw === undefined ? undefined : raw
+}
+
+function verifyToken(
+  ctx: Context<any>,
+  token: string,
+  config: ResolvedTokenConfig,
+): boolean {
+  if (token.length === 0) return false
+  const sessionId = resolveSessionId(config.sessionId, ctx)
+  const options: Bun.CSRFVerifyOptions = {}
+  if (config.maxAge !== undefined) options.maxAge = config.maxAge
+  if (config.encoding !== undefined) options.encoding = config.encoding
+  if (config.algorithm !== undefined) options.algorithm = config.algorithm
+  if (sessionId !== undefined) options.sessionId = sessionId
+
+  if (config.secrets === undefined) {
+    try {
+      return Bun.CSRF.verify(token, options)
+    } catch {
+      return false
+    }
+  }
+  for (const secret of config.secrets) {
+    options.secret = secret
+    try {
+      if (Bun.CSRF.verify(token, options)) return true
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+/**
+ * Generate a Bun.CSRF token for a form/JSX response, bound to the same
+ * `sessionId` as the upstream `csrf({ mode: "token" | "both", ... })`
+ * middleware. Calling it with no options reuses that middleware's secret,
+ * session binding, expiry, and encoding/algorithm; explicit options
+ * override individual fields. The token is returned only to the caller and
+ * is never attached to responses or logged automatically.
+ */
+export function csrfToken<State = any>(
+  ctx: Context<State>,
+  options?: CsrfTokenOptions<State>,
+): string {
+  if (ctx === null || typeof ctx !== "object") {
+    throw new TypeError("csrfToken requires a request context")
+  }
+  if (
+    options !== undefined &&
+    (options === null || typeof options !== "object")
+  ) {
+    throw new TypeError("csrfToken options must be an object")
+  }
+  const accessor = (ctx as CsrfContext)[CSRF_CONFIG]
+  const base = typeof accessor === "function" ? accessor() : undefined
+
+  if (base === undefined && options === undefined) {
+    throw new TypeError(
+      "csrfToken requires an upstream csrf() token-mode middleware or explicit options",
+    )
+  }
+
+  let secrets: string[] | undefined
+  if (options?.secret !== undefined) {
+    secrets = resolveSecrets(options.secret, "csrfToken")
+  } else if (base !== undefined) {
+    secrets = base.secrets
+  } else {
+    secrets = resolveSecrets(undefined, "csrfToken")
+  }
+
+  const sessionId =
+    options?.sessionId !== undefined
+      ? assertSessionId(options.sessionId, "csrfToken")
+      : base?.sessionId
+
+  let expiresIn: number | undefined
+  if (options?.expiresIn !== undefined) {
+    expiresIn = assertDuration(options.expiresIn, "csrfToken expiresIn")
+  } else if (options?.maxAge !== undefined) {
+    expiresIn = assertDuration(options.maxAge, "csrfToken maxAge")
+  } else {
+    expiresIn = base?.expiresIn
+  }
+
+  const encoding =
+    options?.encoding !== undefined
+      ? assertEncoding(options.encoding, "csrfToken")
+      : base?.encoding
+  const algorithm =
+    options?.algorithm !== undefined
+      ? assertAlgorithm(options.algorithm, "csrfToken")
+      : base?.algorithm
+
+  const generateOptions: Bun.CSRFGenerateOptions = {}
+  if (expiresIn !== undefined) generateOptions.expiresIn = expiresIn
+  if (encoding !== undefined) generateOptions.encoding = encoding
+  if (algorithm !== undefined) generateOptions.algorithm = algorithm
+  const resolvedSessionId = resolveSessionId(sessionId, ctx)
+  if (resolvedSessionId !== undefined) generateOptions.sessionId = resolvedSessionId
+
+  return Bun.CSRF.generate(secrets?.[0], generateOptions)
 }
 
 function isAllowed(

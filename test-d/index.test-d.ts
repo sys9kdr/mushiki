@@ -18,6 +18,8 @@ import {
   createApp,
   createJwtVerifier,
   createOverloadGuard,
+  csrf,
+  csrfToken,
   formatSSEEvent,
   jwt,
   serveStatic,
@@ -30,6 +32,9 @@ import {
   type BasicAuthUser,
   type BodyVerify,
   type Context,
+  type CsrfOptions,
+  type CsrfTokenOptions,
+  type CsrfTokenSource,
   type Handler,
   type JwtClaims,
   type JwtVerifier,
@@ -335,3 +340,53 @@ const streamHandler = sse<{ count: number }>((stream, ctx) => {
 app.get("/events", streamHandler)
 const frame: string = formatSSEEvent({ data: "x" })
 void frame
+
+// --- csrf token mode ---------------------------------------------------------
+
+const csrfOrigin = csrf()
+const csrfTokenMode = csrf({ mode: "token", secret: "csrf-type-test-secret" })
+const csrfBothMode = csrf({
+  mode: "both",
+  secret: ["new-secret", "old-secret"],
+  allowedOrigins: ["https://app.example"],
+  sessionId: (ctx) => (ctx.state as { session?: { id?: string } }).session?.id,
+  maxAge: 60_000,
+  expiresIn: 30_000,
+  encoding: "base64url",
+  algorithm: "sha256",
+  tokenSource: { header: "x-csrf-token", formField: "_csrf" },
+  onForbidden: async () => new Response("Forbidden", { status: 403 }),
+})
+void csrfOrigin
+void csrfTokenMode
+void csrfBothMode
+
+const csrfOptions: CsrfOptions = { mode: "origin", allowSameSite: true }
+void csrfOptions
+const csrfTokenSource: CsrfTokenSource = (ctx) => ctx.req.headers.get("x-csrf-token")
+void csrfTokenSource
+
+app.get("/csrf-form", (ctx) => {
+  const token: string = csrfToken(ctx)
+  const explicit: string = csrfToken(ctx, {
+    secret: "csrf-type-test-secret",
+    sessionId: (c) => (c.state as { session?: { id?: string } }).session?.id,
+    expiresIn: 60_000,
+  })
+  const tokenOptions: CsrfTokenOptions = { secret: "csrf-type-test-secret" }
+  void tokenOptions
+  return new Response(`${token}:${explicit}`)
+})
+
+// @ts-expect-error csrf mode is restricted
+csrf({ mode: "invalid" })
+// @ts-expect-error token source mode is restricted
+csrf({ mode: "token", secret: "s", tokenSource: "cookie" })
+// @ts-expect-error encoding is restricted
+csrf({ mode: "token", secret: "s", encoding: "utf8" })
+// @ts-expect-error algorithm is restricted
+csrf({ mode: "token", secret: "s", algorithm: "md5" })
+// @ts-expect-error maxAge is a number
+csrf({ mode: "token", secret: "s", maxAge: "1h" })
+// @ts-expect-error csrfToken secret must be a string or array
+csrfToken(app as unknown as Context, { secret: 1 })

@@ -1614,8 +1614,19 @@ export type {
 } from "./middleware/rate-limit.ts"
 export { timeout } from "./middleware/timeout.ts"
 export type { TimeoutState } from "./middleware/timeout.ts"
-export { csrf } from "./middleware/csrf.ts"
-export type { CsrfOptions } from "./middleware/csrf.ts"
+export { csrf, csrfToken } from "./middleware/csrf.ts"
+export type {
+  CsrfMode,
+  CsrfOptions,
+  CsrfSessionId,
+  CsrfTokenAlgorithm,
+  CsrfTokenEncoding,
+  CsrfTokenExtractor,
+  CsrfTokenOptions,
+  CsrfTokenSource,
+  CsrfTokenSourceMode,
+  CsrfTokenSourceOptions,
+} from "./middleware/csrf.ts"
 export { memorySessionStore, session } from "./middleware/session.ts"
 export type {
   MemorySessionStoreOptions,
