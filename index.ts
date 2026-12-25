@@ -4,10 +4,12 @@ import {
   markSingleNext,
 } from "./middleware/internal.ts"
 import {
-  attachResponseBoundary,
   cancelScope,
-  createRequestScope,
-  getScopeForRequest,
+  failRouteRequest,
+  finishRouteResponse,
+  LIFECYCLE_EPOCH,
+  LIFECYCLE_RUNTIME,
+  signalForContext,
   type LifecycleRuntime,
   type RequestScope,
   type WaitUntilErrorHandler,
@@ -193,20 +195,33 @@ export class App<State = {}> {
   private rejectingRequests = false
   private shutdownController = new AbortController()
   private activeScopes = new Set<RequestScope>()
+  private activeRequests = 0
+  private requestEpoch = 0
   private drainWaiters: Array<() => void> = []
   private waitUntilPending = new Set<Promise<unknown>>()
   private waitUntilErrorHandler?: WaitUntilErrorHandler
   private forceRequested = false
+  private planVersion = 0
+  private requestPlan?: { version: number; routes: Routes; fetch: RouteHandler }
   private readonly lifecycle: LifecycleRuntime = {
     draining: () => this.drainingState,
     rejecting: () => this.rejectingRequests,
     shutdownSignal: () => this.shutdownController.signal,
+    beginRequest: () => {
+      this.activeRequests++
+      return this.requestEpoch
+    },
+    endRequest: (epoch) => {
+      if (epoch !== this.requestEpoch) return
+      if (this.activeRequests > 0) this.activeRequests--
+      this.notifyDrainWaiters()
+    },
     addScope: (scope) => {
       this.activeScopes.add(scope)
     },
     removeScope: (scope) => {
       this.activeScopes.delete(scope)
-      this.notifyDrainWaiters()
+      this.lifecycle.endRequest(scope.epoch)
     },
     trackWaitUntil: (promise) => {
       this.waitUntilPending.add(promise)
@@ -231,11 +246,16 @@ export class App<State = {}> {
     return this.drainingState
   }
 
-  private notifyDrainWaiters(): void {
-    if (this.activeScopes.size !== 0 || this.drainWaiters.length === 0) return
+  private wakeDrainWaiters(): void {
+    if (this.drainWaiters.length === 0) return
     const waiters = this.drainWaiters
     this.drainWaiters = []
     for (const waiter of waiters) waiter()
+  }
+
+  private notifyDrainWaiters(): void {
+    if (this.activeRequests !== 0 || this.drainWaiters.length === 0) return
+    this.wakeDrainWaiters()
   }
 
   private abortActiveScopes(reason: unknown): void {
@@ -252,7 +272,7 @@ export class App<State = {}> {
     }
     this.abortActiveScopes(reason)
     this.stoppingServer?.stop(true)
-    this.notifyDrainWaiters()
+    this.wakeDrainWaiters()
   }
 
   private reportWaitUntilError(error: unknown, ctx: Context<any>): void {
@@ -325,6 +345,7 @@ export class App<State = {}> {
     scope: string | Middleware<any>,
     ...middlewares: Middleware<any>[]
   ): this {
+    this.planVersion++
     if (typeof scope === "string") {
       if (middlewares.length === 0) {
         throw new TypeError(`app.use("${scope}") requires at least one middleware`)
@@ -419,17 +440,20 @@ export class App<State = {}> {
   onError(handler: ErrorHandler<State>): this {
     assertFunction(handler, "error handler")
     this.errorHandler = handler
+    this.planVersion++
     return this
   }
 
   notFound(handler: FallbackHandler): this {
     assertFunction(handler, "notFound handler")
     this.fallback = handler
+    this.planVersion++
     return this
   }
 
   websocket(handler: Bun.WebSocketHandler<any>): this {
     this.wsHandler = handler
+    this.planVersion++
     return this
   }
 
@@ -477,6 +501,9 @@ export class App<State = {}> {
     this.forceRequested = false
     this.stoppingServer = undefined
     this.shutdownController = new AbortController()
+    this.requestEpoch++
+    this.activeRequests = 0
+    this.activeScopes.clear()
     this.drainWaiters = []
     this.waitUntilPending.clear()
     const server = Bun.serve({ ...serveOptions, ...this.toBun() } as Parameters<typeof Bun.serve>[0])
@@ -525,13 +552,13 @@ export class App<State = {}> {
   }
 
   private waitForDrain(timeoutMs: number): Promise<boolean> {
-    if (this.activeScopes.size === 0) return Promise.resolve(true)
+    if (this.activeRequests === 0) return Promise.resolve(true)
     if (timeoutMs <= 0) return Promise.resolve(false)
     return new Promise<boolean>((resolve) => {
       let settled = false
       let timer: ReturnType<typeof setTimeout> | undefined
       const check = () => {
-        if (this.activeScopes.size === 0) finish(true)
+        if (this.activeRequests === 0 || this.forceRequested) finish(true)
       }
       const finish = (ok: boolean) => {
         if (settled) return
@@ -680,6 +707,7 @@ export class App<State = {}> {
             handleError,
             this.initialState,
             pathInfo.cloneParams,
+            path,
           ),
           path,
           lifecycle,
@@ -703,6 +731,7 @@ export class App<State = {}> {
         handleError,
         this.initialState,
         true,
+        undefined,
       ),
       undefined,
       lifecycle,
@@ -763,7 +792,13 @@ export class App<State = {}> {
         : init
           ? new Request(input, init)
           : input
-    const { routes, fetch } = this.toBun()
+    let plan = this.requestPlan
+    if (!plan || plan.version !== this.planVersion) {
+      const { routes, fetch } = this.toBun()
+      plan = { version: this.planVersion, routes, fetch }
+      this.requestPlan = plan
+    }
+    const { routes, fetch } = plan
     if (this.rejectingRequests) return drainResponse()
     let pathname: string
     try {
@@ -800,6 +835,7 @@ export class App<State = {}> {
     }
     const middlewares = args.slice(0, -1) as Middleware<State>[]
     this.routes.push({ path, methods, handler, middlewares })
+    this.planVersion++
     return this
   }
 }
@@ -840,17 +876,33 @@ function makeErrorHandler<State>(handler: ErrorHandler<State>): ErrorSink<State>
   }
 }
 
+type ComposedHandler = (
+  req: Request,
+  server?: Bun.Server<any>,
+  runtime?: LifecycleRuntime,
+  epoch?: number,
+) => Response | Promise<Response>
+
 function compose<State>(
   terminal: Next<State> | Handler<State>,
   chain: Middleware<State>[],
   handleError: ErrorSink<State>,
   initialState: () => State,
   cloneParams: boolean,
+  route: string | undefined,
 ): RouteHandler {
   if (chain.length === 0) {
     const handler = terminal as Handler<State>
-    return (req, server) => {
-      const ctx = makeContext<State>(req, server, initialState, cloneParams)
+    const composed: ComposedHandler = (req, server, runtime, epoch) => {
+      const ctx = makeContext<State>(
+        req,
+        server,
+        initialState,
+        cloneParams,
+        route,
+        runtime,
+        epoch ?? 0,
+      )
       try {
         const result = handler(ctx)
         if (result instanceof Response) return result
@@ -876,6 +928,7 @@ function compose<State>(
         return handleError(error, ctx)
       }
     }
+    return composed as RouteHandler
   }
 
   // Invariant: the chain always invokes the terminal with a context
@@ -898,13 +951,31 @@ function compose<State>(
           throw new Error("next() called multiple times in the same middleware")
         }
         called = true
+        if (
+          c !== undefined &&
+          c !== ctx &&
+          c.req === ctx!.req &&
+          !("signal" in (c as any))
+        ) {
+          // `{ ...ctx }` cannot copy the lazy prototype signal accessor;
+          // materialize it on the copy so downstream sees ctx.signal.
+          ;(c as Context<State>).signal = ctx!.signal
+        }
         return inner(c ?? ctx)
       })
     }
   }
 
-  return (req, server) => {
-    const ctx = makeContext<State>(req, server, initialState, cloneParams)
+  const composed: ComposedHandler = (req, server, runtime, epoch) => {
+    const ctx = makeContext<State>(
+      req,
+      server,
+      initialState,
+      cloneParams,
+      route,
+      runtime,
+      epoch ?? 0,
+    )
     try {
       const result = next(ctx)
       if (result instanceof Response) return result
@@ -930,6 +1001,7 @@ function compose<State>(
       return handleError(error, ctx)
     }
   }
+  return composed as RouteHandler
 }
 
 function assertResponse(response: unknown, who: string, req?: Request): Response {
@@ -1008,7 +1080,6 @@ class RequestContext<State> {
   req: Request
   params: Record<string, string>
   state: State
-  signal: AbortSignal
   route: string | undefined
   server: Bun.Server<any> | undefined
 
@@ -1017,15 +1088,40 @@ class RequestContext<State> {
     params: Record<string, string>,
     state: State,
     server: Bun.Server<any> | undefined,
-    signal: AbortSignal,
+    runtime: LifecycleRuntime | undefined,
+    epoch: number,
     route: string | undefined,
   ) {
     this.req = req
     this.params = params
     this.state = state
-    this.signal = signal
     this.route = route
     this.server = server
+    ;(this as any)[LIFECYCLE_RUNTIME] = runtime
+    ;(this as any)[LIFECYCLE_EPOCH] = epoch
+  }
+
+  // Lazy per-request signal: no AbortSignal composition or scope allocation
+  // unless a handler/middleware actually reads ctx.signal. On first read it
+  // promotes to an own data property (like clientIp) so spread copies it.
+  get signal(): AbortSignal {
+    const signal = signalForContext(this as unknown as Context<State>)
+    Object.defineProperty(this, "signal", {
+      value: signal,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+    return signal
+  }
+
+  set signal(value: AbortSignal) {
+    Object.defineProperty(this, "signal", {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
   }
 
   // One shared prototype accessor for every request. On first read/write,
@@ -1070,20 +1166,22 @@ function makeContext<State>(
   server: Bun.Server<any> | undefined,
   initialState: () => State,
   cloneParams: boolean,
+  route: string | undefined,
+  runtime: LifecycleRuntime | undefined,
+  epoch: number,
 ): Context<State> {
   const params = cloneParams
     ? (req as Request & { params?: Record<string, string> }).params
     : undefined
-  const scope = getScopeForRequest(req)
-  const signal = scope?.signal ?? req.signal ?? new AbortController().signal
   return new RequestContext(
     req,
     // Clone so mutating ctx.params cannot rewrite req.params.
     params ? { ...params } : {},
     initialState(),
     server,
-    signal,
-    scope?.route,
+    runtime,
+    epoch,
+    route,
   ) as unknown as Context<State>
 }
 
@@ -1093,20 +1191,27 @@ function wrapRoute<State>(
   lifecycle: LifecycleRuntime,
   allowDuringDrain = false,
 ): RouteHandler {
+  const composed = handler as unknown as ComposedHandler
   return (req, server) => {
     if (lifecycle.rejecting() && !allowDuringDrain) return drainResponse()
-    const scope = createRequestScope(req, lifecycle, route)
-    const result = handler(req, server)
+    const epoch = lifecycle.beginRequest()
+    let result: Response | Promise<Response>
+    try {
+      result = composed(req, server, lifecycle, epoch)
+    } catch (error) {
+      failRouteRequest(req, lifecycle, epoch, error)
+      throw error
+    }
     if (result instanceof Promise) {
       return result.then(
-        (response) => attachResponseBoundary(scope, response),
+        (response) => finishRouteResponse(req, lifecycle, route, epoch, response),
         (error) => {
-          cancelScope(scope, error)
+          failRouteRequest(req, lifecycle, epoch, error)
           throw error
         },
       )
     }
-    return attachResponseBoundary(scope, result)
+    return finishRouteResponse(req, lifecycle, route, epoch, result)
   }
 }
 
@@ -1121,7 +1226,7 @@ function toRouteValue<State>(
 ): RouteHandler | StaticRouteValue {
   if (typeof handler === "function") {
     return wrapRoute(
-      compose(handler, chain, handleError, initialState, cloneParams),
+      compose(handler, chain, handleError, initialState, cloneParams, route),
       route,
       lifecycle,
       isAllowDuringDrain(handler),
@@ -1131,7 +1236,7 @@ function toRouteValue<State>(
   // (zero-copy files, HTML live reload).
   if (chain.length === 0) return handler
   return wrapRoute(
-    compose(staticTerminal(handler), chain, handleError, initialState, cloneParams),
+    compose(staticTerminal(handler), chain, handleError, initialState, cloneParams, route),
     route,
     lifecycle,
   )

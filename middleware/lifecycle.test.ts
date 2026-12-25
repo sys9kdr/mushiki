@@ -173,6 +173,144 @@ describe("request lifecycle callbacks", () => {
   })
 })
 
+describe("lazy lifecycle fast path", () => {
+  test("bare requests never touch req.signal or allocate a scope", async () => {
+    let signalReads = 0
+    const req = {
+      params: { id: "42" },
+      method: "GET",
+      get signal() {
+        signalReads++
+        return undefined
+      },
+    } as unknown as Request
+    const app = createApp().get("/users/:id", ({ params }) => new Response(params.id))
+    const handler = app.toBun().routes["/users/:id"]!.GET! as any
+    const server = { requestIP: () => undefined } as any
+    const res = await handler(req, server)
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe("42")
+    expect(signalReads).toBe(0)
+  })
+
+  test("error responses still get no-store on the fast path", async () => {
+    const app = createApp().get("/err", () => new Response("no", { status: 401 }))
+    expect((await app.request("/err")).headers.get("cache-control")).toBe("no-store")
+    expect((await app.request("/missing")).headers.get("cache-control")).toBe("no-store")
+  })
+
+  test("spread contexts retain signal; ended contexts keep a detached signal", async () => {
+    let observed: AbortSignal | undefined
+    let captured: any
+    const app = createApp()
+      .use((ctx, next) => next({ ...ctx }))
+      .get("/", (ctx) => {
+        captured = ctx
+        observed = ctx.signal
+        return new Response("ok")
+      })
+    const ac = new AbortController()
+    const res = await app.request(new Request("http://localhost/", { signal: ac.signal }))
+    await res.text()
+    expect(observed).toBeDefined()
+    expect(observed?.aborted).toBe(false)
+    ac.abort()
+    await sleep(0)
+    expect(observed?.aborted).toBe(true)
+
+    const ac2 = new AbortController()
+    const res2 = await app.request(new Request("http://localhost/", { signal: ac2.signal }))
+    await res2.text()
+    expect(captured.signal.aborted).toBe(false)
+    ac2.abort()
+    await sleep(0)
+    expect(captured.signal.aborted).toBe(true)
+    expect(() => waitUntil(captured, Promise.resolve())).toThrow()
+  })
+
+  test("stop waits for in-flight bare handlers without lifecycle use", async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let entered!: () => void
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const app = createApp().get("/slow", async () => {
+      entered()
+      await gate
+      return new Response("slow")
+    })
+    const server = await app.start({ port: 0, handleSignals: false })
+    try {
+      const pending = fetch(`http://localhost:${server.port}/slow`)
+      await enteredP
+      let stopped = false
+      const stopping = app.stop({ drainTimeoutMs: 1000 }).then(() => {
+        stopped = true
+      })
+      await sleep(20)
+      expect(stopped).toBe(false)
+      release()
+      const res = await pending
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe("slow")
+      await stopping
+      expect(stopped).toBe(true)
+    } finally {
+      release()
+      await app.stop({ force: true }).catch(() => {})
+    }
+  })
+
+  test("draining holds a scope until a pre-drain streaming body is consumed", async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let entered!: () => void
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c
+        c.enqueue(enc.encode("a"))
+      },
+    })
+    const app = createApp().get("/stream", async () => {
+      entered()
+      await gate
+      return new Response(stream)
+    })
+    const server = await app.start({ port: 0, handleSignals: false })
+    try {
+      const pending = fetch(`http://localhost:${server.port}/stream`)
+      await enteredP
+      let stopped = false
+      const stopping = app.stop({ drainTimeoutMs: 1000 }).then(() => {
+        stopped = true
+      })
+      release()
+      const res = await pending
+      await sleep(20)
+      expect(stopped).toBe(false)
+      const reader = res.body!.getReader()
+      const first = await reader.read()
+      expect(first.done).toBe(false)
+      controller.close()
+      await reader.read()
+      await stopping
+      expect(stopped).toBe(true)
+    } finally {
+      release()
+      await app.stop({ force: true }).catch(() => {})
+    }
+  })
+})
+
 describe("lifecycle edge cases", () => {
   test("invalid callbacks throw and callbacks outside a request are no-ops", () => {
     const ctx = {
