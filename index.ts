@@ -1,8 +1,33 @@
-import { isSingleNext, markSingleNext } from "./middleware/internal.ts"
+import {
+  isAllowDuringDrain,
+  isSingleNext,
+  markSingleNext,
+} from "./middleware/internal.ts"
+import {
+  attachResponseBoundary,
+  cancelScope,
+  createRequestScope,
+  getScopeForRequest,
+  type LifecycleRuntime,
+  type RequestScope,
+  type WaitUntilErrorHandler,
+} from "./middleware/lifecycle.ts"
 export type Context<State = {}> = {
   req: Request
   params: Record<string, string>
   state: State
+  /**
+   * Per-request abort signal. Aborts on client disconnect and when a
+   * graceful shutdown reaches its drain deadline (or is forced). Middleware
+   * such as `timeout()` narrows it for downstream handlers.
+   */
+  signal: AbortSignal
+  /**
+   * Matched route pattern (e.g. `"/users/:id"`), or undefined for the
+   * fallback/unmatched path. Safe to use as a metrics label; never use the
+   * raw request path for labels.
+   */
+  route?: string
   /**
    * Client IP. Initially the socket address from `server.requestIP(req)`
    * (never a header, so it cannot be spoofed by direct clients);
@@ -77,6 +102,34 @@ export type ServeConfig = ServeConfigWithoutWebSocket | ServeConfigWithWebSocket
 export type LifecycleHook = (server: Bun.Server<any>) => void | Promise<void>
 export type ShutdownHook = () => void | Promise<void>
 
+export type ShutdownOptions = {
+  /** How long to wait for in-flight requests before aborting/force-closing. Default 10000ms. */
+  drainTimeoutMs?: number
+  /** Per-hook timeout; a timed-out hook is isolated like a throwing one. Default 10000ms. */
+  hookTimeoutMs?: number
+  /** Bound on draining waitUntil work during shutdown. Default 5000ms. */
+  waitUntilTimeoutMs?: number
+  /** Skip draining and force-close immediately. */
+  force?: boolean
+}
+
+const DEFAULT_DRAIN_TIMEOUT_MS = 10_000
+const DEFAULT_HOOK_TIMEOUT_MS = 10_000
+const DEFAULT_WAIT_UNTIL_TIMEOUT_MS = 5_000
+
+function shutdownReason(message: string): unknown {
+  return typeof DOMException === "function"
+    ? new DOMException(message, "AbortError")
+    : new Error(message)
+}
+
+function drainResponse(): Response {
+  return new Response("Service Unavailable", {
+    status: 503,
+    headers: { "cache-control": "no-store", connection: "close" },
+  })
+}
+
 /** `Bun.serve()` options Seiro does not own; `routes`/`fetch`/`error` come from `toBun()`. */
 export type ServeOptions = Omit<
   Parameters<typeof Bun.serve>[0],
@@ -134,9 +187,114 @@ export class App<State = {}> {
   private shutdownHooks: ShutdownHook[] = []
   private readonly initialState: () => State
   private server?: Bun.Server<any>
+  private stoppingServer?: Bun.Server<any>
   private shutdownPromise?: Promise<boolean>
+  private drainingState = false
+  private shutdownController = new AbortController()
+  private activeScopes = new Set<RequestScope>()
+  private drainWaiters: Array<() => void> = []
+  private waitUntilPending = new Set<Promise<unknown>>()
+  private waitUntilErrorHandler?: WaitUntilErrorHandler
+  private forceRequested = false
+  private readonly lifecycle: LifecycleRuntime = {
+    draining: () => this.drainingState,
+    shutdownSignal: () => this.shutdownController.signal,
+    addScope: (scope) => {
+      this.activeScopes.add(scope)
+    },
+    removeScope: (scope) => {
+      this.activeScopes.delete(scope)
+      this.notifyDrainWaiters()
+    },
+    trackWaitUntil: (promise) => {
+      this.waitUntilPending.add(promise)
+      promise.then(() => {
+        this.waitUntilPending.delete(promise)
+      })
+    },
+    reportWaitUntilError: (error, ctx) => {
+      this.reportWaitUntilError(error, ctx)
+    },
+  }
   private readonly signalShutdown = () => {
+    if (this.shutdownPromise) {
+      this.forceShutdown()
+      return
+    }
     void this.shutdown().then((ok) => process.exit(ok ? 0 : 1))
+  }
+
+  /** True from the synchronous start of graceful shutdown until restart. */
+  get draining(): boolean {
+    return this.drainingState
+  }
+
+  private notifyDrainWaiters(): void {
+    if (this.activeScopes.size !== 0 || this.drainWaiters.length === 0) return
+    const waiters = this.drainWaiters
+    this.drainWaiters = []
+    for (const waiter of waiters) waiter()
+  }
+
+  private abortActiveScopes(reason: unknown): void {
+    for (const scope of [...this.activeScopes]) {
+      cancelScope(scope, reason)
+    }
+  }
+
+  private forceShutdown(): void {
+    this.forceRequested = true
+    const reason = shutdownReason("shutdown forced")
+    if (!this.shutdownController.signal.aborted) {
+      this.shutdownController.abort(reason)
+    }
+    this.abortActiveScopes(reason)
+    this.stoppingServer?.stop(true)
+    this.notifyDrainWaiters()
+  }
+
+  private reportWaitUntilError(error: unknown, ctx: Context<any>): void {
+    const handler = this.waitUntilErrorHandler
+    if (!handler) {
+      console.error("waitUntil failed", error)
+      return
+    }
+    try {
+      const result = handler(error, ctx)
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+        Promise.resolve(result).catch((handlerError) => {
+          console.error("waitUntil error handler failed", handlerError)
+        })
+      }
+    } catch (handlerError) {
+      console.error("waitUntil error handler failed", handlerError)
+    }
+  }
+
+  onWaitUntilError(handler: WaitUntilErrorHandler): this {
+    assertFunction(handler, "waitUntil error handler")
+    this.waitUntilErrorHandler = handler
+    return this
+  }
+
+  /**
+   * Await all pending waitUntil work. Useful in tests; shutdown uses a
+   * bounded version so background work cannot block exit forever.
+   */
+  async drainWaitUntil(options: { timeoutMs?: number } = {}): Promise<void> {
+    const timeoutMs = options.timeoutMs
+    const deadline = timeoutMs !== undefined ? Date.now() + timeoutMs : undefined
+    while (this.waitUntilPending.size > 0) {
+      const pending = [...this.waitUntilPending]
+      if (deadline === undefined) {
+        await Promise.all(pending)
+        continue
+      }
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) return
+      const completed = await waitAtMost(Promise.all(pending).then(() => true), remaining)
+      if (!completed) return
+    }
   }
 
   constructor(initialState?: InitialState<State>) {
@@ -312,12 +470,18 @@ export class App<State = {}> {
       throw new Error("app is already started; call app.stop() before starting it again")
     }
     const { handleSignals = true, ...serveOptions } = options
+    this.drainingState = false
+    this.forceRequested = false
+    this.stoppingServer = undefined
+    this.shutdownController = new AbortController()
+    this.drainWaiters = []
+    this.waitUntilPending.clear()
     const server = Bun.serve({ ...serveOptions, ...this.toBun() } as Parameters<typeof Bun.serve>[0])
     this.server = server
     this.shutdownPromise = undefined
     if (handleSignals) {
-      process.once("SIGINT", this.signalShutdown)
-      process.once("SIGTERM", this.signalShutdown)
+      process.on("SIGINT", this.signalShutdown)
+      process.on("SIGTERM", this.signalShutdown)
     }
 
     try {
@@ -335,13 +499,16 @@ export class App<State = {}> {
   }
 
   /**
-   * Run shutdown hooks (each isolated: one failing hook does not skip the
-   * rest), stop the server, and remove the signal handlers installed by
-   * `start()`. Throws an `AggregateError` if any hook failed, after cleanup.
+   * Gracefully drain in-flight requests (new requests get 503 from the start
+   * of draining), force-close at the deadline, bounded-drain waitUntil work,
+   * run shutdown hooks (each isolated with a timeout), and remove the signal
+   * handlers installed by `start()`. Throws an `AggregateError` if any hook
+   * failed or timed out, after cleanup. A second SIGINT/SIGTERM forces the
+   * drain/close immediately while still running the hooks.
    */
-  async stop(): Promise<void> {
+  async stop(options: ShutdownOptions = {}): Promise<void> {
     if (!this.server && !this.shutdownPromise) return
-    const ok = await this.shutdown()
+    const ok = await this.shutdown(options)
     if (!ok) {
       throw new AggregateError(this.shutdownErrors, "one or more shutdown hooks failed")
     }
@@ -354,22 +521,71 @@ export class App<State = {}> {
     process.removeListener("SIGTERM", this.signalShutdown)
   }
 
+  private waitForDrain(timeoutMs: number): Promise<boolean> {
+    if (this.activeScopes.size === 0) return Promise.resolve(true)
+    if (timeoutMs <= 0) return Promise.resolve(false)
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const check = () => {
+        if (this.activeScopes.size === 0) finish(true)
+      }
+      const finish = (ok: boolean) => {
+        if (settled) return
+        settled = true
+        if (timer !== undefined) clearTimeout(timer)
+        const index = this.drainWaiters.indexOf(check)
+        if (index !== -1) this.drainWaiters.splice(index, 1)
+        resolve(ok)
+      }
+      timer = setTimeout(() => finish(false), timeoutMs)
+      ;(timer as unknown as { unref?: () => void }).unref?.()
+      this.drainWaiters.push(check)
+    })
+  }
+
   /** Idempotent: concurrent SIGINT/SIGTERM/stop() share one shutdown. */
-  private shutdown(): Promise<boolean> {
-    this.shutdownPromise ??= (async () => {
-      this.removeSignalHandlers()
+  private shutdown(options: ShutdownOptions = {}): Promise<boolean> {
+    if (this.shutdownPromise) {
+      if (options.force === true) this.forceShutdown()
+      return this.shutdownPromise
+    }
+    this.shutdownPromise = (async () => {
       const server = this.server
       this.server = undefined
+      this.stoppingServer = server
+      this.drainingState = true
       this.shutdownErrors = []
+      const drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS
+      const hookTimeoutMs = options.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS
+      const waitUntilTimeoutMs = options.waitUntilTimeoutMs ?? DEFAULT_WAIT_UNTIL_TIMEOUT_MS
+
+      if (options.force === true) {
+        this.forceShutdown()
+      } else {
+        const drained = await this.waitForDrain(drainTimeoutMs)
+        if (!drained) {
+          this.forceShutdown()
+        } else if (!this.forceRequested) {
+          await server?.stop(false)
+        }
+      }
+      if (this.forceRequested) server?.stop(true)
+
+      if (!this.forceRequested) {
+        await this.drainWaitUntil({ timeoutMs: waitUntilTimeoutMs })
+      }
+
       for (const hook of this.shutdownHooks) {
         try {
-          await hook()
+          await runWithTimeout(hook, hookTimeoutMs)
         } catch (error) {
           console.error(error)
           this.shutdownErrors.push(error)
         }
       }
-      server?.stop(true)
+      this.stoppingServer = undefined
+      this.removeSignalHandlers()
       return this.shutdownErrors.length === 0
     })()
     return this.shutdownPromise
@@ -382,6 +598,7 @@ export class App<State = {}> {
     const fallback = this.fallback
     const wsHandler = this.wsHandler
     const handleError = makeErrorHandler(errorHandler)
+    const lifecycle = this.lifecycle
     const routes: Routes = {}
     const info = new Map<
       string,
@@ -429,6 +646,8 @@ export class App<State = {}> {
         handleError,
         this.initialState,
         pathInfo.cloneParams,
+        route.path,
+        lifecycle,
       )
       const entry = (routes[route.path] ??= {})
       for (const method of route.methods) {
@@ -449,12 +668,16 @@ export class App<State = {}> {
       // route-level) so e.g. a route-level cors() can answer preflight;
       // the terminal is 404 when nothing short-circuits.
       if (!entry.OPTIONS) {
-        entry.OPTIONS = compose(
-          () => new Response("Not Found", { status: 404 }),
-          [...pathInfo.chain, ...pathInfo.routeMiddlewares],
-          handleError,
-          this.initialState,
-          pathInfo.cloneParams,
+        entry.OPTIONS = wrapRoute(
+          compose(
+            () => new Response("Not Found", { status: 404 }),
+            [...pathInfo.chain, ...pathInfo.routeMiddlewares],
+            handleError,
+            this.initialState,
+            pathInfo.cloneParams,
+          ),
+          path,
+          lifecycle,
         )
       }
     }
@@ -467,13 +690,17 @@ export class App<State = {}> {
     for (let i = 0; i < this.middlewares.length; i++) {
       fetchChain.push(scoped(this.middlewares[i]!))
     }
-    const fetch = compose(
-      (ctx: Context<State>) =>
-        fallback ? fallback(ctx.req, ctx.server) : new Response("Not Found", { status: 404 }),
-      fetchChain,
-      handleError,
-      this.initialState,
-      true,
+    const fetch = wrapRoute(
+      compose(
+        (ctx: Context<State>) =>
+          fallback ? fallback(ctx.req, ctx.server) : new Response("Not Found", { status: 404 }),
+        fetchChain,
+        handleError,
+        this.initialState,
+        true,
+      ),
+      undefined,
+      lifecycle,
     )
 
     const base: ServeConfigWithoutWebSocket = {
@@ -532,6 +759,7 @@ export class App<State = {}> {
           ? new Request(input, init)
           : input
     const { routes, fetch } = this.toBun()
+    if (this.drainingState) return drainResponse()
     let pathname: string
     try {
       pathname = new URL(req.url).pathname
@@ -728,10 +956,55 @@ function assertFunction(value: unknown, who: string): void {
   }
 }
 
+function waitAtMost<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  if (ms <= 0) return Promise.resolve(undefined)
+  return new Promise<T | undefined>((resolve) => {
+    let done = false
+    const timer = setTimeout(() => {
+      if (done) return
+      done = true
+      resolve(undefined)
+    }, ms)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+    promise.then((value) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(value)
+    })
+  })
+}
+
+async function runWithTimeout(
+  hook: () => void | Promise<void>,
+  ms: number,
+): Promise<void> {
+  if (ms <= 0) {
+    await Promise.resolve().then(hook)
+    return
+  }
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true
+      reject(new Error(`shutdown hook timed out after ${ms}ms`))
+    }, ms)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+  })
+  try {
+    await Promise.race([Promise.resolve().then(hook), timeout])
+  } finally {
+    if (!timedOut && timer !== undefined) clearTimeout(timer)
+  }
+}
+
 class RequestContext<State> {
   req: Request
   params: Record<string, string>
   state: State
+  signal: AbortSignal
+  route: string | undefined
   server: Bun.Server<any> | undefined
 
   constructor(
@@ -739,10 +1012,14 @@ class RequestContext<State> {
     params: Record<string, string>,
     state: State,
     server: Bun.Server<any> | undefined,
+    signal: AbortSignal,
+    route: string | undefined,
   ) {
     this.req = req
     this.params = params
     this.state = state
+    this.signal = signal
+    this.route = route
     this.server = server
   }
 
@@ -792,28 +1069,67 @@ function makeContext<State>(
   const params = cloneParams
     ? (req as Request & { params?: Record<string, string> }).params
     : undefined
+  const scope = getScopeForRequest(req)
+  const signal = scope?.signal ?? req.signal ?? new AbortController().signal
   return new RequestContext(
     req,
     // Clone so mutating ctx.params cannot rewrite req.params.
     params ? { ...params } : {},
     initialState(),
     server,
+    signal,
+    scope?.route,
   ) as unknown as Context<State>
 }
+
+function wrapRoute<State>(
+  handler: RouteHandler,
+  route: string | undefined,
+  lifecycle: LifecycleRuntime,
+  allowDuringDrain = false,
+): RouteHandler {
+  return (req, server) => {
+    if (lifecycle.draining() && !allowDuringDrain) return drainResponse()
+    const scope = createRequestScope(req, lifecycle, route)
+    const result = handler(req, server)
+    if (result instanceof Promise) {
+      return result.then(
+        (response) => attachResponseBoundary(scope, response),
+        (error) => {
+          cancelScope(scope, error)
+          throw error
+        },
+      )
+    }
+    return attachResponseBoundary(scope, result)
+  }
+}
+
 function toRouteValue<State>(
   handler: Handler<State> | StaticRouteValue,
   chain: Middleware<State>[],
   handleError: ErrorSink<State>,
   initialState: () => State,
   cloneParams: boolean,
+  route: string,
+  lifecycle: LifecycleRuntime,
 ): RouteHandler | StaticRouteValue {
   if (typeof handler === "function") {
-    return compose(handler, chain, handleError, initialState, cloneParams)
+    return wrapRoute(
+      compose(handler, chain, handleError, initialState, cloneParams),
+      route,
+      lifecycle,
+      isAllowDuringDrain(handler),
+    )
   }
   // Bun-native fast path: no middleware, Bun serves the value directly
   // (zero-copy files, HTML live reload).
   if (chain.length === 0) return handler
-  return compose(staticTerminal(handler), chain, handleError, initialState, cloneParams)
+  return wrapRoute(
+    compose(staticTerminal(handler), chain, handleError, initialState, cloneParams),
+    route,
+    lifecycle,
+  )
 }
 
 // A static value as a per-request factory, so middleware still runs.
@@ -1171,5 +1487,40 @@ export type {
   SessionState,
   SessionStore,
 } from "./middleware/session.ts"
-export { clientIp, resolveClientIp } from "./middleware/client-ip.ts"
+export {
+  absoluteUrl,
+  clientIp,
+  isSecure,
+  proxyTrust,
+  resolveClientIp,
+  resolveForwardedHost,
+  resolveForwardedProto,
+} from "./middleware/client-ip.ts"
 export type { ClientIpOptions, TrustProxy } from "./middleware/client-ip.ts"
+export {
+  abortableStream,
+  bindSignal,
+  onCancel,
+  onClose,
+  onFinish,
+  waitUntil,
+} from "./middleware/lifecycle.ts"
+export type {
+  LifecycleCallback,
+  LifecycleInfo,
+  WaitUntilErrorHandler,
+} from "./middleware/lifecycle.ts"
+export {
+  ensureRequestId,
+  ensureTrace,
+  formatTraceparent,
+  observe,
+  parseTraceparent,
+  traceHeaders,
+} from "./middleware/observe.ts"
+export type { ObserveOptions, ObserveState, ParsedTraceparent } from "./middleware/observe.ts"
+export { createMetrics } from "./middleware/metrics.ts"
+export type { Metrics, MetricsEvent, MetricsOptions, MetricsSink } from "./middleware/metrics.ts"
+export { cachePolicy, noStore, noStoreError } from "./middleware/cache-policy.ts"
+export type { CachePolicyOptions } from "./middleware/cache-policy.ts"
+export { idleTimeout } from "./middleware/idle-timeout.ts"

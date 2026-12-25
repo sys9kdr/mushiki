@@ -1,0 +1,254 @@
+import { describe, expect, test } from "bun:test"
+import {
+  createApp,
+  createMetrics,
+  ensureRequestId,
+  ensureTrace,
+  formatTraceparent,
+  logger,
+  observe,
+  parseTraceparent,
+  traceHeaders,
+  type LogEntry,
+} from "../index.ts"
+
+const TRACE_RE = /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+describe("observe", () => {
+  test("generates requestId and trace once, echoes them, and exposes traceHeaders", async () => {
+    const app = createApp()
+      .use(observe())
+      .get("/", (ctx) =>
+        Response.json({
+          id: ctx.state.requestId,
+          trace: ctx.state.trace,
+          headers: traceHeaders(ctx),
+        }),
+      )
+    const res = await app.request("/")
+    const body = (await res.json()) as {
+      id: string
+      trace: string
+      headers: Record<string, string>
+    }
+    expect(body.id).toMatch(UUID_RE)
+    expect(body.trace).toMatch(TRACE_RE)
+    expect(body.headers).toEqual({ traceparent: body.trace })
+    expect(res.headers.get("x-request-id")).toBe(body.id)
+    expect(res.headers.get("traceparent")).toBe(body.trace)
+  })
+
+  test("valid traceparent round-trips; invalid values are replaced", async () => {
+    const valid = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    const app = createApp()
+      .use(observe())
+      .get("/", (ctx) => Response.json({ trace: ctx.state.trace, headers: traceHeaders(ctx) }))
+    const ok = await app.request("/", { headers: { traceparent: valid } })
+    const okBody = (await ok.json()) as { trace: string; headers: Record<string, string> }
+    expect(okBody.trace).toBe(valid)
+    expect(okBody.headers.traceparent).toBe(valid)
+    expect(ok.headers.get("traceparent")).toBe(valid)
+
+    const invalidValues = [
+      "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+      "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+      "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+      "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+      "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-zz",
+      valid + "extra",
+      "",
+    ]
+    for (const value of invalidValues) {
+      const res = await app.request("/", { headers: { traceparent: value } })
+      const body = (await res.json()) as { trace: string }
+      expect(body.trace).toMatch(TRACE_RE)
+      if (value !== "") expect(body.trace).not.toBe(value)
+    }
+  })
+
+  test("logger and observe agree on a single requestId", async () => {
+    const entries: LogEntry[] = []
+    let stateId = ""
+    const app = createApp()
+      .use(observe())
+      .use(logger({ sink: (entry) => { entries.push(entry) } }))
+      .get("/", (ctx) => {
+        stateId = ctx.state.requestId
+        return new Response(ctx.state.requestId)
+      })
+    const res = await app.request("/", { headers: { "x-request-id": "corr-1" } })
+    expect(await res.text()).toBe("corr-1")
+    expect(stateId).toBe("corr-1")
+    expect(entries[0]!.requestId).toBe("corr-1")
+    expect(res.headers.get("x-request-id")).toBe("corr-1")
+  })
+
+  test("ctx.route exposes the matched pattern and is undefined for fallback", async () => {
+    const app = createApp()
+      .get("/users/:id", (ctx) => Response.json({ route: ctx.route ?? null }))
+      .notFound((_req) => Response.json({ route: "fallback" }, { status: 404 }))
+    expect(await (await app.request("/users/42")).json()).toEqual({ route: "/users/:id" })
+    const missing = await app.request("/nope")
+    expect(await missing.json()).toEqual({ route: "fallback" })
+  })
+
+  test("rejects invalid observe options", () => {
+    expect(() => observe(null as any)).toThrow(TypeError)
+    expect(() => observe({ header: "bad header" })).toThrow(TypeError)
+    expect(() => observe({ traceHeader: "bad:header" })).toThrow(TypeError)
+  })
+
+  test("observe handles async downstream, disabled headers, and out-of-range responses", async () => {
+    const app = createApp()
+      .use(observe({ responseHeaders: false }))
+      .get("/async", async () => {
+        await Bun.sleep(1)
+        return new Response("ok")
+      })
+    const res = await app.request("/async")
+    expect(await res.text()).toBe("ok")
+    expect(res.headers.get("x-request-id")).toBeNull()
+    expect(res.headers.get("traceparent")).toBeNull()
+
+    const errorApp = createApp()
+      .use(observe())
+      .get("/error", () => Response.error())
+    const err = await errorApp.request("/error")
+    expect(err.status).toBe(0)
+  })
+
+  test("parseTraceparent/formatTraceparent/ensureTrace reuse valid state", () => {
+    expect(parseTraceparent(undefined)).toBeUndefined()
+    expect(parseTraceparent("not-a-trace")).toBeUndefined()
+    const tp = formatTraceparent("a".repeat(32), "b".repeat(16), "00")
+    expect(tp).toBe(`00-${"a".repeat(32)}-${"b".repeat(16)}-00`)
+    const ctx = {
+      req: new Request("http://x/"),
+      params: {},
+      state: { requestId: "existing", trace: "invalid" },
+    } as any
+    expect(ensureRequestId(ctx)).toBe("existing")
+    const first = ensureTrace(ctx)
+    expect(first).toMatch(TRACE_RE)
+    expect(ensureTrace(ctx)).toBe(first)
+    expect(traceHeaders(ctx)).toEqual({ traceparent: first })
+  })
+})
+
+describe("metrics", () => {
+  test("labels by route pattern or unmatched, never raw path; records final status", async () => {
+    const metrics = createMetrics()
+    const app = createApp()
+      .use(metrics)
+      .get("/users/:id", ({ params }) => Response.json({ id: params.id }))
+      .get("/boom", () => {
+        throw new Error("boom")
+      })
+    const original = console.error
+    console.error = () => {}
+    try {
+      await app.request("/users/1")
+      await app.request("/users/2")
+      await app.request("/missing")
+      await app.request("/boom")
+    } finally {
+      console.error = original
+    }
+    const text = metrics.render()
+    expect(text).toContain('route="/users/:id"')
+    expect(text).toContain('status="200"} 2')
+    expect(text).toContain('route="unmatched"')
+    expect(text).toContain('status="404"} 1')
+    expect(text).toContain('route="/boom"')
+    expect(text).toContain('status="500"} 1')
+    expect(text).not.toContain("/users/1")
+    expect(text).not.toContain("/users/2")
+    expect(text).not.toContain("/missing")
+  })
+
+  test("endpoint renders Prometheus text and escapes label values", async () => {
+    const metrics = createMetrics()
+    metrics.record({
+      method: "GET",
+      route: 'weird"route\\x\n',
+      status: 200,
+      durationMs: 12,
+    })
+    const app = createApp().get("/metrics", metrics.handler)
+    const res = await app.request("/metrics")
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toContain("text/plain")
+    const text = await res.text()
+    expect(text).toContain("# TYPE seiro_http_requests_total counter")
+    expect(text).toContain('route="weird\\"route\\\\x\\n"')
+    expect(text).toContain("seiro_http_request_duration_seconds_count")
+    // Every non-comment metric line has a numeric value and balanced quotes.
+    for (const line of text.split("\n")) {
+      if (!line || line.startsWith("#")) continue
+      expect(line).toMatch(/^[a-zA-Z_:][a-zA-Z0-9_:]*\{.*\} [0-9.eE+-]+$/)
+    }
+    const res2 = await app.request("/metrics")
+    expect(await res2.text()).toBe(text)
+    expect(metrics.handler()).toBe(metrics.handler)
+    metrics.reset()
+    expect(metrics.render()).not.toContain("weird")
+  })
+
+  test("metrics.middleware() alias works with use()", async () => {
+    const metrics = createMetrics()
+    const app = createApp()
+      .use(metrics.middleware())
+      .get("/x", () => new Response("ok"))
+    await app.request("/x")
+    expect(metrics.render()).toContain('route="/x"')
+  })
+
+  test("metrics options validation, custom prefix/labels, and sorting", () => {
+    expect(() => createMetrics(null as any)).toThrow(TypeError)
+    expect(() => createMetrics({ prefix: "bad prefix" })).toThrow(TypeError)
+    expect(() => createMetrics({ unmatchedLabel: "" })).toThrow(TypeError)
+    const metrics = createMetrics({ prefix: "app_http", unmatchedLabel: "none" })
+    metrics.record({ method: "POST", route: "/b", status: 500, durationMs: 2 })
+    metrics.record({ method: "GET", route: "/a", status: 200, durationMs: 1 })
+    metrics.record({ method: "GET", route: "/a", status: 404 })
+    metrics.record({ method: "GET", route: "", status: 200 })
+    const text = metrics.render()
+    expect(text).toContain("app_http_requests_total")
+    expect(text).toContain('route="none"')
+    const lines = text.split("\n").filter((line) => line.startsWith("app_http_requests_total{"))
+    expect(lines[0]).toContain('method="GET"')
+    expect(lines[0]).toContain('route="/a"')
+    expect(lines[0]).toContain('status="200"')
+    expect(metrics.text()).toBe(text)
+    expect(metrics.endpoint()).toBe(metrics.handler)
+  })
+
+  test("metrics middleware works directly without a core request scope", async () => {
+    const metrics = createMetrics()
+    const ctx = {
+      req: new Request("http://x/direct"),
+      params: {},
+      state: {},
+      signal: new AbortController().signal,
+    } as any
+    const sync = await (metrics.middleware as any)(ctx, () => new Response("ok"))
+    expect(sync.status).toBe(200)
+    const asyncRes = await (metrics.middleware as any)(ctx, async () => new Response("ok"))
+    expect(asyncRes.status).toBe(200)
+    const original = console.error
+    console.error = () => {}
+    try {
+      expect(() =>
+        (metrics.middleware as any)(ctx, () => {
+          throw new Error("direct boom")
+        }),
+      ).toThrow("direct boom")
+    } finally {
+      console.error = original
+    }
+    const text = metrics.render()
+    expect(text).toContain('route="unmatched"')
+    expect(text).toContain('status="500"')
+  })
+})

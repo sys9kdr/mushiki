@@ -16,3 +16,14 @@ export function markSingleNext(middleware: Middleware<any>): Middleware<any> {
 export function isSingleNext(middleware: Middleware<any>): boolean {
   return (middleware as any)[SINGLE_NEXT] === true
 }
+
+export const ALLOW_DURING_DRAIN = Symbol.for("seiro.allowDuringDrain")
+
+export function markAllowDuringDrain<T extends Function>(fn: T): T {
+  Object.defineProperty(fn, ALLOW_DURING_DRAIN, { value: true })
+  return fn
+}
+
+export function isAllowDuringDrain(fn: unknown): boolean {
+  return typeof fn === "function" && (fn as any)[ALLOW_DURING_DRAIN] === true
+}

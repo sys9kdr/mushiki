@@ -1,12 +1,16 @@
-import type { Middleware } from "../index.ts"
+import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 
 export type TimeoutState = { signal?: AbortSignal }
 
+type TimeoutContext = Omit<Context<TimeoutState>, "signal"> & { signal?: AbortSignal }
+type TimeoutMiddleware = Middleware<TimeoutState> &
+  ((ctx: TimeoutContext, next: Next<TimeoutState>) => Response | Promise<Response>)
+
 export function timeout(
   ms: number,
   onTimeout: () => Response = () => new Response("Request Timeout", { status: 408 }),
-): Middleware<TimeoutState> {
+): TimeoutMiddleware {
   // setTimeout silently clamps NaN/negative to ~0 and values over 2^31-1
   // (including Infinity) to 1ms, which would 408 nearly every request.
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0 || ms > 2_147_483_647) {
@@ -18,22 +22,32 @@ export function timeout(
 
   return markSingleNext((ctx, next) => {
     const controller = new AbortController()
-    // Compose with any signal an earlier middleware set and with the
-    // client-disconnect signal, instead of overwriting them: aborting
-    // either must reach the handler.
+    // Compose with the core request signal (client disconnect + shutdown),
+    // any earlier middleware's signal, and req.signal directly (for plain
+    // contexts in unit tests), instead of overwriting them.
     const sources: AbortSignal[] = [controller.signal]
+    const requestCtx = ctx as Context<TimeoutState>
+    if (requestCtx.signal) sources.push(requestCtx.signal)
     if (ctx.state.signal) sources.push(ctx.state.signal)
     if (ctx.req.signal) sources.push(ctx.req.signal)
-    ctx.state.signal = sources.length > 1 ? AbortSignal.any(sources) : controller.signal
+    const signal = sources.length > 1 ? AbortSignal.any(sources) : controller.signal
+    // Keep state.signal for backwards compatibility; narrow ctx.signal for
+    // downstream middleware/handlers via next({ ...ctx, signal }).
+    ctx.state.signal = signal
+    const narrowed = { ...requestCtx, signal } as Context<TimeoutState>
+    if (!Object.hasOwn(narrowed, "clientIp")) {
+      const ip = requestCtx.clientIp
+      if (ip !== undefined) narrowed.clientIp = ip
+    }
 
     let out: Response | Promise<Response>
     try {
-      out = next(ctx)
+      out = next(narrowed)
     } catch (error) {
       return Promise.reject(error)
     }
     return out instanceof Promise ? raceTimeout(out, ms, onTimeout, controller) : out
-  })
+  }) as TimeoutMiddleware
 }
 
 async function raceTimeout(
