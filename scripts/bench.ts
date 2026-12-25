@@ -37,6 +37,7 @@ import {
   cors,
   createApp,
   csrf,
+  etag,
   helmet,
   memorySessionStore,
   memoryStore,
@@ -456,6 +457,28 @@ const SCENARIOS: Scenario[] = [
           const sse = await dispatch(req("/sse", { headers: { "accept-encoding": "gzip" } }))
           assert(!sse.headers.has("content-encoding"), "SSE passes through uncompressed")
           await sse.text()
+        },
+      }
+    },
+  },
+  {
+    id: "middleware-etag",
+    name: "ETag middleware (200 response + 304 hit)",
+    expectStatus: 200,
+    setup: async () => {
+      const app = createApp().use(etag()).get("/etag", () => new Response("etag-payload"))
+      const makeRequest = () => req("/etag")
+      return {
+        dispatch: dispatchFor(app),
+        makeRequest,
+        verify: async (dispatch) => {
+          const first = await dispatch(makeRequest())
+          const tag = first.headers.get("etag")
+          assert(tag, "etag is generated")
+          await first.text()
+          const hit = await dispatch(req("/etag", { headers: { "if-none-match": tag! } }))
+          assert(hit.status === 304, "matching If-None-Match returns 304")
+          assert((await hit.text()) === "", "304 has no body")
         },
       }
     },

@@ -52,6 +52,11 @@
       "bun": "./middleware/csrf.ts",
       "default": "./middleware/csrf.ts"
     },
+    "./etag": {
+      "types": "./dist/middleware/etag.d.ts",
+      "bun": "./middleware/etag.ts",
+      "default": "./middleware/etag.ts"
+    },
     "./health": {
       "types": "./dist/middleware/health.d.ts",
       "bun": "./middleware/health.ts",

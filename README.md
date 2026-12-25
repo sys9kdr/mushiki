@@ -778,6 +778,7 @@ More policies ship alongside:
 | `cookie()`     | parses the `Cookie` header into `state.cookies`                          |
 | `setCookie()`  | helper to append a `Set-Cookie` header to a `Response`                   |
 | `compress()`   | gzip-compresses compressible responses past a threshold (`Vary` handled) |
+| `etag()`       | strong/weak ETags + conditional GET (`If-None-Match` → `304`)            |
 | `rateLimit()`  | in-memory (or pluggable-store) fixed-window limiter, `429` on excess     |
 | `timeout()`    | aborts slow chains with `408` and exposes an `AbortSignal` on state      |
 | `csrf()`       | Origin / Fetch-Metadata CSRF check for cookie-authenticated routes       |
@@ -798,6 +799,8 @@ Every context carries `ctx.clientIp`: the socket address from `server.requestIP(
 The same trust decision resolves `X-Forwarded-Proto` and `X-Forwarded-Host` for `isSecure(ctx)` and `absoluteUrl(ctx, path)`. Untrusted values are ignored; malformed hosts (userinfo, path, CRLF/control, oversized, bad port) and comma-joined disagreeing values fail closed to `req.url`. `absoluteUrl` accepts relative paths starting with a single `/` only — `//evil.example`, external URLs, backslashes, and control characters throw `TypeError`.
 
 `observe()` stores a single `state.requestId` and `state.trace` (validated W3C `traceparent`, invalid values replaced rather than reflected), echoes them on the response, and `traceHeaders(ctx)` returns `{ traceparent }` for downstream calls. `logger()` shares the same request-id helper so both agree on one id. `createMetrics()` records `mushiki_http_requests_total{method,route,status}` and duration summaries; labels use the matched route pattern (`ctx.route`) or `"unmatched"`/custom `unmatchedLabel` — never the raw path — and final status is recorded at the finalize exit so handler throws and custom `onError` statuses are accurate. It can be used directly as middleware (`app.use(metrics)`, `metrics.middleware()`) and served with `metrics.handler`/`metrics.endpoint`.
+
+`etag()` (also available as `mushiki/etag`) adds strong ETags to eligible GET/HEAD 2xx responses and answers matching `If-None-Match` requests with `304 Not Modified` and no body. It skips responses with an existing `ETag` (preserving it and still honoring conditional requests), `Content-Range`, non-identity `Content-Encoding`, `text/event-stream`, `Transfer-Encoding`, and bodies over `maxSize` (default 1 MiB, passed through without buffering); existing `Set-Cookie`/`Vary` headers are preserved. `weak: true` emits weak tags, `generateDigest(body, ctx, response)` overrides the default SHA-256 hex digest (`Bun.CryptoHasher`, sync or async), and `retainedHeaders` customizes the `304` header list (defaults to `Cache-Control`, `Content-Location`, `Date`, `ETag`, `Expires`, `Vary`, and `Set-Cookie`; `ETag`, `Vary`, and `Set-Cookie` are always retained). Comparison follows RFC 9110 weak comparison rules, including `*`, comma-separated lists, and malformed-header rejection.
 
 Error responses carry `Cache-Control: no-store` by default (unless the handler already set one). `cachePolicy()` leaves successful responses untouched unless `cacheControl` is configured (string or `(ctx, res) => string | undefined`), and respects explicit handler-set cache headers; `noStore(response)` is exported as a standalone helper.
 
