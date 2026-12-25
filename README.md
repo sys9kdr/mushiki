@@ -120,6 +120,8 @@ type Context<State = {}> = {
   req: Request
   params: Record<string, string>
   state: State
+  signal: AbortSignal // aborts on client disconnect and shutdown deadline/force
+  route?: string // matched route pattern (e.g. "/users/:id"); undefined for fallback
   clientIp?: string
   server?: Bun.Server<any> // the Bun server handling this request
 }
@@ -252,6 +254,8 @@ const app = createApp<{ user?: User }>()
 ```
 
 State starts empty per request unless you seed it: `createApp(initialState)` accepts a value (shallow-cloned per request) or a factory called per request. Middleware that provides state widens the app type when chained, so `createApp().use(logger()).get("/", ({ state }) => ...)` knows `state.requestId` is a `string`.
+
+Reserved state keys used by built-in middleware (pre-1.0): `requestId` and `trace` (`observe()`/`logger()`), `signal` (`timeout()`, kept for backwards compatibility with `ctx.signal`), `body` (`body()`/`validate()`), `cookies` (`cookie()`), `user` (`authenticate()`/`authorize()`), and `session` (`session()`). Avoid reusing these names for unrelated data.
 
 Authentication is the same mechanism:
 
@@ -482,15 +486,42 @@ await app.start({ port: 3000 })
 ```
 
 * `onStart(hook)` — `(server: Bun.Server) => void | Promise<void>`, called in order after the server is up. If a hook throws, `start()` rejects and the server is stopped again — nothing is left listening.
-* `onShutdown(hook)` — `() => void | Promise<void>`, called in order before the server stops. Hooks are isolated: one failing hook does not skip the rest.
-* `start(options)` — returns the running `Bun.Server` and installs `SIGINT`/`SIGTERM` handlers that run the shutdown hooks, stop the server, and exit (`0`, or `1` if a hook failed). Starting an already-started app throws. Pass `handleSignals: false` to manage signals yourself. `options` is `Bun.serve()` options minus `routes`/`fetch`/`error`, which Seiro owns — so `port`, `hostname`, `tls`, `idleTimeout`, `websocket`, etc. all pass through.
-* `stop()` — runs the shutdown hooks, stops the server, and removes the signal handlers, so the app can be started again. Prefer it over `server.stop()`, which cannot remove Seiro's signal handlers.
+* `onShutdown(hook)` — `() => void | Promise<void>`, called in order before the server stops. Hooks are isolated: one failing hook or hook timeout does not skip the rest.
+* `start(options)` — returns the running `Bun.Server` and installs `SIGINT`/`SIGTERM` handlers that run graceful shutdown and exit (`0`, or `1` if a hook failed). A second signal during shutdown forces the drain/close immediately (hooks still run). Starting an already-started app throws. Pass `handleSignals: false` to manage signals yourself. `options` is `Bun.serve()` options minus `routes`/`fetch`/`error`, which Seiro owns — so `port`, `hostname`, `tls`, `idleTimeout`, `websocket`, etc. all pass through.
+* `stop(options?)` — graceful shutdown. `stop()` flips `app.draining` synchronously (new requests get `503`; `health()` also reports `503`), waits for in-flight requests up to `drainTimeoutMs` (default 10s), aborts `ctx.signal` and force-closes at the deadline, bounded-drains `waitUntil()` work, runs shutdown hooks with a per-hook `hookTimeoutMs` (default 10s), and removes the signal handlers so the app can be started again. Pass `{ force: true }` to skip draining, or `{ waitUntilTimeoutMs }` to bound post-response work. Throws an `AggregateError` if any hook failed or timed out. Prefer it over `server.stop()`, which cannot remove Seiro's signal handlers.
+* `app.draining` — `true` from the start of shutdown until the next `start()`; use it for readiness checks.
 * `websocket(handler)` / `ws(handler)` — registers `Bun.serve`'s `websocket` handler in the config returned by `toBun()`.
+
+### Request lifecycle
+
+Every request gets one scope with a `ctx.signal` that composes the client-disconnect signal with shutdown (aborted at the drain deadline/force, **not** at drain start). Standalone helpers register against that scope and survive `next({ ...ctx })`:
+
+```ts
+import { onFinish, onCancel, onClose, waitUntil, bindSignal } from "seiro"
+
+app.use((ctx, next) => {
+  const start = performance.now()
+  onFinish(ctx, () => metrics.record(performance.now() - start))
+  onCancel(ctx, () => audit("client disconnected"))
+  onClose(ctx, () => release())
+  return next(ctx)
+})
+```
+
+* `onFinish(ctx, fn)` fires once after the response body is fully consumed.
+* `onCancel(ctx, fn)` fires once if the client disconnects / the response body is cancelled.
+* `onClose(ctx, fn)` fires once on either outcome. Callbacks are isolated (errors never affect the response) and run LIFO; normal requests with no registrations return their `Response` untouched (error responses still gain `Cache-Control: no-store`).
+* `waitUntil(ctx, work)` tracks post-response work (promise or function). It is not linked to `ctx.signal` (disconnects do not cancel audits/mail). `app.drainWaitUntil()` awaits it in tests; shutdown bounded-drains it; failures go to `app.onWaitUntilError(handler)` instead of affecting the response. Calling it outside a request throws.
+* `bindSignal(ctx, signal)` composes another `AbortSignal` with `ctx.signal`.
+* `abortableStream(source, signal)` wraps a `ReadableStream`/`AsyncIterable` so aborting `signal` cancels the source.
+* `idleTimeout(seconds)` overrides the per-request Bun idle timeout via `server.timeout(req, seconds)` (`0` disables it for SSE/streaming).
+
+`timeout(ms)` narrows `ctx.signal` for downstream handlers via `next({ ...ctx, signal })`; `state.signal` remains available for backwards compatibility. Only the timeout timer produces `408` — client aborts and shutdown do not.
 
 The `health()` plugin turns the readiness signal into an endpoint:
 
 ```ts
-app.plugin(health()) // GET /health → 200 while ready, 503 while shutting down
+app.plugin(health()) // GET /health → 200 while ready, 503 while draining/not ready
 app.plugin(health({ path: "/healthz", readiness: () => db.connected }))
 ```
 
@@ -698,11 +729,21 @@ More policies ship alongside:
 | `timeout()`    | aborts slow chains with `408` and exposes an `AbortSignal` on state      |
 | `csrf()`       | Origin / Fetch-Metadata CSRF check for cookie-authenticated routes       |
 | `session()`    | signed-cookie sessions with a pluggable server-side store                |
-| `clientIp()`   | resolves `ctx.clientIp` from the socket IP and trusted `X-Forwarded-For` |
+| `observe()`    | request id + W3C `traceparent` state, validation, and response headers    |
+| `createMetrics()` | dependency-free Prometheus metrics sink labeled by route pattern       |
+| `cachePolicy()` | cache headers for successes; `no-store` on errors                        |
+| `idleTimeout()` | per-request `server.timeout(req, seconds)` override                      |
+| `clientIp()`   | resolves `ctx.clientIp` from the socket IP and trusted forwarded headers |
 
 `validate()` writes the validated value to `state.body` (for `source: "query"` too); pass `stateKey` to validate body and query on one route without overwriting. Repeated query keys arrive as `string[]`, single keys as `string`.
 
-Every context carries `ctx.clientIp`: the socket address from `server.requestIP(req)`, never a header. Behind proxies, register `clientIp({ trustProxy })` first to interpret `X-Forwarded-For` in exactly one place — `trustProxy: 1` trusts one hop (entries a client prepends are ignored), `true` trusts the whole chain and takes the leftmost entry, the default `false` ignores the header. With numeric `trustProxy`, entries a client prepends are ignored and a malformed entry in the trusted suffix discards the header; if the chain is shorter than the trusted hop count, the socket IP wins. Downstream middleware should read `ctx.clientIp`, not the header.
+Every context carries `ctx.clientIp`: the socket address from `server.requestIP(req)`, never a header. Behind proxies, register `clientIp({ trustProxy })` first to interpret `X-Forwarded-For` in exactly one place — `trustProxy: 1` trusts one hop (entries a client prepends are ignored), `true` trusts the whole chain and takes the leftmost entry, the default `false` ignores the header. With numeric `trustProxy`, entries a client prepends are ignored and a malformed entry in the trusted suffix discards the header; if the chain is shorter than the trusted hop count, the socket IP wins. Downstream middleware should read `ctx.clientIp`, not the header. `proxyTrust` is an alias for `clientIp`.
+
+The same trust decision resolves `X-Forwarded-Proto` and `X-Forwarded-Host` for `isSecure(ctx)` and `absoluteUrl(ctx, path)`. Untrusted values are ignored; malformed hosts (userinfo, path, CRLF/control, oversized, bad port) and comma-joined disagreeing values fail closed to `req.url`. `absoluteUrl` accepts relative paths starting with a single `/` only — `//evil.example`, external URLs, backslashes, and control characters throw `TypeError`.
+
+`observe()` stores a single `state.requestId` and `state.trace` (validated W3C `traceparent`, invalid values replaced rather than reflected), echoes them on the response, and `traceHeaders(ctx)` returns `{ traceparent }` for downstream calls. `logger()` shares the same request-id helper so both agree on one id. `createMetrics()` records `seiro_http_requests_total{method,route,status}` and duration summaries; labels use the matched route pattern (`ctx.route`) or `"unmatched"`/custom `unmatchedLabel` — never the raw path — and final status is recorded at the finalize exit so handler throws and custom `onError` statuses are accurate. It can be used directly as middleware (`app.use(metrics)`, `metrics.middleware()`) and served with `metrics.handler`/`metrics.endpoint`.
+
+Error responses carry `Cache-Control: no-store` by default (unless the handler already set one). `cachePolicy()` leaves successful responses untouched unless `cacheControl` is configured (string or `(ctx, res) => string | undefined`), and respects explicit handler-set cache headers; `noStore(response)` is exported as a standalone helper.
 
 `rateLimit()` keys by `ctx.clientIp` by default, so spoofed `X-Forwarded-For` cannot rotate buckets. (Earlier versions trusted the first XFF entry by default; `trustForwardedFor: true` restores that legacy behavior.) Responses carry `x-ratelimit-limit`/`-remaining`/`-reset` (seconds until reset); `429` also carries `Retry-After`. Use `prefix` to share one store between limiters and `skip` to bypass (e.g. health checks). Invalid options throw at construction instead of silently disabling the limit.
 
@@ -710,7 +751,7 @@ Every context carries `ctx.clientIp`: the socket address from `server.requestIP(
 
 `csrf()` guards cookie-authenticated state-changing routes without tokens: safe methods pass, unsafe ones are judged by `Origin` (must equal the request origin or an `allowedOrigins` entry — a sibling subdomain is a different origin and is rejected unless allowlisted), then `Sec-Fetch-Site`, then `Referer`, failing closed with `403` when no signal is present (`allowMissingOrigin: true` for non-browser clients). Behind a TLS-terminating proxy the request URL's origin is the internal one, so allowlist the public origin. Pair it with `session()`; `SameSite=Lax` alone does not cover same-site attackers or `SameSite=None` deployments.
 
-`timeout(ms)` bounds the time until the downstream chain returns a `Response`; it does not stop a streaming body, and a handler that ignores `state.signal` keeps running after the `408`. The signal composes with any earlier middleware's signal and the client-disconnect signal.
+`timeout(ms)` bounds the time until the downstream chain returns a `Response`; it does not stop a streaming body, and a handler that ignores `ctx.signal`/`state.signal` keeps running after the `408`. The signal composes with `ctx.signal` (client disconnect + shutdown), any earlier middleware's signal, and `req.signal`.
 
 Authentication, authorization, sessions, and similar policies remain independent middleware.
 

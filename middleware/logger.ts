@@ -1,5 +1,6 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { ensureRequestId } from "./observe.ts"
 
 export type LogEntry = {
   level: "info" | "warn" | "error"
@@ -152,8 +153,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     }
 
     const start = performance.now()
-    const incoming = sanitizeRequestId(ctx.req.headers.get(header))
-    ctx.state.requestId = incoming
+    const incoming = ensureRequestId(ctx, header)
 
     let out: Response | Promise<Response>
     try {
@@ -179,16 +179,6 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
       return Promise.reject(error)
     }
   })
-}
-
-function sanitizeRequestId(raw: string | null): string {
-  const trimmed = raw?.trim() ?? ""
-  // Empty, oversized, or non-printable client-supplied ids are replaced
-  // rather than echoed into logs, state, and the response.
-  if (trimmed.length === 0 || trimmed.length > 256 || /[^\x21-\x7e]/.test(trimmed)) {
-    return crypto.randomUUID()
-  }
-  return trimmed
 }
 
 function describeError(error: unknown): string {

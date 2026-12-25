@@ -20,12 +20,16 @@ export type ClientIpOptions = {
 }
 
 const SOCKET_IP = Symbol("seiro.socketIp")
+const FORWARDED_PROTO = Symbol("seiro.forwardedProto")
+const FORWARDED_HOST = Symbol("seiro.forwardedHost")
 
 /**
  * Resolve `ctx.clientIp` from the socket IP (set by the core from
  * `server.requestIP(req)`) and, per `trustProxy`, `X-Forwarded-For`.
  * This is the one place XFF is interpreted; downstream middleware
  * (rate-limit, logger, auth) should read `ctx.clientIp`, never the header.
+ * The same trust decision also resolves `X-Forwarded-Proto` and
+ * `X-Forwarded-Host` for `isSecure(ctx)` / `absoluteUrl(ctx, path)`.
  * Register it before anything that keys on the client IP. Safe to register
  * twice: resolution always starts from the original socket IP.
  */
@@ -41,9 +45,14 @@ export function clientIp(options: ClientIpOptions = {}): Middleware {
     if (!(SOCKET_IP in holder)) holder[SOCKET_IP] = ctx.clientIp
     // trustProxy was validated at construction; skip per-request revalidation.
     ctx.clientIp = resolveClientIpUnchecked(holder[SOCKET_IP], ctx.req.headers, trustProxy)
+    holder[FORWARDED_PROTO] = resolveForwardedProto(ctx.req.headers, trustProxy)
+    holder[FORWARDED_HOST] = resolveForwardedHost(ctx.req.headers, trustProxy)
     return next(ctx)
   })
 }
+
+/** Non-breaking alias for the trust-proxy middleware. */
+export const proxyTrust = clientIp
 
 /**
  * Pure form of the `clientIp()` resolution, for code that has a socket IP
@@ -102,6 +111,179 @@ function resolveClientIpUnchecked(
     if (i === index) client = entry
   }
   return canonicalIp(client!)!
+}
+
+const HOST_MAX_LENGTH = 255
+
+function parseForwardedList(
+  header: string | null,
+  trustProxy: TrustProxy,
+  canonicalize: (value: string) => string | undefined,
+): string | undefined {
+  if (trustProxy === false || trustProxy === 0) return undefined
+  if (!header) return undefined
+  const entries = header.split(",")
+  if (typeof trustProxy === "number" && entries.length < trustProxy) return undefined
+  let agreed: string | undefined
+  for (let i = 0; i < entries.length; i++) {
+    const trimmed = entries[i]!.trim()
+    if (trimmed.length === 0) return undefined
+    const value = canonicalize(trimmed)
+    if (value === undefined) return undefined
+    if (agreed === undefined) agreed = value
+    // Comma-joined disagreeing values are ambiguous; fail closed.
+    else if (agreed !== value) return undefined
+  }
+  return agreed
+}
+
+function canonicalProto(value: string): string | undefined {
+  const lower = value.toLowerCase()
+  return lower === "http" || lower === "https" ? lower : undefined
+}
+
+function validPortSuffix(value: string): boolean {
+  if (value.length < 2 || value.length > 6 || value.charCodeAt(0) !== 58) return false
+  for (let i = 1; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 48 || code > 57) return false
+  }
+  const port = Number(value.slice(1))
+  return port >= 1 && port <= 65535
+}
+
+function canonicalHost(value: string): string | undefined {
+  if (value.length === 0 || value.length > HOST_MAX_LENGTH) return undefined
+  // Reject whitespace/control/CRLF, userinfo, path/query/fragment, and
+  // percent-encoding; a Host authority is only host[:port].
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x20 || code === 0x7f) return undefined
+    const char = value[i]!
+    if (char === "/" || char === "\\" || char === "@" || char === "?" || char === "#" || char === "%") {
+      return undefined
+    }
+  }
+  const lower = value.toLowerCase()
+  if (lower.startsWith("[")) {
+    const close = lower.indexOf("]")
+    if (close === -1) return undefined
+    const inner = lower.slice(1, close)
+    if (!isValidIpv6(inner)) return undefined
+    const rest = lower.slice(close + 1)
+    if (rest !== "" && !validPortSuffix(rest)) return undefined
+    return lower
+  }
+  let hostname = lower
+  const colon = lower.indexOf(":")
+  if (colon !== -1) {
+    if (lower.indexOf(":", colon + 1) !== -1) return undefined
+    hostname = lower.slice(0, colon)
+    if (!validPortSuffix(lower.slice(colon))) return undefined
+  }
+  if (hostname.length === 0 || hostname.length > 253) return undefined
+  if (isValidIpv4(hostname)) return lower
+  if (hostname.endsWith(".")) hostname = hostname.slice(0, -1)
+  if (hostname.length === 0) return undefined
+  const labels = hostname.split(".")
+  for (let i = 0; i < labels.length; i++) {
+    const label = labels[i]!
+    if (label.length === 0 || label.length > 63) return undefined
+    if (label.charCodeAt(0) === 45 || label.charCodeAt(label.length - 1) === 45) {
+      return undefined
+    }
+    for (let j = 0; j < label.length; j++) {
+      const code = label.charCodeAt(j)
+      const ok =
+        (code >= 48 && code <= 57) ||
+        (code >= 97 && code <= 122) ||
+        code === 45
+      if (!ok) return undefined
+    }
+  }
+  return lower
+}
+
+function resolveForwardedProtoUnchecked(
+  headers: Headers,
+  trustProxy: TrustProxy,
+): string | undefined {
+  return parseForwardedList(headers.get("x-forwarded-proto"), trustProxy, canonicalProto)
+}
+
+function resolveForwardedHostUnchecked(
+  headers: Headers,
+  trustProxy: TrustProxy,
+): string | undefined {
+  return parseForwardedList(headers.get("x-forwarded-host"), trustProxy, canonicalHost)
+}
+
+export function resolveForwardedProto(
+  headers: Headers,
+  trustProxy: TrustProxy = false,
+): string | undefined {
+  assertTrustProxy(trustProxy)
+  return resolveForwardedProtoUnchecked(headers, trustProxy)
+}
+
+export function resolveForwardedHost(
+  headers: Headers,
+  trustProxy: TrustProxy = false,
+): string | undefined {
+  assertTrustProxy(trustProxy)
+  return resolveForwardedHostUnchecked(headers, trustProxy)
+}
+
+/** True when the request arrived over https (trusted X-Forwarded-Proto honored). */
+export function isSecure(ctx: Context<any>): boolean {
+  const proto = (ctx as Context & Record<symbol, string | undefined>)[FORWARDED_PROTO]
+  if (proto !== undefined) return proto === "https"
+  const rawUrl = ctx.req.url
+  if (typeof rawUrl === "string") {
+    if (rawUrl.startsWith("https://")) return true
+    if (rawUrl.startsWith("http://")) return false
+  }
+  try {
+    return new URL(rawUrl).protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Build an absolute URL from the request origin (trusted forwarded
+ * proto/host honored). Only relative paths starting with a single `/` are
+ * accepted; protocol-relative (`//evil`), external URLs, backslashes, and
+ * control characters throw TypeError so this cannot become an open redirect.
+ */
+export function absoluteUrl(ctx: Context<any>, path = "/"): string {
+  if (typeof path !== "string") {
+    throw new TypeError("absoluteUrl path must be a string")
+  }
+  if (
+    !path.startsWith("/") ||
+    path.startsWith("//") ||
+    path.startsWith("/\\") ||
+    /[\\\u0000-\u001f\u007f]/.test(path)
+  ) {
+    throw new TypeError(
+      "absoluteUrl path must be a relative path starting with a single '/'",
+    )
+  }
+  let host = (ctx as Context & Record<symbol, string | undefined>)[FORWARDED_HOST]
+  if (host === undefined) {
+    try {
+      host = new URL(ctx.req.url).host
+    } catch {
+      host = "localhost"
+    }
+  }
+  const scheme = isSecure(ctx) ? "https" : "http"
+  try {
+    return new URL(path, `${scheme}://${host}`).href
+  } catch {
+    throw new TypeError("absoluteUrl could not build an absolute URL")
+  }
 }
 
 /**

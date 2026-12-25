@@ -1,4 +1,5 @@
 import type { App } from "../index.ts"
+import { markAllowDuringDrain } from "./internal.ts"
 
 export type HealthOptions = {
   path?: string
@@ -28,9 +29,9 @@ export function health(options: HealthOptions = {}): (app: App<any>) => void {
       shuttingDown = false
     })
 
-    app.get(path, async () => {
+    const handler = markAllowDuringDrain(async () => {
       const headers = { "cache-control": "no-store" }
-      if (shuttingDown) {
+      if (shuttingDown || app.draining === true) {
         return Response.json({ status: "unavailable" }, { status: 503, headers })
       }
       if (readiness) {
@@ -48,5 +49,6 @@ export function health(options: HealthOptions = {}): (app: App<any>) => void {
       }
       return Response.json({ status: "ok" }, { headers })
     })
+    app.get(path, handler)
   }
 }
