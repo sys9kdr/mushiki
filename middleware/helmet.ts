@@ -192,6 +192,10 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   checkBoolean("xXssProtection", xXssProtection)
   if (xXssProtection) toSet.push(["x-xss-protection", "0"])
 
+  // Responses already processed by the middleware path are skipped by the
+  // finalizer hook (which exists to cover errors/notFound that bypass it).
+  const processed = new WeakSet<Response>()
+
   const needsApply = (response: Response): boolean => {
     const headers = response.headers
     if (xPoweredBy && headers.has("x-powered-by")) return true
@@ -202,7 +206,11 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   }
 
   const apply = (response: Response): Response => {
-    if (!needsApply(response)) return response
+    if (processed.has(response)) return response
+    if (!needsApply(response)) {
+      processed.add(response)
+      return response
+    }
     // Response.error() (status 0) and other out-of-range statuses cannot be
     // passed to the Response constructor; fall back to mutating in place.
     if (response.status < 200 || response.status > 599) {
@@ -211,6 +219,7 @@ export function helmet(options: HelmetOptions = {}): Middleware {
         if (!headers.has(name)) headers.set(name, value)
       }
       if (xPoweredBy && headers.has("x-powered-by")) headers.delete("x-powered-by")
+      processed.add(response)
       return response
     }
     // Clone instead of mutating: the downstream Response may be shared
@@ -224,6 +233,7 @@ export function helmet(options: HelmetOptions = {}): Middleware {
       if (!headers.has(name)) headers.set(name, value)
     }
     if (xPoweredBy && headers.has("x-powered-by")) headers.delete("x-powered-by")
+    processed.add(out)
     return out
   }
 

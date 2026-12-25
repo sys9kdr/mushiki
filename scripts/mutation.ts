@@ -577,10 +577,12 @@ const MUTANTS: Mutant[] = [
     file: "middleware/helmet.ts",
     find: [
       '    if (xPoweredBy && headers.has("x-powered-by")) headers.delete("x-powered-by")',
+      "    processed.add(out)",
       "    return out",
     ].join("\n"),
     replace: [
       '    if (false && headers.has("x-powered-by")) headers.delete("x-powered-by")',
+      "    processed.add(out)",
       "    return out",
     ].join("\n"),
     why: "X-Powered-By is left on responses, advertising the stack.",

@@ -1,114 +1,122 @@
 {
-  "generatedAt": "2026-12-25T05:04:19.490Z",
+  "generatedAt": "2026-12-25T08:41:26.651Z",
   "bun": "1.5.0",
   "scenarios": {
     "dispatch-bare-route": {
-      "nsPerOp": 1336,
-      "opsPerSec": 748279
+      "nsPerOp": 1163,
+      "opsPerSec": 860090
     },
     "dispatch-param-route": {
-      "nsPerOp": 1409,
-      "opsPerSec": 709760
+      "nsPerOp": 1416,
+      "opsPerSec": 706287
     },
     "dispatch-wildcard-route": {
-      "nsPerOp": 1333,
-      "opsPerSec": 750084
+      "nsPerOp": 1247,
+      "opsPerSec": 802138
     },
     "dispatch-1-middleware": {
-      "nsPerOp": 1250,
-      "opsPerSec": 799966
+      "nsPerOp": 1223,
+      "opsPerSec": 817844
     },
     "dispatch-5-middleware": {
-      "nsPerOp": 1352,
-      "opsPerSec": 739734
+      "nsPerOp": 1330,
+      "opsPerSec": 751665
     },
     "dispatch-20-middleware": {
-      "nsPerOp": 1893,
-      "opsPerSec": 528240
+      "nsPerOp": 1764,
+      "opsPerSec": 566846
     },
     "dispatch-scoped-mw-hit": {
-      "nsPerOp": 1329,
-      "opsPerSec": 752398
+      "nsPerOp": 1277,
+      "opsPerSec": 783286
     },
     "dispatch-scoped-mw-miss": {
-      "nsPerOp": 1326,
-      "opsPerSec": 754230
+      "nsPerOp": 1292,
+      "opsPerSec": 774211
     },
     "dispatch-fallback-404": {
-      "nsPerOp": 2066,
-      "opsPerSec": 483933
+      "nsPerOp": 2032,
+      "opsPerSec": 492202
+    },
+    "dispatch-method-not-allowed-405": {
+      "nsPerOp": 2944,
+      "opsPerSec": 339730
     },
     "middleware-helmet": {
-      "nsPerOp": 4193,
-      "opsPerSec": 238485
+      "nsPerOp": 4624,
+      "opsPerSec": 216269
+    },
+    "finalize-response-headers": {
+      "nsPerOp": 2201,
+      "opsPerSec": 454377
     },
     "middleware-cors-preflight": {
-      "nsPerOp": 3359,
-      "opsPerSec": 297679
+      "nsPerOp": 3268,
+      "opsPerSec": 305990
     },
     "middleware-ip-restriction-allow": {
-      "nsPerOp": 1363,
-      "opsPerSec": 733788
+      "nsPerOp": 1334,
+      "opsPerSec": 749868
     },
     "middleware-body-json-parse": {
-      "nsPerOp": 6267,
-      "opsPerSec": 159561
+      "nsPerOp": 6055,
+      "opsPerSec": 165157
     },
     "middleware-server-timing-disabled": {
-      "nsPerOp": 1352,
-      "opsPerSec": 739606
+      "nsPerOp": 1315,
+      "opsPerSec": 760673
     },
     "middleware-server-timing-enabled": {
-      "nsPerOp": 2577,
-      "opsPerSec": 388023
+      "nsPerOp": 2553,
+      "opsPerSec": 391722
     },
     "middleware-session-verify": {
-      "nsPerOp": 3830,
-      "opsPerSec": 261113
+      "nsPerOp": 3751,
+      "opsPerSec": 266622
     },
     "auto-head-auth": {
-      "nsPerOp": 2458,
-      "opsPerSec": 406859
+      "nsPerOp": 2916,
+      "opsPerSec": 342915
     },
     "next-double-call": {
-      "nsPerOp": 3439,
-      "opsPerSec": 290807
+      "nsPerOp": 3361,
+      "opsPerSec": 297500
     },
     "undefined-return": {
-      "nsPerOp": 3257,
-      "opsPerSec": 307007
+      "nsPerOp": 3125,
+      "opsPerSec": 320013
     },
     "compress-stream-and-body": {
-      "nsPerOp": 15597,
-      "opsPerSec": 64115
+      "nsPerOp": 15062,
+      "opsPerSec": 66394
     },
     "middleware-etag": {
-      "nsPerOp": 9275,
-      "opsPerSec": 107812
+      "nsPerOp": 8812,
+      "opsPerSec": 113481
     },
     "middleware-cache-hit": {
-      "nsPerOp": 2488,
-      "opsPerSec": 401891
+      "nsPerOp": 2603,
+      "opsPerSec": 384206
     },
     "middleware-cache-miss-store": {
-      "nsPerOp": 14303,
-      "opsPerSec": 69915
+      "nsPerOp": 14308,
+      "opsPerSec": 69893
     },
     "cookie-host-injection": {
-      "nsPerOp": 3815,
-      "opsPerSec": 262140
+      "nsPerOp": 3776,
+      "opsPerSec": 264801
     },
     "rate-limit-xff-store": {
-      "nsPerOp": 5305,
-      "opsPerSec": 188494
+      "nsPerOp": 5269,
+      "opsPerSec": 189797
     },
     "csrf-origin-null": {
-      "nsPerOp": 2662,
-      "opsPerSec": 375685
+      "nsPerOp": 2862,
+      "opsPerSec": 349371
     },
     "csrf-token-header": {
-      "nsPerOp": 3885,
-      "opsPerSec": 257368
+      "nsPerOp": 3807,
+      "opsPerSec": 262657
     }
   }
 }

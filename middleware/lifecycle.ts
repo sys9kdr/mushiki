@@ -331,6 +331,34 @@ export function runAppFinalizers(
   ctx: Context<any>,
   response: Response,
 ): Response | Promise<Response> {
+  // Common fast path (single sync finalizer, e.g. helmet's hook): avoid the
+  // per-request closure allocation used by the multi-handler runner.
+  if (handlers.length === 1) {
+    let result: Response | void | Promise<Response | void>
+    try {
+      result = handlers[0]!(ctx, response)
+    } catch (error) {
+      return finalizeFailure(error)
+    }
+    if (result === undefined) return response
+    if (result instanceof Response) return result
+    if (isThenable(result)) {
+      return Promise.resolve(result).then(
+        (value) => {
+          if (value === undefined) return response
+          if (value instanceof Response) return value
+          return finalizeFailure(
+            new TypeError("finalize handler must return a Response or undefined"),
+          )
+        },
+        (error) => finalizeFailure(error),
+      )
+    }
+    return finalizeFailure(
+      new TypeError("finalize handler must return a Response or undefined"),
+    )
+  }
+
   let current = response
   const runFrom = (start: number): Response | Promise<Response> => {
     for (let i = start; i < handlers.length; i++) {

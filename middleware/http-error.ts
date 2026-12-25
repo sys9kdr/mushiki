@@ -167,8 +167,10 @@ export function isHttpError(error: unknown): error is HttpError {
 }
 
 const JSON_ESCAPE = /[<>&\u2028\u2029]/g
+const JSON_ESCAPE_TEST = /[<>&\u2028\u2029]/
 
 function escapeJson(text: string): string {
+  if (!JSON_ESCAPE_TEST.test(text)) return text
   return text.replace(JSON_ESCAPE, (char) => {
     switch (char) {
       case "<":
@@ -189,6 +191,28 @@ function serializeEnvelope(envelope: ErrorEnvelope): string {
   return escapeJson(JSON.stringify(envelope))
 }
 
+const DEFAULT_JSON_HEADERS = new Headers({
+  "content-type": "application/json; charset=utf-8",
+  "cache-control": "no-store",
+})
+
+// Common default error envelopes are immutable; cache their serialized body so
+// hot error paths (auth/csrf/rate-limit/405/404) avoid JSON.stringify + escape
+// work on every rejection. Response headers are copied by the Response
+// constructor, so the shared Headers template is never mutated.
+const DEFAULT_BODIES = new Map<number, string>()
+
+function defaultBody(status: number): string {
+  let body = DEFAULT_BODIES.get(status)
+  if (body === undefined) {
+    body = serializeEnvelope({
+      error: { code: defaultCode(status), message: defaultMessage(status) },
+    })
+    DEFAULT_BODIES.set(status, body)
+  }
+  return body
+}
+
 /**
  * Build a unified JSON error response. Exposed so custom `onError` handlers
  * and middleware error hooks can emit the same envelope as the defaults.
@@ -206,20 +230,35 @@ export function errorResponse(
   const text = message ?? defaultMessage(status)
   const issues = options.issues
   const stack = options.stack
-  const error: ErrorEnvelope["error"] =
-    issues !== undefined
-      ? stack !== undefined
-        ? { code, message: text, issues, stack }
-        : { code, message: text, issues }
-      : stack !== undefined
-        ? { code, message: text, stack }
-        : { code, message: text }
-  const headers = new Headers(options.headers)
+  const customHeaders = options.headers
+  const isDefaultEnvelope =
+    (message === undefined || message === defaultMessage(status)) &&
+    options.code === undefined &&
+    issues === undefined &&
+    stack === undefined
+  let body: string
+  if (isDefaultEnvelope) {
+    body = defaultBody(status)
+  } else {
+    const error: ErrorEnvelope["error"] =
+      issues !== undefined
+        ? stack !== undefined
+          ? { code, message: text, issues, stack }
+          : { code, message: text, issues }
+        : stack !== undefined
+          ? { code, message: text, stack }
+          : { code, message: text }
+    body = serializeEnvelope({ error })
+  }
+  if (customHeaders === undefined) {
+    return new Response(body, { status, headers: DEFAULT_JSON_HEADERS })
+  }
+  const headers = new Headers(customHeaders)
   if (!headers.has("content-type")) {
     headers.set("content-type", "application/json; charset=utf-8")
   }
   if (!headers.has("cache-control")) headers.set("cache-control", "no-store")
-  return new Response(serializeEnvelope({ error }), { status, headers })
+  return new Response(body, { status, headers })
 }
 
 /** Turn an HttpError into its response, preserving status, code, and headers. */
