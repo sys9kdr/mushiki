@@ -102,6 +102,11 @@
       "bun": "./middleware/overload.ts",
       "default": "./middleware/overload.ts"
     },
+    "./proxy": {
+      "types": "./dist/middleware/proxy.d.ts",
+      "bun": "./middleware/proxy.ts",
+      "default": "./middleware/proxy.ts"
+    },
     "./rate-limit": {
       "types": "./dist/middleware/rate-limit.d.ts",
       "bun": "./middleware/rate-limit.ts",
