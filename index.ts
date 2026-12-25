@@ -1636,6 +1636,8 @@ export {
   resolveForwardedProto,
 } from "./middleware/client-ip.ts"
 export type { ClientIpOptions, TrustProxy } from "./middleware/client-ip.ts"
+export { ipRestriction } from "./middleware/ip-restriction.ts"
+export type { IpRestrictionOptions } from "./middleware/ip-restriction.ts"
 export {
   abortableStream,
   bindSignal,

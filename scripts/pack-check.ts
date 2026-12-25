@@ -76,6 +76,7 @@ const SUBPATHS: Record<string, string> = {
   health: "health",
   helmet: "helmet",
   "idle-timeout": "idleTimeout",
+  "ip-restriction": "ipRestriction",
   logger: "logger",
   metrics: "createMetrics",
   observe: "observe",

@@ -787,6 +787,7 @@ More policies ship alongside:
 | `cachePolicy()` | cache headers for successes; `no-store` on errors                        |
 | `idleTimeout()` | per-request `server.timeout(req, seconds)` override                      |
 | `clientIp()`   | resolves `ctx.clientIp` from the socket IP and trusted forwarded headers |
+| `ipRestriction()` | CIDR allow/deny lists over `ctx.clientIp`; deny wins, `403` by default |
 | `sse()`        | route handler for Server-Sent Events: framing, heartbeat, disconnect cleanup |
 | `serveStatic()` | static files over `Bun.file()` with ETag, Range, and root containment |
 | `createOverloadGuard()` | concurrency limit + bounded FIFO queue + `503` shedding + `stats()` |
@@ -800,6 +801,8 @@ The same trust decision resolves `X-Forwarded-Proto` and `X-Forwarded-Host` for 
 `observe()` stores a single `state.requestId` and `state.trace` (validated W3C `traceparent`, invalid values replaced rather than reflected), echoes them on the response, and `traceHeaders(ctx)` returns `{ traceparent }` for downstream calls. `logger()` shares the same request-id helper so both agree on one id. `createMetrics()` records `mushiki_http_requests_total{method,route,status}` and duration summaries; labels use the matched route pattern (`ctx.route`) or `"unmatched"`/custom `unmatchedLabel` — never the raw path — and final status is recorded at the finalize exit so handler throws and custom `onError` statuses are accurate. It can be used directly as middleware (`app.use(metrics)`, `metrics.middleware()`) and served with `metrics.handler`/`metrics.endpoint`.
 
 Error responses carry `Cache-Control: no-store` by default (unless the handler already set one). `cachePolicy()` leaves successful responses untouched unless `cacheControl` is configured (string or `(ctx, res) => string | undefined`), and respects explicit handler-set cache headers; `noStore(response)` is exported as a standalone helper.
+
+`ipRestriction({ allowList?, denyList?, allowMissingIp?, onDenied? })` filters requests by `ctx.clientIp`. Rules are IPv4/IPv6 single addresses, CIDR ranges, or `"*"` and are validated at construction (malformed rules throw `TypeError`). Deny always wins over allow; an omitted or empty `allowList` allows valid IPs not denied, while a non-empty `allowList` requires a match. IPv4-mapped IPv6 addresses match their IPv4 form, and no DNS lookups are performed. The middleware reads only `ctx.clientIp`, never `X-Forwarded-For` directly, so spoofed headers cannot bypass it unless `clientIp({ trustProxy })` is registered first. Requests with a missing, empty, or unparseable client IP are denied by default (`allowMissingIp: true` lets them through). Rejections use a plain `403 Forbidden` response with no IP or path echo unless `onDenied(ctx, ip)` supplies a custom response.
 
 `rateLimit()` keys by `ctx.clientIp` by default, so spoofed `X-Forwarded-For` cannot rotate buckets. (Earlier versions trusted the first XFF entry by default; `trustForwardedFor: true` restores that legacy behavior.) Responses carry `x-ratelimit-limit`/`-remaining`/`-reset` (seconds until reset); `429` also carries `Retry-After`. Use `prefix` to share one store between limiters and `skip` to bypass (e.g. health checks). Invalid options throw at construction instead of silently disabling the limit.
 
