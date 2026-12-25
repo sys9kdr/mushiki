@@ -26,6 +26,9 @@ export type LifecycleRuntime = {
   draining(): boolean
   rejecting(): boolean
   shutdownSignal(): AbortSignal
+  /** Count an in-flight request; returns the generation epoch for safe exit. */
+  beginRequest(): number
+  endRequest(epoch: number): void
   addScope(scope: RequestScope): void
   removeScope(scope: RequestScope): void
   trackWaitUntil(promise: Promise<unknown>, ctx: Context<any>): void
@@ -47,6 +50,7 @@ export type RequestScope = {
   req: Request
   route: string | undefined
   runtime: LifecycleRuntime
+  epoch: number
   signal: AbortSignal
   callbacks: CallbackEntry[]
   finalizers: FinalizeEntry[]
@@ -57,12 +61,32 @@ export type RequestScope = {
   cleanupAbort: (() => void) | undefined
 }
 
-const SCOPES = new WeakMap<Request, RequestScope>()
+/**
+ * Hidden request/context slots. Contexts carry the runtime + generation
+ * epoch so lifecycle APIs can lazily materialize a scope without any
+ * per-request allocation on the common path. The active scope itself is
+ * stored on the Request under a symbol (shared by `{ ...ctx }` copies).
+ */
+export const LIFECYCLE_RUNTIME = Symbol("seiro.lifecycleRuntime")
+export const LIFECYCLE_EPOCH = Symbol("seiro.lifecycleEpoch")
+const SCOPE_SLOT = Symbol("seiro.requestScope")
+const ENDED = Symbol("seiro.requestEnded")
+
+type ScopeSlot = RequestScope | typeof ENDED | undefined
+
+function slotOf(req: Request | undefined): ScopeSlot {
+  return req ? ((req as any)[SCOPE_SLOT] as ScopeSlot) : undefined
+}
+
+function isLiveScope(slot: ScopeSlot): slot is RequestScope {
+  return slot !== undefined && slot !== ENDED
+}
 
 export function createRequestScope(
   req: Request,
   runtime: LifecycleRuntime,
   route: string | undefined,
+  epoch = 0,
 ): RequestScope {
   const shutdown = runtime.shutdownSignal()
   const reqSignal = req.signal
@@ -74,6 +98,7 @@ export function createRequestScope(
     req,
     route,
     runtime,
+    epoch,
     signal,
     callbacks: [],
     finalizers: [],
@@ -83,7 +108,7 @@ export function createRequestScope(
     cancelStream: undefined,
     cleanupAbort: undefined,
   }
-  SCOPES.set(req, scope)
+  ;(req as any)[SCOPE_SLOT] = scope
   runtime.addScope(scope)
 
   // Client disconnect aborts req.signal; shutdown deadline/force aborts the
@@ -95,15 +120,42 @@ export function createRequestScope(
 }
 
 export function getScopeForRequest(req: Request): RequestScope | undefined {
-  return SCOPES.get(req)
+  const slot = slotOf(req)
+  return isLiveScope(slot) ? slot : undefined
 }
 
+/**
+ * True when `ctx` belongs to a live core request (even if no scope has been
+ * materialized yet). Plain middleware unit-test contexts have no runtime
+ * marker and return false.
+ */
 export function hasRequestScope(ctx: Context<any>): boolean {
-  return SCOPES.has(ctx.req)
+  if ((ctx as any)[LIFECYCLE_RUNTIME] === undefined) return false
+  return slotOf(ctx.req) !== ENDED
 }
 
-function scopeOf(ctx: Context<any>): RequestScope | undefined {
-  return SCOPES.get(ctx.req)
+function ensureScope(ctx: Context<any>): RequestScope | undefined {
+  const runtime = (ctx as any)[LIFECYCLE_RUNTIME] as LifecycleRuntime | undefined
+  if (!runtime) return undefined
+  const req = ctx.req
+  if (!req) return undefined
+  const slot = slotOf(req)
+  if (slot === ENDED) return undefined
+  if (isLiveScope(slot)) return slot
+  const epoch = ((ctx as any)[LIFECYCLE_EPOCH] as number | undefined) ?? 0
+  return createRequestScope(req, runtime, ctx.route, epoch)
+}
+
+/** Resolve the per-request abort signal, lazily materializing the scope. */
+export function signalForContext(ctx: Context<any>): AbortSignal {
+  const scope = ensureScope(ctx)
+  if (scope) return scope.signal
+  const runtime = (ctx as any)[LIFECYCLE_RUNTIME] as LifecycleRuntime | undefined
+  const reqSignal = ctx.req?.signal
+  const shutdown = runtime?.shutdownSignal()
+  return reqSignal && shutdown
+    ? AbortSignal.any([reqSignal, shutdown])
+    : reqSignal ?? shutdown ?? new AbortController().signal
 }
 
 function assertCallback(fn: unknown): asserts fn is Function {
@@ -118,7 +170,7 @@ function addCallback<State>(
   fn: LifecycleCallback<State>,
 ): void {
   assertCallback(fn)
-  const scope = scopeOf(ctx)
+  const scope = ensureScope(ctx)
   // No active request scope (e.g. middleware unit-tested directly): no-op.
   if (!scope || scope.settled) return
   scope.callbacks.push({ phase, fn: fn as LifecycleCallback<any>, ctx })
@@ -149,7 +201,7 @@ export function onFinalize<State>(
   fn: (ctx: Context<State>, response: Response) => void,
 ): void {
   assertCallback(fn)
-  const scope = scopeOf(ctx)
+  const scope = ensureScope(ctx)
   if (!scope || scope.settled) return
   scope.finalizers.push({ fn: fn as (ctx: Context<any>, response: Response) => void, ctx })
 }
@@ -214,8 +266,10 @@ export function settleScope(
   }
   callbacks.length = 0
   // Keep the scope discoverable while callbacks run (a callback may call
-  // waitUntil), then release the Request key.
-  SCOPES.delete(scope.req)
+  // waitUntil), then release the Request slot with an ended sentinel.
+  if (slotOf(scope.req) === scope) {
+    ;(scope.req as any)[SCOPE_SLOT] = ENDED
+  }
 }
 
 function runFinalizers(scope: RequestScope, response: Response): void {
@@ -248,6 +302,44 @@ function withErrorNoStore(response: Response): Response {
   } catch {
     return response
   }
+}
+
+/**
+ * Fast-path completion for a dispatched request. No scope is allocated
+ * unless one was materialized during the request or the app is draining.
+ */
+export function finishRouteResponse(
+  req: Request,
+  runtime: LifecycleRuntime,
+  route: string | undefined,
+  epoch: number,
+  response: Response,
+): Response {
+  const slot = slotOf(req)
+  if (isLiveScope(slot)) return attachResponseBoundary(slot, response)
+  if (slot === ENDED) return withErrorNoStore(response)
+  if (runtime.draining() && !runtime.shutdownSignal().aborted) {
+    const scope = createRequestScope(req, runtime, route, epoch)
+    return attachResponseBoundary(scope, response)
+  }
+  const out = withErrorNoStore(response)
+  runtime.endRequest(epoch)
+  return out
+}
+
+/** Fast-path failure cleanup for a rejected handler/middleware chain. */
+export function failRouteRequest(
+  req: Request,
+  runtime: LifecycleRuntime,
+  epoch: number,
+  error: unknown,
+): void {
+  const slot = slotOf(req)
+  if (isLiveScope(slot)) {
+    cancelScope(slot, error)
+    return
+  }
+  if (slot !== ENDED) runtime.endRequest(epoch)
 }
 
 /**
@@ -357,7 +449,7 @@ export function attachResponseBoundary(scope: RequestScope, response: Response):
  * Throws outside a request so misuse fails closed.
  */
 export function waitUntil(ctx: Context<any>, work: unknown): void {
-  const scope = scopeOf(ctx)
+  const scope = ensureScope(ctx)
   if (!scope) {
     throw new Error("waitUntil() called outside a request scope")
   }

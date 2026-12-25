@@ -308,6 +308,34 @@ describe("app.request API", () => {
     await expectText(await app.request("/b"), "b")
   })
 
+  test("cached request plan picks up later middleware, notFound, and onError changes", async () => {
+    const app = createApp().get("/", () => new Response("ok"))
+    expect(await (await app.request("/")).text()).toBe("ok")
+    expectStatus(await app.request("/missing"), 404)
+
+    let mwHits = 0
+    app.use((ctx, next) => {
+      mwHits++
+      return next(ctx)
+    })
+    app.notFound(() => new Response("custom", { status: 404 }))
+    app.onError(() => new Response("handled", { status: 500 }))
+    app.get("/boom", () => {
+      throw new Error("boom")
+    })
+    const original = console.error
+    console.error = () => {}
+    try {
+      const ok = await app.request("/")
+      expect(ok.headers.get("x-unused")).toBeNull()
+      expect(mwHits).toBe(1)
+      await expectText(await app.request("/missing"), "custom")
+      expectStatus(await app.request("/boom"), 500)
+    } finally {
+      console.error = original
+    }
+  })
+
   test("global middleware, state, and the error handler all run", async () => {
     const app = createApp({ count: 0 })
       .use(async (ctx, next) => {
