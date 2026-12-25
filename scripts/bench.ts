@@ -32,6 +32,7 @@
 import {
   authenticate,
   body,
+  cache,
   clientIp,
   compress,
   cors,
@@ -548,6 +549,51 @@ const SCENARIOS: Scenario[] = [
           assert(hit.status === 304, "matching If-None-Match returns 304")
           assert((await hit.text()) === "", "304 has no body")
         },
+      }
+    },
+  },
+  {
+    id: "middleware-cache-hit",
+    name: "Response cache hit dispatch overhead",
+    expectStatus: 200,
+    setup: async () => {
+      let handlerCalls = 0
+      const app = createApp()
+        .use(cache({ ttlMs: 60_000 }))
+        .get("/cached", () => {
+          handlerCalls++
+          return new Response("cached-payload", {
+            headers: { "content-type": "text/plain" },
+          })
+        })
+      const dispatch = dispatchFor(app)
+      const warm = await dispatch(req("/cached"))
+      await warm.text()
+      assert(handlerCalls === 1, "cache warmup invoked the handler once")
+      return {
+        dispatch,
+        makeRequest: () => req("/cached"),
+        verify: async (d) => {
+          const before = handlerCalls
+          const hit = await d(req("/cached"))
+          assert((await hit.text()) === "cached-payload", "cache hit returns stored body")
+          assert(handlerCalls === before, "cache hit does not invoke the handler")
+        },
+      }
+    },
+  },
+  {
+    id: "middleware-cache-miss-store",
+    name: "Response cache miss + store dispatch overhead",
+    expectStatus: 200,
+    setup: async () => {
+      let n = 0
+      const app = createApp()
+        .use(cache({ ttlMs: 60_000, maxEntries: 128 }))
+        .get("/cached-miss", () => new Response("miss-payload"))
+      return {
+        dispatch: dispatchFor(app),
+        makeRequest: () => req(`/cached-miss?i=${n++}`),
       }
     },
   },

@@ -15,6 +15,7 @@ import {
   authenticate,
   basicAuth,
   body,
+  cache,
   createApp,
   createJwtVerifier,
   createOverloadGuard,
@@ -25,6 +26,7 @@ import {
   formatSSEEvent,
   ipRestriction,
   jwt,
+  memoryCacheStore,
   serverTiming,
   serveStatic,
   session,
@@ -38,6 +40,10 @@ import {
   type AuthState,
   type BasicAuthUser,
   type BodyVerify,
+  type CacheEntry,
+  type CacheMiddleware,
+  type CacheOptions,
+  type CacheStore,
   type Context,
   type CsrfOptions,
   type CsrfTokenOptions,
@@ -48,6 +54,8 @@ import {
   type IpRestrictionOptions,
   type JwtClaims,
   type JwtVerifier,
+  type MemoryCacheStore,
+  type MemoryCacheStoreOptions,
   type Middleware,
   type MultipartBody,
   type MultipartFile,
@@ -511,3 +519,61 @@ etag({ maxSize: "4096" })
 etag({ retainedHeaders: [1] })
 // @ts-expect-error etag digest body is Uint8Array
 etag({ generateDigest: (body: string) => body })
+
+// --- cache middleware --------------------------------------------------------
+
+const cacheStoreOptions: MemoryCacheStoreOptions = { maxEntries: 100, maxBytes: 4096 }
+const cacheStore: MemoryCacheStore = memoryCacheStore(cacheStoreOptions)
+const cacheStoreAsInterface: CacheStore = cacheStore
+const cacheOptions: CacheOptions = {
+  ttlMs: 30_000,
+  maxEntries: 10,
+  maxBytes: 1024,
+  maxBodyBytes: 4096,
+  vary: ["accept-language", "accept-encoding"],
+  keyGenerator: (ctx) => `${ctx.req.method} ${ctx.req.url}`,
+  bypass: (ctx) => ctx.req.headers.has("x-no-cache"),
+  store: cacheStoreAsInterface,
+  onHit: (ctx, key) => {
+    const method: string = ctx.req.method
+    void method
+    void key
+  },
+  onMiss: (_ctx, key) => void key,
+  tags: (ctx, res) => [`status:${res.status}`, ctx.req.url],
+  cacheAuthenticated: false,
+}
+const cacheMiddleware: CacheMiddleware = cache({ ...cacheOptions, tags: ["all"] })
+const cacheAsMiddleware: Middleware = cacheMiddleware
+app.use(cacheAsMiddleware)
+app.use(cache())
+app.use(cache({ vary: "accept-language" }))
+void cacheMiddleware.invalidate("key")
+void cacheMiddleware.invalidateTag("tag")
+void cacheMiddleware.clear()
+const asyncCacheStore: CacheStore = {
+  get: async (key) => cacheStore.get(key),
+  set: async (key, entry) => cacheStore.set(key, entry),
+  delete: async (key) => cacheStore.delete(key),
+}
+app.use(cache({ store: asyncCacheStore }))
+
+// @ts-expect-error cache ttlMs must be a number
+cache({ ttlMs: "1m" })
+// @ts-expect-error cache vary must be header names
+cache({ vary: [1] })
+// @ts-expect-error cache keyGenerator must return a string
+cache({ keyGenerator: () => 1 })
+// @ts-expect-error cache store requires get/set/delete
+cache({ store: {} })
+// @ts-expect-error cache tags must be strings or a function
+cache({ tags: "all" })
+const cacheEntryCheck = (entry: CacheEntry) => {
+  const status: number = entry.status
+  const body: Uint8Array = entry.body
+  const expiresAt: number = entry.expiresAt
+  void status
+  void body
+  void expiresAt
+}
+void cacheEntryCheck
