@@ -682,9 +682,35 @@ bun compile --trim --minify --outfile=dist/seiro-server examples/dev.ts
 ./dist/seiro-server
 ```
 
-`bun run aot:smoke` compiles `examples/smoke.ts`, runs the binary, and verifies the HTTP responses; `bun run aot:build` builds both the server and smoke binaries into `dist/`.
+For production, embed assets and enforce the no-runtime-codegen contract:
 
-`bun run aot:explain` runs `bun check --aot --explain` on `examples/dev.ts` and reports AOT slow paths (property lookups, unknown types, etc.) worst first; `--explain=json` is also available for machine-readable output. The hot paths avoid `Array.prototype.map()` results and untyped property reads where it matters, and `--explain` currently reports no warnings.
+```bash
+bun compile --trim --minify \
+  --disallow-code-generation-from-strings=strict \
+  --asset ./examples/assets \
+  --outfile=dist/seiro-production examples/aot-production.ts
+```
+
+`bun run aot:smoke` compiles `examples/smoke.ts`, runs the binary, and verifies the HTTP responses; `bun run aot:build` builds the dev, smoke, and production binaries into `dist/`. `bun run aot:contract` runs the full production contract: `bun check --aot --explain=json`, a strict AOT/trim/minified compile with embedded assets, HTTP smoke checks, runtime environment/error-envelope checks, graceful `SIGTERM` shutdown, and the `.env` autoload caveat.
+
+`bun run aot:explain` runs `bun check --aot --explain` on `examples/dev.ts` and reports AOT slow paths (property lookups, unknown types, etc.) worst first; `--explain=json` is also available for machine-readable output. These reports are informational notes, not correctness errors.
+
+Bun 1.5 AOT is experimental and has deployment caveats that differ from `bun run`:
+
+* With `--aot`/`bun compile` and `--trim`, `.env` and `bunfig.toml` autoloading are disabled by default; `tsconfig.json` and `package.json` runtime autoloading are disabled by default too. Inject runtime configuration (`PORT`, `NODE_ENV=production`, secrets, store endpoints) from the environment, or opt in with the explicit `--compile-autoload-*` flags.
+* Static imports are bundled into the executable. Assets should use `with { type: "file" }` or `--asset`; inside the binary `import.meta.dir` is a virtual root (not the source tree or cwd), and embedded files are read with `Bun.file()`. Non-constant dynamic imports fail at runtime unless explicitly allowed with `--aot-allow-code-from-disk`, which production builds should avoid.
+* Seiro does not use runtime code generation. Compile production binaries with `--disallow-code-generation-from-strings=strict`; the contract check verifies the binary still serves requests. Pin Bun 1.5.x and re-run `bun run aot:contract` when upgrading.
+
+See [`docs/aot-deployment.md`](docs/aot-deployment.md) for the full AOT deployment contract, assets/imports guidance, supported deployment assumptions, and CI/nightly coverage.
+
+### Production readiness checks
+
+Production-oriented verification ships with the repository:
+
+* `bun run soak` — deterministic bounded load/soak checks for throughput sanity, memory growth, streamed backpressure/cancellation, graceful shutdown, and bounded logger/store queues. `bun run soak:nightly` runs a larger workload; both avoid tight timing thresholds.
+* `test/security-matrix.test.ts` — consolidated security regression matrix across middleware combinations (scope bypass, cookie tossing, CSRF, CORS, rate-limit keys, body limits, static traversal, SSE cleanup).
+* `test/http-conformance.test.ts` — HTTP semantics/conformance coverage for statuses, headers, HEAD/OPTIONS, redirects, streaming, and error envelopes, including `Bun.serve()` parity checks.
+* CI runs the full suite plus `soak` and the pinned Bun 1.5 AOT checks; nightly runs larger fast-check/mutation, `soak:nightly`, and the AOT contract.
 
 ---
 
