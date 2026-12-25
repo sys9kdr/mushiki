@@ -1,13 +1,13 @@
-# Seiro
+# Mushiki
 
-A tiny meta-framework for Bun.
+Add middlewares for Bun.serve.
 
-Seiro provides an Express/Hono-like API for defining routes and middleware, then transforms the application into native `Bun.serve()` configuration.
+Mushiki provides an Express/Hono-like API for defining routes and middleware, then transforms the application into native `Bun.serve()` configuration.
 
-> **Seiro doesn't replace Bun. It generates the application layer that Bun runs.**
+> **Mushiki doesn't replace Bun. It generates the application layer that Bun runs.**
 
 ```ts
-import { createApp } from "@sys9kdr/seiro"
+import { createApp } from "mushiki"
 
 const app = createApp()
 
@@ -29,20 +29,20 @@ Bun.serve({
 # Install
 
 ```bash
-bun add @sys9kdr/seiro
+bun add mushiki
 ```
 
-Seiro is published on npm as `@sys9kdr/seiro`; the unscoped `seiro` package name belongs to an unrelated project. The package ships TypeScript source for Bun plus generated `.d.ts` declarations (no JavaScript build, and Node.js is not a supported runtime).
+Mushiki is published on npm as `mushiki`. The package ships TypeScript source for Bun plus generated `.d.ts` declarations (no JavaScript build, and Node.js is not a supported runtime).
 
 Import the root API, or import a policy from its explicit subpath:
 
 ```ts
-import { createApp } from "@sys9kdr/seiro"
-import { cors } from "@sys9kdr/seiro/cors"
-import { helmet } from "@sys9kdr/seiro/helmet"
+import { createApp } from "mushiki"
+import { cors } from "mushiki/cors"
+import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`@sys9kdr/seiro/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ---
 
@@ -50,9 +50,9 @@ Subpaths are enumerated in `package.json` (`@sys9kdr/seiro/<middleware>`, e.g. `
 
 Bun already provides a fast HTTP server and a native router.
 
-Seiro does not try to replace them.
+Mushiki does not try to replace them.
 
-Instead, Seiro provides a small application-definition layer and transforms it into something `Bun.serve()` already understands.
+Instead, Mushiki provides a small application-definition layer and transforms it into something `Bun.serve()` already understands.
 
 ```text
 Application
@@ -73,7 +73,7 @@ The goal is simple:
 
 # A Meta-Framework
 
-Seiro is intentionally a **meta-framework**, rather than another HTTP runtime.
+Mushiki is intentionally a **meta-framework**, rather than another HTTP runtime.
 
 The application is a definition:
 
@@ -97,7 +97,7 @@ Bun.serve(options)
 Conceptually:
 
 ```text
-Seiro Application
+Mushiki Application
        │
        │ transform
        ▼
@@ -160,15 +160,15 @@ app.get("/users/:id", ({ req, params }) => {
 })
 ```
 
-Seiro uses the standard Web `Request` and `Response` objects.
+Mushiki uses the standard Web `Request` and `Response` objects.
 
 ---
 
 # Bun's Router First
 
-Seiro intentionally relies on Bun's native [`Bun.serve()`](https://bun.com/reference/bun/serve) `routes` capability.
+Mushiki intentionally relies on Bun's native [`Bun.serve()`](https://bun.com/reference/bun/serve) `routes` capability.
 
-Seiro should not implement another router when Bun already has one.
+Mushiki should not implement another router when Bun already has one.
 
 For example:
 
@@ -208,9 +208,9 @@ Bun remains responsible for:
 * HTTP method dispatch
 * route matching
 
-Seiro's job is to prepare the handlers and configuration.
+Mushiki's job is to prepare the handlers and configuration.
 
-> **If Bun can do it, Seiro should use Bun.**
+> **If Bun can do it, Mushiki should use Bun.**
 
 Route handlers can also be Bun-native static values (`Response`, `Bun.file()`, HTML bundles). With no middleware they pass through untouched (zero-copy / HMR); with middleware, `Response`/`BunFile` are wrapped so the chain still runs:
 
@@ -313,7 +313,7 @@ app.get("/", home)
 app.get("/api/users", users)
 ```
 
-Seiro resolves the middleware relationships when `toBun()` is called.
+Mushiki resolves the middleware relationships when `toBun()` is called.
 
 Conceptually, the `/api/users` handler becomes:
 
@@ -341,7 +341,7 @@ And the resulting handler is placed directly into Bun's route table:
 }
 ```
 
-The important property is that Seiro does not need to interpret a generic middleware array on every request.
+The important property is that Mushiki does not need to interpret a generic middleware array on every request.
 
 The middleware chain can be composed once.
 
@@ -400,13 +400,13 @@ Global and path-scoped middleware run first (outermost); route-level middleware 
 
 Path scopes match the **request pathname**, not the declared route pattern: `app.use("/api", auth)` also protects a `/:tenant/admin` or `/*` route when the request is under `/api`, and does not run for requests outside it. `use("/", mw)` matches every path; `use("/api/", mw)` and `use("/api/*", mw)` both mean the `/api` subtree. A scope must start with `/` — anything else throws at registration instead of silently never matching. Registration order between `use()` and routes does not matter: relationships are resolved when `toBun()` is called, so middleware registered after a route still applies to it.
 
-Seiro's middleware API is deliberately small.
+Mushiki's middleware API is deliberately small.
 
 ---
 
 # Plugins
 
-Seiro keeps plugins separate from middleware.
+Mushiki keeps plugins separate from middleware.
 
 Middleware operates on requests:
 
@@ -448,7 +448,7 @@ Most request-time concerns should simply be middleware.
 
 # `toBun()`
 
-`toBun()` is the boundary between Seiro and Bun.
+`toBun()` is the boundary between Mushiki and Bun.
 
 ```ts
 const app = createApp()
@@ -467,7 +467,7 @@ Bun.serve({
 Conceptually:
 
 ```text
-              Seiro
+              Mushiki
                 │
         application definition
                 │
@@ -507,8 +507,8 @@ await app.start({ port: 3000 })
 
 * `onStart(hook)` — `(server: Bun.Server) => void | Promise<void>`, called in order after the server is up. If a hook throws, `start()` rejects and the server is stopped again — nothing is left listening.
 * `onShutdown(hook)` — `() => void | Promise<void>`, called in order before the server stops. Hooks are isolated: one failing hook or hook timeout does not skip the rest.
-* `start(options)` — returns the running `Bun.Server` and installs `SIGINT`/`SIGTERM` handlers that run graceful shutdown and exit (`0`, or `1` if a hook failed). A second signal during shutdown forces the drain/close immediately (hooks still run). Starting an already-started app throws. Pass `handleSignals: false` to manage signals yourself. `options` is `Bun.serve()` options minus `routes`/`fetch`/`error`, which Seiro owns — so `port`, `hostname`, `tls`, `idleTimeout`, `websocket`, etc. all pass through.
-* `stop(options?)` — graceful shutdown. `stop()` flips `app.draining` synchronously (new requests get `503`; `health()` also reports `503`), waits for in-flight requests up to `drainTimeoutMs` (default 10s), aborts `ctx.signal` and force-closes at the deadline, bounded-drains `waitUntil()` work, runs shutdown hooks with a per-hook `hookTimeoutMs` (default 10s), and removes the signal handlers so the app can be started again. Pass `{ force: true }` to skip draining, or `{ waitUntilTimeoutMs }` to bound post-response work. Throws an `AggregateError` if any hook failed or timed out. Prefer it over `server.stop()`, which cannot remove Seiro's signal handlers.
+* `start(options)` — returns the running `Bun.Server` and installs `SIGINT`/`SIGTERM` handlers that run graceful shutdown and exit (`0`, or `1` if a hook failed). A second signal during shutdown forces the drain/close immediately (hooks still run). Starting an already-started app throws. Pass `handleSignals: false` to manage signals yourself. `options` is `Bun.serve()` options minus `routes`/`fetch`/`error`, which Mushiki owns — so `port`, `hostname`, `tls`, `idleTimeout`, `websocket`, etc. all pass through.
+* `stop(options?)` — graceful shutdown. `stop()` flips `app.draining` synchronously (new requests get `503`; `health()` also reports `503`), waits for in-flight requests up to `drainTimeoutMs` (default 10s), aborts `ctx.signal` and force-closes at the deadline, bounded-drains `waitUntil()` work, runs shutdown hooks with a per-hook `hookTimeoutMs` (default 10s), and removes the signal handlers so the app can be started again. Pass `{ force: true }` to skip draining, or `{ waitUntilTimeoutMs }` to bound post-response work. Throws an `AggregateError` if any hook failed or timed out. Prefer it over `server.stop()`, which cannot remove Mushiki's signal handlers.
 * `app.draining` — `true` from the start of shutdown until the next `start()`; use it for readiness checks.
 * `websocket(handler)` / `ws(handler)` — registers `Bun.serve`'s `websocket` handler in the config returned by `toBun()`.
 
@@ -517,7 +517,7 @@ await app.start({ port: 3000 })
 Every request gets one scope with a `ctx.signal` that composes the client-disconnect signal with shutdown (aborted at the drain deadline/force, **not** at drain start). Standalone helpers register against that scope and survive `next({ ...ctx })`:
 
 ```ts
-import { onFinish, onCancel, onClose, waitUntil, bindSignal } from "@sys9kdr/seiro"
+import { onFinish, onCancel, onClose, waitUntil, bindSignal } from "mushiki"
 
 app.use((ctx, next) => {
   const start = performance.now()
@@ -552,7 +552,7 @@ carry `Cache-Control: no-store`.
 
 # Errors
 
-A thrown error inside a handler or middleware is caught and routed to Seiro's error handler with the request context. The default returns a JSON `500` (`Internal server error` in production, message+stack otherwise):
+A thrown error inside a handler or middleware is caught and routed to Mushiki's error handler with the request context. The default returns a JSON `500` (`Internal server error` in production, message+stack otherwise):
 
 ```ts
 {
@@ -573,7 +573,7 @@ app.onError((error, ctx) =>
 )
 ```
 
-If the custom handler itself throws, rejects, or returns a non-`Response`, Seiro falls back to the default `500` instead of leaking Bun's HTML error page.
+If the custom handler itself throws, rejects, or returns a non-`Response`, Mushiki falls back to the default `500` instead of leaking Bun's HTML error page.
 
 ---
 
@@ -595,7 +595,7 @@ The fallback (including the default `404`) runs through global middleware and an
 
 # Web Platform Primitives
 
-Seiro deliberately uses standard Web APIs.
+Mushiki deliberately uses standard Web APIs.
 
 ### Request
 
@@ -640,13 +640,13 @@ return new Response("Hello", {
 })
 ```
 
-There is no Seiro-specific `Request` or `Response`.
+There is no Mushiki-specific `Request` or `Response`.
 
 ---
 
 # Bun-Native
 
-Seiro is designed specifically around Bun.
+Mushiki is designed specifically around Bun.
 
 Bun already provides capabilities such as:
 
@@ -660,7 +660,7 @@ Bun already provides capabilities such as:
 * server lifecycle management
 * static file responses
 
-Seiro does not try to recreate these capabilities behind another abstraction.
+Mushiki does not try to recreate these capabilities behind another abstraction.
 
 Bun-specific APIs can remain Bun-specific.
 
@@ -689,7 +689,7 @@ await app.start({
 })
 ```
 
-Seiro's purpose is not to make Bun look like another runtime.
+Mushiki's purpose is not to make Bun look like another runtime.
 
 It is to make Bun pleasant to build applications with.
 
@@ -699,11 +699,11 @@ It is to make Bun pleasant to build applications with.
 
 ### Bun 1.5 AOT compile
 
-Bun 1.5 can compile a Seiro app ahead of time into a standalone machine-code executable (no JIT at runtime):
+Bun 1.5 can compile a Mushiki app ahead of time into a standalone machine-code executable (no JIT at runtime):
 
 ```bash
-bun compile --trim --minify --outfile=dist/seiro-server examples/dev.ts
-./dist/seiro-server
+bun compile --trim --minify --outfile=dist/mushiki-server examples/dev.ts
+./dist/mushiki-server
 ```
 
 For production, embed assets and enforce the no-runtime-codegen contract:
@@ -712,7 +712,7 @@ For production, embed assets and enforce the no-runtime-codegen contract:
 bun compile --trim --minify \
   --disallow-code-generation-from-strings=strict \
   --asset ./examples/assets \
-  --outfile=dist/seiro-production examples/aot-production.ts
+  --outfile=dist/mushiki-production examples/aot-production.ts
 ```
 
 `bun run aot:smoke` compiles `examples/smoke.ts`, runs the binary, and verifies the HTTP responses; `bun run aot:build` builds the dev, smoke, and production binaries into `dist/`. `bun run aot:contract` runs the full production contract: `bun check --aot --explain=json`, a strict AOT/trim/minified compile with embedded assets, HTTP smoke checks, runtime environment/error-envelope checks, graceful `SIGTERM` shutdown, and the `.env` autoload caveat.
@@ -723,7 +723,7 @@ Bun 1.5 AOT is experimental and has deployment caveats that differ from `bun run
 
 * With `--aot`/`bun compile` and `--trim`, `.env` and `bunfig.toml` autoloading are disabled by default; `tsconfig.json` and `package.json` runtime autoloading are disabled by default too. Inject runtime configuration (`PORT`, `NODE_ENV=production`, secrets, store endpoints) from the environment, or opt in with the explicit `--compile-autoload-*` flags.
 * Static imports are bundled into the executable. Assets should use `with { type: "file" }` or `--asset`; inside the binary `import.meta.dir` is a virtual root (not the source tree or cwd), and embedded files are read with `Bun.file()`. Non-constant dynamic imports fail at runtime unless explicitly allowed with `--aot-allow-code-from-disk`, which production builds should avoid.
-* Seiro does not use runtime code generation. Compile production binaries with `--disallow-code-generation-from-strings=strict`; the contract check verifies the binary still serves requests. Pin Bun 1.5.x and re-run `bun run aot:contract` when upgrading.
+* Mushiki does not use runtime code generation. Compile production binaries with `--disallow-code-generation-from-strings=strict`; the contract check verifies the binary still serves requests. Pin Bun 1.5.x and re-run `bun run aot:contract` when upgrading.
 
 See [`docs/aot-deployment.md`](docs/aot-deployment.md) for the full AOT deployment contract, assets/imports guidance, supported deployment assumptions, and CI/nightly coverage.
 
@@ -740,10 +740,10 @@ Production-oriented verification ships with the repository:
 
 # Common Middleware
 
-Seiro's core stays small, but a set of policies ship with the package:
+Mushiki's core stays small, but a set of policies ship with the package:
 
 ```ts
-import { createApp, cors, helmet, logger, body } from "@sys9kdr/seiro"
+import { createApp, cors, helmet, logger, body } from "mushiki"
 
 app.use(helmet())
 app.use(cors())
@@ -797,7 +797,7 @@ Every context carries `ctx.clientIp`: the socket address from `server.requestIP(
 
 The same trust decision resolves `X-Forwarded-Proto` and `X-Forwarded-Host` for `isSecure(ctx)` and `absoluteUrl(ctx, path)`. Untrusted values are ignored; malformed hosts (userinfo, path, CRLF/control, oversized, bad port) and comma-joined disagreeing values fail closed to `req.url`. `absoluteUrl` accepts relative paths starting with a single `/` only — `//evil.example`, external URLs, backslashes, and control characters throw `TypeError`.
 
-`observe()` stores a single `state.requestId` and `state.trace` (validated W3C `traceparent`, invalid values replaced rather than reflected), echoes them on the response, and `traceHeaders(ctx)` returns `{ traceparent }` for downstream calls. `logger()` shares the same request-id helper so both agree on one id. `createMetrics()` records `seiro_http_requests_total{method,route,status}` and duration summaries; labels use the matched route pattern (`ctx.route`) or `"unmatched"`/custom `unmatchedLabel` — never the raw path — and final status is recorded at the finalize exit so handler throws and custom `onError` statuses are accurate. It can be used directly as middleware (`app.use(metrics)`, `metrics.middleware()`) and served with `metrics.handler`/`metrics.endpoint`.
+`observe()` stores a single `state.requestId` and `state.trace` (validated W3C `traceparent`, invalid values replaced rather than reflected), echoes them on the response, and `traceHeaders(ctx)` returns `{ traceparent }` for downstream calls. `logger()` shares the same request-id helper so both agree on one id. `createMetrics()` records `mushiki_http_requests_total{method,route,status}` and duration summaries; labels use the matched route pattern (`ctx.route`) or `"unmatched"`/custom `unmatchedLabel` — never the raw path — and final status is recorded at the finalize exit so handler throws and custom `onError` statuses are accurate. It can be used directly as middleware (`app.use(metrics)`, `metrics.middleware()`) and served with `metrics.handler`/`metrics.endpoint`.
 
 Error responses carry `Cache-Control: no-store` by default (unless the handler already set one). `cachePolicy()` leaves successful responses untouched unless `cacheControl` is configured (string or `(ctx, res) => string | undefined`), and respects explicit handler-set cache headers; `noStore(response)` is exported as a standalone helper.
 
@@ -827,9 +827,9 @@ The ecosystem provides policies.
 
 ---
 
-# What Seiro Is Not
+# What Mushiki Is Not
 
-Seiro is not:
+Mushiki is not:
 
 * an HTTP server
 * a replacement for `Bun.serve()`
@@ -841,7 +841,7 @@ Seiro is not:
 * a dependency injection container
 * an all-in-one application platform
 
-Seiro is deliberately small.
+Mushiki is deliberately small.
 
 ---
 
@@ -873,7 +873,7 @@ Plugins operate on the application rather than becoming another request-time abs
 
 ### Don't reinvent Bun
 
-Seiro should add application ergonomics, not duplicate runtime capabilities.
+Mushiki should add application ergonomics, not duplicate runtime capabilities.
 
 ### Keep the hot path boring
 
@@ -900,7 +900,7 @@ Response
 # Complete Example
 
 ```ts
-import { createApp, type Middleware } from "@sys9kdr/seiro"
+import { createApp, type Middleware } from "mushiki"
 
 const app = createApp()
 
@@ -963,7 +963,7 @@ Bun.serve({
         Express/Hono-like API
                  │
                  ▼
-            Seiro App
+            Mushiki App
                  │
               toBun()
                  │
@@ -974,8 +974,8 @@ Bun.serve({
              Bun.serve()
 ```
 
-**Seiro defines.**
+**Mushiki defines.**
 
-**Seiro transforms.**
+**Mushiki transforms.**
 
 **Bun serves.**

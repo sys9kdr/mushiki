@@ -3,7 +3,7 @@
  *
  * Deployment assumptions:
  * - configuration comes from runtime environment variables (`PORT`, `HOST`,
- *   `NODE_ENV`, `SEIRO_AOT_ENV`); the AOT build does not rely on `.env`
+ *   `NODE_ENV`, `MUSHIKI_AOT_ENV`); the AOT build does not rely on `.env`
  *   autoloading or `bunfig.toml`
  * - the banner is embedded through a static `with { type: "file" }` import
  *   (and `--asset ./examples/assets` embeds the asset directory as well);
@@ -40,8 +40,8 @@ const app = createApp()
     embedded.sort()
     return Response.json({
       mode: process.env.NODE_ENV ?? "unset",
-      sentinel: process.env.SEIRO_AOT_SENTINEL ?? "unset",
-      env: process.env.SEIRO_AOT_ENV ?? "unset",
+      sentinel: process.env.MUSHIKI_AOT_SENTINEL ?? "unset",
+      env: process.env.MUSHIKI_AOT_ENV ?? "unset",
       standalone: Bun.isStandaloneExecutable,
       embedded,
     })

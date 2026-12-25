@@ -221,9 +221,9 @@ describe("validate oracle", () => {
     const mw = validate(makeSchema((v) => ({ value: v })), {
       source: "query",
     })
-    const ctx = makeCtx("http://x/?a=&a=x+y&b=%E3%81%82")
+    const ctx = makeCtx("http://x/?a=&a=x+y&b=%C3%A9")
     await invoke(mw, ctx)
-    expect(ctx.state.body).toEqual({ a: ["", "x y"], b: "あ" })
+    expect(ctx.state.body).toEqual({ a: ["", "x y"], b: "é" })
   })
 
   test("custom stateKey writes the validated value to that key", async () => {

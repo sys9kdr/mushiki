@@ -46,27 +46,27 @@ upstream files (paths relative to the Express repository root):
 
 ## Adaptation notes
 
-- Tests use Seiro's public API only: `createApp`, `app.request()`,
-  `Bun.serve()`, Web `Request`/`Response`/`Headers`, `Context`, and Seiro
+- Tests use Mushiki's public API only: `createApp`, `app.request()`,
+  `Bun.serve()`, Web `Request`/`Response`/`Headers`, `Context`, and Mushiki
   middleware (`body`, `cookie`, `setCookie`).
 - Express `req`/`res` helpers (`res.status`, `res.send`, `res.set`,
   `res.cookie`, `res.redirect`, `res.append`, `res.sendStatus`, etc.) do not
-  exist in Seiro. Their observable behavior is ported using Web
-  `Request`/`Response` and Seiro's middleware/helpers.
+  exist in Mushiki. Their observable behavior is ported using Web
+  `Request`/`Response` and Mushiki's middleware/helpers.
 - `body()` accepts a byte limit number rather than Express's string size
   syntax (`"1kb"`), and an empty JSON body leaves `state.body` undefined rather
   than `{}`; the adapted handler normalizes `state.body ?? {}`.
 - `setCookie` takes `maxAge` in seconds (not milliseconds), does not default
   `Path=/`, and validates options eagerly; the tests pass `path` explicitly and
   assert the resulting `Set-Cookie` header and error handling.
-- Express's `req.url` is stripped inside mounted middleware; Seiro keeps the
+- Express's `req.url` is stripped inside mounted middleware; Mushiki keeps the
   full request URL, so path-scoped middleware tests assert on the full
   pathname while preserving the prefix/subtree matching behavior.
-- Express-only features without a Seiro equivalent are omitted rather than
+- Express-only features without a Mushiki equivalent are omitted rather than
   faked: views/`res.render`, `app.set` settings (including query parser
   configuration), sub-app mounting, array/regexp route patterns, 4-arity error
   middleware, automatic `OPTIONS` `Allow` negotiation, malformed-param 400
-  rejection (Seiro mirrors Bun's lossy percent-decoding), and Node-specific
+  rejection (Mushiki mirrors Bun's lossy percent-decoding), and Node-specific
   body-parser options (inflate/content-encoding, extended urlencoded objects).
 - `test/ported/express/fixtures/todo.txt` is a small fixture matching the
   content used by the upstream static-file test (`- groceries`) for the

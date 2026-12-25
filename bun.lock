@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@sys9kdr/seiro",
+      "name": "mushiki",
       "devDependencies": {
         "@types/bun": "latest",
         "fast-check": "4.11.1",

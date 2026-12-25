@@ -180,9 +180,9 @@ describe("metrics", () => {
     expect(res.status).toBe(200)
     expect(res.headers.get("content-type")).toContain("text/plain")
     const text = await res.text()
-    expect(text).toContain("# TYPE seiro_http_requests_total counter")
+    expect(text).toContain("# TYPE mushiki_http_requests_total counter")
     expect(text).toContain('route="weird\\"route\\\\x\\n"')
-    expect(text).toContain("seiro_http_request_duration_seconds_count")
+    expect(text).toContain("mushiki_http_request_duration_seconds_count")
     // Every non-comment metric line has a numeric value and balanced quotes.
     for (const line of text.split("\n")) {
       if (!line || line.startsWith("#")) continue

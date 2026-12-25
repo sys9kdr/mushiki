@@ -7,11 +7,11 @@
 - **License copy:** [`test/ported/licenses/HONO.LICENSE`](../licenses/HONO.LICENSE) (verbatim copy of upstream `LICENSE`)
 
 The suite in [`hono.test.ts`](./hono.test.ts) adapts behavior from Hono's
-upstream test suite to Seiro's public API (`createApp`, `app.request()`,
+upstream test suite to Mushiki's public API (`createApp`, `app.request()`,
 `Context { req, params, state }`, standard Web `Request`/`Response`, and
-Seiro's bundled middleware). Tests were adapted, not copied verbatim: Hono's
+Mushiki's bundled middleware). Tests were adapted, not copied verbatim: Hono's
 `Context` response/request helpers, `c.res` mutation, and framework-only
-classes were rewritten in terms of Seiro's Web-platform primitives.
+classes were rewritten in terms of Mushiki's Web-platform primitives.
 
 ## Upstream test files adapted
 
@@ -27,7 +27,7 @@ classes were rewritten in terms of Seiro's Web-platform primitives.
 | `src/middleware/compress/index.test.ts` | Gzip large responses, skip small/identity/q=0, `Vary` handling, JSON compression; skip image, `no-transform`, already-encoded, `206` partial responses |
 | `src/middleware/csrf/index.test.ts` | Safe methods pass; same-origin POST passes; cross-origin and missing-origin unsafe requests return `403` |
 | `src/middleware/body-limit/index.test.ts` | Body over limit returns `413`; under-limit body passes |
-| `src/middleware/secure-headers/index.test.ts` | Shared default security headers and custom HSTS/frame/CSP/referrer options via Seiro's `helmet()` |
+| `src/middleware/secure-headers/index.test.ts` | Shared default security headers and custom HSTS/frame/CSP/referrer options via Mushiki's `helmet()` |
 | `src/middleware/timeout/index.test.ts` | Custom timeout response on slow handler; fast handler passes |
 
 ## Adaptations and documented differences
@@ -37,42 +37,42 @@ classes were rewritten in terms of Seiro's Web-platform primitives.
 - Hono `c.req.query()`/`queries()`/`param()`/`header()`/`path` are represented
   with `URLSearchParams`, `ctx.params`, `req.headers`, and `URL.pathname`.
 - Hono `c.req.json()`/`parseBody()` and `bodyLimit()` are represented with
-  Seiro's `body()` middleware and `state.body`.
-- Hono middleware options are mapped to Seiro names: `allowHeaders` →
+  Mushiki's `body()` middleware and `state.body`.
+- Hono middleware options are mapped to Mushiki names: `allowHeaders` →
   `allowedHeaders`, `allowMethods` → `methods`, `exposeHeaders` →
   `exposedHeaders`, `secureHeaders()` → `helmet()`.
 - Hono wildcard scope `'*'` is expressed as unscoped `app.use(mw)` because
-  Seiro scopes must start with `/`.
+  Mushiki scopes must start with `/`.
 - `setCookie()` calls pass `path` explicitly; Hono defaults `Path=/`, while
-  Seiro only emits attributes supplied by the caller.
+  Mushiki only emits attributes supplied by the caller.
 - **Omitted Hono-only/divergent behavior** (not silently asserted):
   - Hono `Context` helpers, `c.res`/`finalized`, `HTTPException`,
     `app.route()` sub-apps, Hono Request body caching, signed cookies and
     cookie prefixes, async CORS origin/method callbacks, method override,
     request-id, powered-by, and other Hono-only middleware/helpers.
-  - Hono's `/%73tatic` matching `/static` literal path decoding: Seiro matches
+  - Hono's `/%73tatic` matching `/static` literal path decoding: Mushiki matches
     exact route segments against the raw percent-encoded pathname (verified
     `/static/:path` with `/%73tatic/%a` returns `404`).
-  - Hono preserves raw invalid UTF-8 path params such as `%A4%A2`; Seiro's
+  - Hono preserves raw invalid UTF-8 path params such as `%A4%A2`; Mushiki's
     decoder replaces invalid UTF-8 with U+FFFD.
-  - Hono wraps non-`Error` throws in an `Error` with `cause`; Seiro passes the
+  - Hono wraps non-`Error` throws in an `Error` with `cause`; Mushiki passes the
     thrown value as `unknown` to `onError`.
-  - Hono default timeout returns `504 Gateway Timeout`; Seiro's default
+  - Hono default timeout returns `504 Gateway Timeout`; Mushiki's default
     timeout returns `408 Request Timeout` (the ported test uses the custom
     `onTimeout` path shared by both).
-  - Hono `bodyLimit` 413 text is `Payload Too Large`; Seiro's `body()` returns
+  - Hono `bodyLimit` 413 text is `Payload Too Large`; Mushiki's `body()` returns
     `Request body too large` (status `413` is asserted).
-  - Hono default 404 text is `404 Not Found`; Seiro's default is `Not Found`
+  - Hono default 404 text is `404 Not Found`; Mushiki's default is `Not Found`
     (the ported test asserts a custom `notFound` wrapped by middleware).
-  - Hono CORS preflight includes `Access-Control-Expose-Headers`; Seiro sets
+  - Hono CORS preflight includes `Access-Control-Expose-Headers`; Mushiki sets
     expose headers on the actual response (asserted there).
   - Hono CORS default method list/order and Origin-less preflight behavior
-    differ from Seiro's defaults (the ported test uses Seiro's documented
+    differ from Mushiki's defaults (the ported test uses Mushiki's documented
     defaults and supplies an `Origin` header).
-  - Hono `secureHeaders()` defaults omit CSP and Permissions-Policy; Seiro's
+  - Hono `secureHeaders()` defaults omit CSP and Permissions-Policy; Mushiki's
     `helmet()` sets conservative defaults for both (only shared headers are
     asserted).
-  - Hono CSRF allows cross-origin `application/json`; Seiro's `csrf()` applies
+  - Hono CSRF allows cross-origin `application/json`; Mushiki's `csrf()` applies
     the same Origin check to all unsafe methods.
   - Hono's default 404/undefined-handler behavior (`undefined` handler →
-    `404`) differs from Seiro's handler contract, which requires a `Response`.
+    `404`) differs from Mushiki's handler contract, which requires a `Response`.

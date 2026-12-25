@@ -9,7 +9,7 @@
  * Licensed under the MIT License. See test/ported/licenses/HONO.LICENSE.
  * Provenance and adaptation notes: test/ported/hono/PROVENANCE.md.
  *
- * These tests port behavior, not Hono-only APIs, to Seiro's public API
+ * These tests port behavior, not Hono-only APIs, to Mushiki's public API
  * (`createApp`, `Context { req, params, state }`, Web `Request`/`Response`).
  * Upstream files adapted:
  * - src/hono.test.ts

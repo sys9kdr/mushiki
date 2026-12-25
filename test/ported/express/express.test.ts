@@ -18,11 +18,11 @@
 // Licensed under the MIT License. See ../licenses/EXPRESS.LICENSE for the
 // full upstream license text.
 //
-// These tests are adapted to Seiro's public API. Express's req/res helper
+// These tests are adapted to Mushiki's public API. Express's req/res helper
 // methods (res.status, res.send, res.set, res.cookie, res.redirect, app.set,
-// etc.) do not exist in Seiro; the equivalent behavior is exercised through
-// Web Request/Response, app.request(), Bun.serve(), and Seiro's Context and
-// middleware. Express-only features that have no Seiro equivalent (views,
+// etc.) do not exist in Mushiki; the equivalent behavior is exercised through
+// Web Request/Response, app.request(), Bun.serve(), and Mushiki's Context and
+// middleware. Express-only features that have no Mushiki equivalent (views,
 // app.set settings, sub-app mounting, res.render, default OPTIONS Allow
 // negotiation, etc.) are omitted or noted in PROVENANCE.md.
 
@@ -111,7 +111,7 @@ describe("Express-compatible routing", () => {
   })
 
   // Adapted from test/app.all.js wildcard route and test/app.router.js
-  // routing behavior, using Seiro/Bun trailing-wildcard semantics.
+  // routing behavior, using Mushiki/Bun trailing-wildcard semantics.
   test("matches nested wildcard routes but not the bare prefix", async () => {
     const app = createApp().get(
       "/files/*",
@@ -188,7 +188,7 @@ describe("Express-compatible middleware", () => {
 
   // Adapted from test/app.use.js: ".use(path, middleware)" subtree matching
   // and trailing-slash normalization. Express strips the mount path from
-  // req.url; Seiro keeps the full URL, so assertions check the full pathname.
+  // req.url; Mushiki keeps the full URL, so assertions check the full pathname.
   test("path-scoped middleware applies to the prefix and subtree, not siblings", async () => {
     const hits: string[] = []
     const app = createApp()
@@ -261,7 +261,7 @@ describe("Express-compatible route middleware and errors", () => {
   })
 
   // Adapted from test/app.routes.error.js: "should not get invoked without
-  // error handler on error". Express uses a 4-arity error middleware; Seiro
+  // error handler on error". Express uses a 4-arity error middleware; Mushiki
   // exposes onError.
   test("thrown errors reach onError", async () => {
     const app = createApp()
@@ -366,7 +366,7 @@ describe("Express-compatible responses, headers, redirects, and cookies", () => 
   })
 
   // Adapted from test/res.cookie.js: cookie attributes and invalid expires.
-  // Seiro's setCookie uses maxAge in seconds and does not default Path=/;
+  // Mushiki's setCookie uses maxAge in seconds and does not default Path=/;
   // this test passes path explicitly and checks the Web Response behavior.
   test("setCookie writes cookie attributes and rejects invalid expires via onError", async () => {
     const app = createApp()
@@ -401,7 +401,7 @@ describe("Express-compatible responses, headers, redirects, and cookies", () => 
   })
 
   // Adapted from test/res.cookie.js (which uses cookie-parser to read
-  // cookies); Seiro exposes the equivalent through its cookie() middleware.
+  // cookies); Mushiki exposes the equivalent through its cookie() middleware.
   test("cookie() middleware parses request cookies", async () => {
     const app = createApp()
       .use(cookie())
@@ -620,7 +620,7 @@ describe("Express-compatible HEAD, OPTIONS, and static routes", () => {
 
   // Adapted from test/app.options.js: explicit app.options() overrides the
   // default and an undefined OPTIONS path returns 404. Express's automatic
-  // Allow header negotiation is intentionally omitted (Seiro's automatic
+  // Allow header negotiation is intentionally omitted (Mushiki's automatic
   // OPTIONS handler is a 404 terminal).
   test("app.options() overrides OPTIONS handling and unknown paths 404", async () => {
     const app = createApp()
@@ -641,7 +641,7 @@ describe("Express-compatible HEAD, OPTIONS, and static routes", () => {
   })
 
   // Adapted from test/express.static.js: serving files and repeated requests,
-  // expressed through Seiro's static Response and BunFile route values.
+  // expressed through Mushiki's static Response and BunFile route values.
   test("serves static Response and BunFile routes repeatedly", async () => {
     const file = Bun.file(`${import.meta.dir}/fixtures/todo.txt`)
     const app = createApp()

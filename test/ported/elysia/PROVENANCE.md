@@ -15,12 +15,12 @@ from that checkout and verified with `cmp`.
 
 The tests below port behavior from these upstream files. Elysia's `Elysia`
 builder, `app.handle()`, schema (`t.*`), plugin scoping, macro, cookie jar, and
-`status()` helpers are not available in Seiro; each scenario was rewritten
-against Seiro's public API (`createApp`, `app.request`, standard Web
+`status()` helpers are not available in Mushiki; each scenario was rewritten
+against Mushiki's public API (`createApp`, `app.request`, standard Web
 `Request`/`Response`, `Context`, `Middleware`, and the `body`/`cookie`/
 `setCookie` helpers) while preserving the asserted HTTP behavior.
 
-| Upstream test file | Upstream test names / scenarios adapted | Seiro test in `elysia.test.ts` |
+| Upstream test file | Upstream test names / scenarios adapted | Mushiki test in `elysia.test.ts` |
 | --- | --- | --- |
 | `test/path/path.test.ts` | `handle root`, `handle multiple level`, `handle route which start with same letter` | `routes static paths, same-prefix paths, and duplicate registrations` |
 | `test/core/elysia.test.ts` | `preserve correct index order of routes if duplicated` | `routes static paths, same-prefix paths, and duplicate registrations` |
@@ -63,33 +63,33 @@ against Seiro's public API (`createApp`, `app.request`, standard Web
 ## Deliberate adaptations
 
 - Elysia handlers may return plain strings, numbers, objects, `Error`, or
-  `Bun.file`; Seiro handlers return a Web `Response`. Ported tests return
+  `Bun.file`; Mushiki handlers return a Web `Response`. Ported tests return
   `new Response(...)`, `Response.json(...)`, or `setCookie(...)` accordingly.
 - Elysia's `status()` helper creates responses and strips bodies for statuses
-  such as 101/204/205/304/307/308. Seiro exposes no custom `Response`; tests use
+  such as 101/204/205/304/307/308. Mushiki exposes no custom `Response`; tests use
   standard Web `Response` with explicit statuses/bodies.
 - Elysia's `query`, `headers`, and `body` context fields and schema validation
-  (`t.*`) are Elysia-specific. Seiro reads `req.headers` and
+  (`t.*`) are Elysia-specific. Mushiki reads `req.headers` and
   `new URL(req.url).searchParams`; body parsing uses `body()` and `state.body`.
 - Elysia lifecycle hooks (`onRequest`, `onTransform`, `derive`, `resolve`,
-  `beforeHandle`) are ported to Seiro middleware composition over `ctx.state`,
+  `beforeHandle`) are ported to Mushiki middleware composition over `ctx.state`,
   `next()`, and post-`next()` response transforms.
-- Elysia's mutable cookie jar and signing helpers are not part of Seiro's
+- Elysia's mutable cookie jar and signing helpers are not part of Mushiki's
   public API. Tests port cookie header parsing (`cookie()` into
   `state.cookies`) and response cookie emission (`setCookie()` with
   attributes/removal).
-- Elysia's `notFound`/`NOT_FOUND` error handling is ported to Seiro's
-  `app.notFound()` fallback; error tests use Seiro's `app.onError()`.
-- Elysia's `.group()` path prefixing is ported to Seiro's path-scoped
+- Elysia's `notFound`/`NOT_FOUND` error handling is ported to Mushiki's
+  `app.notFound()` fallback; error tests use Mushiki's `app.onError()`.
+- Elysia's `.group()` path prefixing is ported to Mushiki's path-scoped
   `app.use(prefix, middleware)` plus explicit route paths.
 
 ## Upstream scenarios intentionally not ported
 
 - Elysia-only schema/type-system/validator/sucrose/macro/AOT/plugin-scoping,
   WebSocket, mount, static-file/range, signed-cookie, and decorator/state-store
-  APIs (no equivalent public Seiro API).
+  APIs (no equivalent public Mushiki API).
 - Optional path syntax (`/id/:id?`) and literal-space route patterns from
-  `test/path/path.test.ts` / `test/core/path.test.ts`: Seiro delegates routing
+  `test/path/path.test.ts` / `test/core/path.test.ts`: Mushiki delegates routing
   to Bun's native router, which requires non-empty `:param` segments and
   matches encoded request pathnames against route patterns.
 - Encoded-slash preservation from `test/core/path.test.ts` (`%2F` kept literal
@@ -97,12 +97,12 @@ against Seiro's public API (`createApp`, `app.request`, standard Web
   `/file/a%20b%2Fc/end` yields `a b/c` rather than Elysia's `a b%2Fc`.
   This is a router-behavior divergence, not a skipped assertion in this suite.
 - Elysia's `ParseError`/`ValidationError` error classes and `onError` `code`
-  dispatch: Seiro's `body()` directly returns `400`/`413` for parse/limit
+  dispatch: Mushiki's `body()` directly returns `400`/`413` for parse/limit
   failures and has no validation error class.
 
-## Observed Seiro routing nuance
+## Observed Mushiki routing nuance
 
-While adapting the wildcard `OPTIONS` scenario, Seiro's automatic `OPTIONS`
+While adapting the wildcard `OPTIONS` scenario, Mushiki's automatic `OPTIONS`
 entry for a dynamic `GET` route (`/:id`) outranks an explicit wildcard
 `OPTIONS` route (`/*`) for otherwise-unmatched paths, returning the auto
 `404` instead of the wildcard handler. The ported test registers the HEAD and

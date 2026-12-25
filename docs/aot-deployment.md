@@ -1,6 +1,6 @@
 # Bun 1.5 AOT Production Deployment Contract
 
-Seiro is designed to compile cleanly with Bun 1.5 ahead-of-time (AOT)
+Mushiki is designed to compile cleanly with Bun 1.5 ahead-of-time (AOT)
 compilation. This document states the supported deployment assumptions,
 the verified behavior, and the caveats that differ from running source
 with `bun run`.
@@ -22,7 +22,7 @@ bun compile \
   --minify \
   --disallow-code-generation-from-strings=strict \
   --asset ./examples/assets \
-  --outfile=dist/seiro-production \
+  --outfile=dist/mushiki-production \
   examples/aot-production.ts
 ```
 
@@ -60,7 +60,7 @@ Production deployments should treat runtime environment variables as the
 source of truth and inject them from the orchestrator (systemd, ECS,
 Kubernetes, etc.). In particular:
 
-- Set `NODE_ENV=production` at **runtime**. Seiro's default error handler
+- Set `NODE_ENV=production` at **runtime**. Mushiki's default error handler
   reads `process.env.NODE_ENV` per request; production mode returns only
   `{"error":"Internal server error"}` and does not include messages or
   stacks.
@@ -97,11 +97,11 @@ a binary compiled with `--compile-autoload-dotenv` loads it.
   is included as an entry point or the build uses
   `--aot-allow-code-from-disk`. Do not enable that flag in production;
   keep imports static. Code splitting (`--splitting`) is not part of the
-  supported Seiro AOT deployment contract.
+  supported Mushiki AOT deployment contract.
 
 ## No runtime code generation
 
-Seiro core and its bundled middleware do not use `eval()`, `new
+Mushiki core and its bundled middleware do not use `eval()`, `new
 Function()`, `vm`, or dynamic module loading. Production builds must keep
 that property:
 
@@ -112,7 +112,7 @@ that property:
   templates with `eval`/`new Function` at request time.
 - `--trim` may conservatively report Bun runtime hooks (for example
   dynamic-import/plugin runtime support) as kept APIs when plugin
-  composition is used. That is Bun's runtime surface, not Seiro codegen.
+  composition is used. That is Bun's runtime surface, not Mushiki codegen.
   Review unexpected trim warnings; the production contract build keeps
   `--disallow-code-generation-from-strings=strict` enabled and runs the
   binary to prove the request path does not need runtime codegen.
@@ -132,7 +132,7 @@ findings, and then verifies the compiled binary's runtime behavior.
 - **Runtime:** a standalone executable built for the deployment's OS,
   architecture, and libc. The executable bundles Bun; no separate runtime
   or `node_modules` tree is required.
-- **Seiro lifecycle:** use `app.start()` (or install equivalent signal
+- **Mushiki lifecycle:** use `app.start()` (or install equivalent signal
   handling) so `SIGINT`/`SIGTERM` trigger shutdown hooks. `app.start()`
   waits for `onShutdown` hooks before stopping the server; keep hooks
   bounded and let the orchestrator's termination grace period exceed

@@ -17,7 +17,7 @@ export interface MetricsSink {
 }
 
 export type MetricsOptions = {
-  /** Metric name prefix. Default `seiro_http`. */
+  /** Metric name prefix. Default `mushiki_http`. */
   prefix?: string
   /** Bucket label for requests with no matched route pattern. Default `unmatched`. */
   unmatchedLabel?: string
@@ -66,7 +66,7 @@ export function createMetrics(options: MetricsOptions = {}): Metrics {
   if (options === null || typeof options !== "object") {
     throw new TypeError("createMetrics options must be an object")
   }
-  const prefix = options.prefix ?? "seiro_http"
+  const prefix = options.prefix ?? "mushiki_http"
   if (typeof prefix !== "string" || !PREFIX_RE.test(prefix)) {
     throw new TypeError(`invalid metrics prefix: ${JSON.stringify(prefix)}`)
   }

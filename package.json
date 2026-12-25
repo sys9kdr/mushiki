@@ -1,7 +1,7 @@
 {
-  "name": "@sys9kdr/seiro",
+  "name": "mushiki",
   "version": "0.2.0",
-  "description": "Tiny meta-framework for Bun: Express-like API that compiles to native Bun.serve routes",
+  "description": "Add middlewares for Bun.serve",
   "type": "module",
   "module": "index.ts",
   "types": "dist/index.d.ts",
@@ -137,13 +137,13 @@
     "middleware",
     "router"
   ],
-  "homepage": "https://github.com/sys9kdr/seiro#readme",
+  "homepage": "https://github.com/sys9kdr/mushiki#readme",
   "bugs": {
-    "url": "https://github.com/sys9kdr/seiro/issues"
+    "url": "https://github.com/sys9kdr/mushiki/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sys9kdr/seiro.git"
+    "url": "git+https://github.com/sys9kdr/mushiki.git"
   },
   "publishConfig": {
     "access": "public"
@@ -155,7 +155,7 @@
     "smoke": "bun run examples/smoke.ts",
     "test:types": "tsc --noEmit -p test-d/tsconfig.json",
     "test:fc": "bun test test/fast-check",
-    "test:fc:nightly": "SEIRO_FC_RUNS=1000 bun test test/fast-check",
+    "test:fc:nightly": "MUSHIKI_FC_RUNS=1000 bun test test/fast-check",
     "test:test262": "bun scripts/test262.ts",
     "test:test262:full": "bun scripts/test262.ts --full",
     "build:types": "bun scripts/build-types.ts",
@@ -172,13 +172,13 @@
     "bench:throughput": "bun run bench/throughput.ts",
     "bench:handler": "bun run bench/handler.ts",
     "bench:oha": "bash bench/run.sh",
-    "aot:build": "bun compile --no-script --trim --minify --outfile=dist/seiro-server examples/dev.ts && bun compile --no-script --trim --minify --outfile=dist/seiro-smoke examples/smoke.ts && bun compile --no-script --trim --minify --disallow-code-generation-from-strings=strict --asset ./examples/assets --outfile=dist/seiro-production examples/aot-production.ts",
-    "aot:smoke": "bun compile --no-script --trim --minify --outfile=dist/seiro-smoke examples/smoke.ts && ./dist/seiro-smoke",
+    "aot:build": "bun compile --no-script --trim --minify --outfile=dist/mushiki-server examples/dev.ts && bun compile --no-script --trim --minify --outfile=dist/mushiki-smoke examples/smoke.ts && bun compile --no-script --trim --minify --disallow-code-generation-from-strings=strict --asset ./examples/assets --outfile=dist/mushiki-production examples/aot-production.ts",
+    "aot:smoke": "bun compile --no-script --trim --minify --outfile=dist/mushiki-smoke examples/smoke.ts && ./dist/mushiki-smoke",
     "aot:explain": "bun check --aot --explain examples/dev.ts",
     "aot:explain:json": "bun check --aot --explain=json examples/dev.ts",
     "aot:contract": "bun run scripts/aot-contract.ts",
     "soak": "bun run scripts/soak.ts",
-    "soak:nightly": "SEIRO_SOAK_REQUESTS=20000 SEIRO_SOAK_CONCURRENCY=64 bun run scripts/soak.ts",
+    "soak:nightly": "MUSHIKI_SOAK_REQUESTS=20000 MUSHIKI_SOAK_CONCURRENCY=64 bun run scripts/soak.ts",
     "bench:prof": "bun run bench/profile.ts",
     "prof:cpu": "bun --cpu-prof-md --cpu-prof-dir=. bench/profile.ts",
     "prof:heap": "bun --heap-prof-md --heap-prof-dir=. bench/profile.ts"

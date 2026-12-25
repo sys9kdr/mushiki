@@ -107,7 +107,7 @@ type Part = {
   extraHeaders?: string
 }
 
-function buildMultipart(parts: Part[], boundary = "----seiroBoundary"): Uint8Array {
+function buildMultipart(parts: Part[], boundary = "----mushikiBoundary"): Uint8Array {
   const chunks: Uint8Array[] = []
   const push = (text: string) => chunks.push(encoder.encode(text))
   for (const part of parts) {
@@ -633,7 +633,7 @@ describe("body multipart", () => {
     const res = await app.request(
       requestWithBytes(
         "/upload",
-        { "content-type": "multipart/form-data; boundary=----seiroBoundary" },
+        { "content-type": "multipart/form-data; boundary=----mushikiBoundary" },
         multipart,
       ),
     )

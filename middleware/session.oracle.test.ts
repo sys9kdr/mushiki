@@ -64,7 +64,7 @@ describe("session oracle", () => {
     expect(() => session({ secret: [SECRET, "weak"] })).toThrow(TypeError)
     expect(() => session({ secret: SECRET })).not.toThrow()
     // 32 bytes via multibyte characters counts bytes, not chars.
-    expect(() => session({ secret: "あいうえおかきくけこさし" })).not.toThrow()
+    expect(() => session({ secret: "éàüñçßøåæœ".repeat(2) })).not.toThrow()
   })
 
   test("invalid options throw at construction", () => {

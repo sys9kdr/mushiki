@@ -67,10 +67,10 @@ export type RequestScope = {
  * per-request allocation on the common path. The active scope itself is
  * stored on the Request under a symbol (shared by `{ ...ctx }` copies).
  */
-export const LIFECYCLE_RUNTIME = Symbol("seiro.lifecycleRuntime")
-export const LIFECYCLE_EPOCH = Symbol("seiro.lifecycleEpoch")
-const SCOPE_SLOT = Symbol("seiro.requestScope")
-const ENDED = Symbol("seiro.requestEnded")
+export const LIFECYCLE_RUNTIME = Symbol("mushiki.lifecycleRuntime")
+export const LIFECYCLE_EPOCH = Symbol("mushiki.lifecycleEpoch")
+const SCOPE_SLOT = Symbol("mushiki.requestScope")
+const ENDED = Symbol("mushiki.requestEnded")
 
 type ScopeSlot = RequestScope | typeof ENDED | undefined
 

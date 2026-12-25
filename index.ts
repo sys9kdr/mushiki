@@ -132,7 +132,7 @@ function drainResponse(): Response {
   })
 }
 
-/** `Bun.serve()` options Seiro does not own; `routes`/`fetch`/`error` come from `toBun()`. */
+/** `Bun.serve()` options Mushiki does not own; `routes`/`fetch`/`error` come from `toBun()`. */
 export type ServeOptions = Omit<
   Parameters<typeof Bun.serve>[0],
   "routes" | "fetch" | "error"
@@ -1075,7 +1075,7 @@ async function runWithTimeout(
   }
 }
 
-const RESOLVED_SIGNAL = Symbol("seiro.signal")
+const RESOLVED_SIGNAL = Symbol("mushiki.signal")
 
 class RequestContext<State> {
   req: Request
@@ -1251,7 +1251,7 @@ function staticTerminal<State>(value: StaticRouteValue): Next<State> {
   throw new Error("Static HTMLBundle routes cannot have middleware; use a function handler instead")
 }
 
-const PATHNAME = Symbol("seiro.pathname")
+const PATHNAME = Symbol("mushiki.pathname")
 
 function pathnameOf(ctx: Context<any>): string {
   const cached = (ctx as Record<symbol, string | undefined>)[PATHNAME]

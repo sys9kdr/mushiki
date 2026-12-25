@@ -1,12 +1,11 @@
 # Publishing contract
 
-Seiro is published to npm as **`@sys9kdr/seiro`**. The unscoped npm name `seiro` is
-already owned by an unrelated project (it has its own releases), so the scoped
-name is the only supported package identity. Do not publish under `seiro`.
+Mushiki is published to npm as **`mushiki`**. Do not publish under `seiro`,
+which belongs to an unrelated project.
 
 ## Runtime and distribution model
 
-- **Bun is the runtime.** Seiro ships TypeScript source (`index.ts` and
+- **Bun is the runtime.** Mushiki ships TypeScript source (`index.ts` and
   `middleware/*.ts`) and relies on Bun executing TypeScript directly. There is
   no JavaScript build and Node.js/non-Bun runtimes are not supported.
 - **Declarations are generated, not committed.** `prepack` runs
@@ -41,9 +40,9 @@ temporary project it:
 2. installs the tarball with `npm install` and fails on peer-dependency warnings
    or if `typescript` is installed;
 3. typechecks a fixture under TypeScript `nodenext` importing the root, every
-   middleware subpath, and `@sys9kdr/seiro/package.json`;
+   middleware subpath, and `mushiki/package.json`;
 4. runs a hello-world smoke test under Bun;
-5. confirms an unlisted subpath (e.g. `@sys9kdr/seiro/internal`) fails to
+5. confirms an unlisted subpath (e.g. `mushiki/internal`) fails to
    resolve in both TypeScript and Bun.
 
 `bun run verify` includes `pack:check`, and CI runs it in the `verify` job.
@@ -62,14 +61,14 @@ temporary project it:
    for an authorized maintainer release from CI, `npm publish --access public
    --provenance`. The workflow runs verification first and defaults to a dry
    run when `publish` is false.
-7. Confirm with `npm view @sys9kdr/seiro version` and a fresh `pack:check`
+7. Confirm with `npm view mushiki version` and a fresh `pack:check`
    against the published version when practical.
 
-Local packing: `bun run pack` creates `sys9kdr-seiro-<version>.tgz` (gitignored).
+Local packing: `bun run pack` creates `sys9kdr-mushiki-<version>.tgz` (gitignored).
 Do not commit tarballs or `dist/`.
 
 ## Rollback
 
-Prefer `npm deprecate @sys9kdr/seiro@<version> "<reason>"` and publish a fixed
+Prefer `npm deprecate mushiki@<version> "<reason>"` and publish a fixed
 version. Unpublishing is only possible within npm's 72-hour window and breaks
 consumers; never republish the same version number.

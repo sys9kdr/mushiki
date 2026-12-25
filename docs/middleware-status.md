@@ -1,48 +1,47 @@
-## MUST（本番運用でこれが無いと事故る）
+## MUST (production accidents happen without these)
 
-- [x] **セキュリティヘッダー**（helmet相当）— 「これなしで公開するのはほぼありえない」と明言
+- [x] **Security headers** (Helmet equivalent) — explicitly stated as "publishing without this is almost unthinkable"
 - [x] **CORS**
-- [x] **構造化ロギング**（JSON、相関ID/Request ID込み）
-- [x] **Body parsing**（JSON / URL-encoded / text / multipart、サイズ制限・ストリーミング打ち切り・`raw` 保持と `verify`・gzip/deflate/br 展開上限込み）
-- [x] **エラーハンドリング**（グローバルハンドラ）＋ **404ハンドラ**
-- [x] **認証（Authentication）**／**認可（Authorization）**
-- [x] **バリデーション**（スキーマ駆動、型推論と連動、"ほぼ必須級"）
-- [x] **Context拡張**（user/requestId/loggerを型付きで流す仕組み）
-- [x] **Middleware scope**（global / router / route の3段階composition）
+- [x] **Structured logging** (JSON, including correlation ID/Request ID)
+- [x] **Body parsing** (JSON / URL-encoded / text / multipart, including size limits, streaming cutoff, `raw` retention and `verify`, and gzip/deflate/br decompression limits)
+- [x] **Error handling** (global handler) + **404 handler**
+- [x] **Authentication** / **Authorization**
+- [x] **Validation** (schema-driven, tied to type inference, "nearly mandatory")
+- [x] **Context extension** (mechanism for flowing user/requestId/logger with types)
+- [x] **Middleware scope** (3-level composition: global / router / route)
 - [x] **CSRF protection** (`csrf()`: Origin / Sec-Fetch-Site / Referer checks, no tokens)
 - [x] **Sessions** (`session()`: signed cookie + store interface, secret rotation / regenerate / destroy)
 - [x] **Client IP + trust proxy** (`ctx.clientIp` is the socket IP; `clientIp({ trustProxy })` centralizes XFF interpretation; rate-limit default key does not trust XFF)
-- [x] **ヘルスチェック＆Graceful Shutdown**（K8s/ECS運用前提なら必須、後付けだとライフサイクル設計をやり直す羽目になる）
+- [x] **Health check & graceful shutdown** (mandatory when operating on K8s/ECS; adding it later forces redoing the lifecycle design)
 
-## SHOULD（強く推奨。ただし条件付き／後付け可）
+## SHOULD (strongly recommended, but conditional / can be added later)
 
-- [x] **Cookie対応**（`cookie()` でparse、`setCookie()` で書き込み。Web標準準拠）
-- [x] **圧縮**（`compress()`。`CompressionStream`でストリーミング圧縮、既定1MB超・SSE・HEAD・204/304は素通し。※CDN/プロキシ層で担保済みなら不要）
-- [x] **レート制限**（`rateLimit()`。`store`インターフェースで差し替え可能、デフォルトはメモリストア。マルチインスタンスならRedisストア実装を差し込む）
-- [x] **Timeout / Request size limit**（`timeout()` で408+AbortSignal露出、bodyサイズ制限・multipart・展開上限は `body()` に組み込み済み）
-- [x] **Lifecycle hooks**（startup/shutdown。`onStart`/`onShutdown`/`app.start()`。DB・Redis・queue・telemetry絡みで必要）
-- [x] **Plugin composition**（機能をパッケージ化して丸ごと登録できる仕組み。`app.plugin()`）
-- [ ] **Streaming**（ReadableStream/AsyncIterableを第一級に扱う。"deeHonoの思想とかなり相性がいい"と明記）
-- [ ] **Fastify流plugin encapsulation思想の輸入**（デフォルト隔離・共有は明示）
-- [x] **Guard入力のStandard Schema準拠**（Zod依存を強制しない設計。`validate()` はStandard Schema V1に準拠）
+- [x] **Cookie support** (`cookie()` for parsing, `setCookie()` for writing. Web-standard compliant)
+- [x] **Compression** (`compress()`. Streaming compression via `CompressionStream`; passes through by default when over 1MB, and for SSE, HEAD, 204/304. *Unnecessary if already covered by the CDN/proxy layer)
+- [x] **Rate limiting** (`rateLimit()`. Swappable via the `store` interface; default is an in-memory store. For multiple instances, plug in a Redis store implementation)
+- [x] **Timeout / Request size limit** (`timeout()` exposes 408 + AbortSignal; body size limits, multipart, and decompression limits are built into `body()`)
+- [x] **Lifecycle hooks** (startup/shutdown. `onStart`/`onShutdown`/`app.start()`. Needed for DB, Redis, queues, telemetry, etc.)
+- [x] **Plugin composition** (mechanism to package features and register them wholesale. `app.plugin()`)
+- [ ] **Streaming** (treat ReadableStream/AsyncIterable as first-class. Explicitly noted as "fits very well with deeHono's philosophy")
+- [ ] **Importing Fastify-style plugin encapsulation philosophy** (isolated by default, sharing is explicit)
+- [x] **Guard input Standard Schema compliance** (design that doesn't force a Zod dependency. `validate()` conforms to Standard Schema V1)
 
-## WANT（あれば便利、優先度は明確に低いと書かれている）
+## WANT (nice to have; explicitly noted as clearly lower priority)
 
-- [ ] Method override（必須でないと明記）
-- [ ] Content negotiation（JSON API中心なら重要度は下がる）
-- [ ] Static file配信（APIフレームワークなら必須ではない）
-- [ ] WebSocket（Bunベースなら重要、という条件付き）
-- [ ] SSE（LLM時代には重要度が上がる、という条件付き）
-- [ ] OpenAPI自動生成（"必須ではないケースもある"と明記）
-- [ ] Hono RPC的な型安全クライアント生成（"必須ではないけど魅力的"と明記）
+- [ ] Method override (explicitly noted as not mandatory)
+- [ ] Content negotiation (lower importance for a JSON-API-centric setup)
+- [ ] Static file serving (not mandatory for an API framework)
+- [ ] WebSocket (conditionally important for a Bun-based setup)
+- [ ] SSE (conditionally more important in the LLM era)
+- [ ] Automatic OpenAPI generation (explicitly noted as "there are cases where it isn't required")
+- [ ] Hono RPC-like type-safe client generation (explicitly noted as "not required, but attractive")
 
-## （+α）明確に入れては行けないもの。
+## (+α) Things that must explicitly NOT be included.
 
-MUST/SHOULD/WANTの枠には収まらないが、設計上重要な否定形の主張なので削らずに残す：
+These don't fit into MUST/SHOULD/WANT, but are important negative claims in the design, so keep them without removing:
 
-- DIコンテナ
-- Fastifyの全ライフサイクルフックのフル移植（onRequest〜onResponse）
+- DI containers
+- Full port of all Fastify lifecycle hooks (onRequest–onResponse)
 - Middleware priority system
-- ディレクトリ自動探索によるMagic middleware登録
-- ORM/DI/Validationをフレームワーク本体に結合させること
-
+- Magic middleware registration via automatic directory scanning
+- Coupling ORM/DI/Validation into the framework core

@@ -169,7 +169,7 @@ try {
   assert(mkdir.exitCode === 0, "failed to create fixture directory", mkdir)
   await Bun.write(
     `${fixture}/package.json`,
-    JSON.stringify({ name: "seiro-pack-fixture", private: true, type: "module" }, null, 2) + "\n",
+    JSON.stringify({ name: "mushiki-pack-fixture", private: true, type: "module" }, null, 2) + "\n",
   )
 
   const install = await run(

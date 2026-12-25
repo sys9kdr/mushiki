@@ -43,7 +43,7 @@ export type SSEStream = {
  * Build a Server-Sent Events route handler. The producer runs while the
  * response is streamed; returning from it (or calling `stream.close()`)
  * ends the response. A synchronous throw — or an async throw before the
- * response is handed back — propagates to Seiro's error handler instead of
+ * response is handed back — propagates to Mushiki's error handler instead of
  * opening an event stream.
  */
 export function sse<State = any>(

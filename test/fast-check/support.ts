@@ -1,8 +1,8 @@
 import fc from "fast-check"
 
 export const FC = {
-  seed: Number(process.env.SEIRO_FC_SEED ?? 0x5eed) >>> 0,
-  numRuns: Number(process.env.SEIRO_FC_RUNS ?? 80) | 0,
+  seed: Number(process.env.MUSHIKI_FC_SEED ?? 0x5eed) >>> 0,
+  numRuns: Number(process.env.MUSHIKI_FC_RUNS ?? 80) | 0,
 }
 
 export function check(cond: unknown, msg: string): asserts cond {

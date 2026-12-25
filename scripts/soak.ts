@@ -2,7 +2,7 @@
  * Deterministic load/soak verification (no dependencies, Bun-native APIs).
  *
  *   bun run soak
- *   SEIRO_SOAK_REQUESTS=20000 SEIRO_SOAK_CONCURRENCY=64 bun run soak
+ *   MUSHIKI_SOAK_REQUESTS=20000 MUSHIKI_SOAK_CONCURRENCY=64 bun run soak
  *
  * The workload is fixed-size and bounded in time. Timing is only used for
  * a very generous sanity floor (default 25 req/s) and a hard deadline; no
@@ -36,11 +36,11 @@ function intEnv(name: string, fallback: number, min: number, max: number): numbe
   return value
 }
 
-const REQUESTS = intEnv("SEIRO_SOAK_REQUESTS", 1500, 1, 500_000)
-const CONCURRENCY = intEnv("SEIRO_SOAK_CONCURRENCY", 32, 1, 1024)
-const MAX_MS = intEnv("SEIRO_SOAK_MAX_MS", 30_000, 1, 600_000)
-const MAX_HEAP_MB = intEnv("SEIRO_SOAK_MAX_HEAP_MB", 64, 1, 4096)
-const MIN_RPS = intEnv("SEIRO_SOAK_MIN_RPS", 25, 1, 1_000_000)
+const REQUESTS = intEnv("MUSHIKI_SOAK_REQUESTS", 1500, 1, 500_000)
+const CONCURRENCY = intEnv("MUSHIKI_SOAK_CONCURRENCY", 32, 1, 1024)
+const MAX_MS = intEnv("MUSHIKI_SOAK_MAX_MS", 30_000, 1, 600_000)
+const MAX_HEAP_MB = intEnv("MUSHIKI_SOAK_MAX_HEAP_MB", 64, 1, 4096)
+const MIN_RPS = intEnv("MUSHIKI_SOAK_MIN_RPS", 25, 1, 1_000_000)
 const BATCH_SIZE = 64
 
 const failures: string[] = []

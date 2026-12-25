@@ -1,8 +1,8 @@
 # Ported compatibility tests
 
 These tests are adapted from the upstream test suites of three popular
-JavaScript HTTP frameworks to verify that Seiro matches their observable HTTP
-behavior while using Seiro's own public API (`createApp`, `app.request()`,
+JavaScript HTTP frameworks to verify that Mushiki matches their observable HTTP
+behavior while using Mushiki's own public API (`createApp`, `app.request()`,
 `Bun.serve()`, Web `Request`/`Response`, `Context`, and middleware).
 
 | Framework | Upstream version | Adapted tests | Upstream license |

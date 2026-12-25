@@ -31,13 +31,13 @@ const raw = Bun.serve({
   },
 })
 
-const seiro = Bun.serve({
+const mushiki = Bun.serve({
   port: 0,
   ...createApp().get("/users/:id", ({ params }) => Response.json({ id: params.id })).toBun(),
 })
 
 await bench("raw Bun.serve", `http://localhost:${raw.port}`)
-await bench("seiro", `http://localhost:${seiro.port}`)
+await bench("mushiki", `http://localhost:${mushiki.port}`)
 
 raw.stop()
-seiro.stop()
+mushiki.stop()

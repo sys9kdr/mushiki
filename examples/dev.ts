@@ -40,4 +40,4 @@ const server = Bun.serve({
   ...app.toBun(),
 })
 
-console.log(`Seiro listening on http://localhost:${server.port}`)
+console.log(`Mushiki listening on http://localhost:${server.port}`)

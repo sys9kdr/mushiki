@@ -184,9 +184,9 @@ async function exerciseBinary(
     PORT: "0",
     HOST: "127.0.0.1",
     NODE_ENV: "production",
-    SEIRO_AOT_ENV: "from-env",
+    MUSHIKI_AOT_ENV: "from-env",
   }
-  delete env.SEIRO_AOT_SENTINEL
+  delete env.MUSHIKI_AOT_SENTINEL
 
   const proc = Bun.spawn([binary], {
     cwd: RUN_DIR,
@@ -215,7 +215,7 @@ async function exerciseBinary(
 
     const asset = await fetchOk(`${base}/asset`)
     assert(asset.status === 200, `asset status ${asset.status}`)
-    assert(asset.text.includes("seiro-aot-asset-ok"), `unexpected asset body: ${asset.text}`)
+    assert(asset.text.includes("mushiki-aot-asset-ok"), `unexpected asset body: ${asset.text}`)
     assert(
       asset.headers.get("x-content-type-options") === "nosniff",
       "helmet header missing on asset response",
@@ -272,7 +272,7 @@ async function main(): Promise<void> {
 
   // Prepare a deployment-style cwd with a .env that should be ignored by
   // default in AOT/trim builds.
-  await Bun.write(`${RUN_DIR}/.env`, "SEIRO_AOT_SENTINEL=from-dotenv\n")
+  await Bun.write(`${RUN_DIR}/.env`, "MUSHIKI_AOT_SENTINEL=from-dotenv\n")
 
   const prodOut = `${OUT_DIR}/aot-production`
   const prodCompile = await run([

@@ -920,7 +920,7 @@ async function validate(mutants: Mutant[]): Promise<string[]> {
 }
 
 function copyTree(): string {
-  const dir = `${process.env.TMPDIR ?? "/tmp"}/seiro-mutation-${crypto.randomUUID()}`
+  const dir = `${process.env.TMPDIR ?? "/tmp"}/mushiki-mutation-${crypto.randomUUID()}`
   Bun.spawnSync(["mkdir", "-p", dir])
   const archive = Bun.spawnSync(
     [

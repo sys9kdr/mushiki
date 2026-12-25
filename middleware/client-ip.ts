@@ -19,9 +19,9 @@ export type ClientIpOptions = {
   trustProxy?: TrustProxy
 }
 
-const SOCKET_IP = Symbol("seiro.socketIp")
-const FORWARDED_PROTO = Symbol("seiro.forwardedProto")
-const FORWARDED_HOST = Symbol("seiro.forwardedHost")
+const SOCKET_IP = Symbol("mushiki.socketIp")
+const FORWARDED_PROTO = Symbol("mushiki.forwardedProto")
+const FORWARDED_HOST = Symbol("mushiki.forwardedHost")
 
 /**
  * Resolve `ctx.clientIp` from the socket IP (set by the core from

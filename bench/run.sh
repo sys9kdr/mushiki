@@ -33,22 +33,22 @@ median() {
 
 $PIN bun run bench/server.ts 3101 raw >/dev/null 2>&1 &
 RAW=$!
-$PIN bun run bench/server.ts 3102 seiro >/dev/null 2>&1 &
-SEIRO=$!
+$PIN bun run bench/server.ts 3102 mushiki >/dev/null 2>&1 &
+MUSHIKI=$!
 $PIN bun run bench/server.ts 3103 middleware >/dev/null 2>&1 &
 MW=$!
-trap 'kill $RAW $SEIRO $MW 2>/dev/null || true' EXIT
+trap 'kill $RAW $MUSHIKI $MW 2>/dev/null || true' EXIT
 sleep 1
 
 for i in $(seq 1 "$ROUNDS"); do
   R_RAW[$i]=$(run_one 3101)
-  R_SEIRO[$i]=$(run_one 3102)
+  R_MUSHIKI[$i]=$(run_one 3102)
   R_MW[$i]=$(run_one 3103)
 done
 
 echo "== raw Bun.serve (median of $ROUNDS: $(median "${R_RAW[@]}") req/s) =="
 printf 'rounds: %s\n\n' "${R_RAW[*]}"
-echo "== seiro bare (median of $ROUNDS: $(median "${R_SEIRO[@]}") req/s) =="
-printf 'rounds: %s\n\n' "${R_SEIRO[*]}"
-echo "== seiro + helmet/cors/logger/body (median of $ROUNDS: $(median "${R_MW[@]}") req/s) =="
+echo "== mushiki bare (median of $ROUNDS: $(median "${R_MUSHIKI[@]}") req/s) =="
+printf 'rounds: %s\n\n' "${R_MUSHIKI[*]}"
+echo "== mushiki + helmet/cors/logger/body (median of $ROUNDS: $(median "${R_MW[@]}") req/s) =="
 printf 'rounds: %s\n' "${R_MW[*]}"

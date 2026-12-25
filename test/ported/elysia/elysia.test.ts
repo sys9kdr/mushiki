@@ -6,10 +6,10 @@
  * The full upstream license is preserved unchanged at
  * test/ported/licenses/ELYSIA.LICENSE.
  *
- * These tests are adapted to Seiro's public API: `createApp()`,
+ * These tests are adapted to Mushiki's public API: `createApp()`,
  * `app.request()`, standard Web `Request`/`Response`, and `Context`.
  * Elysia-only schema/plugin/status helpers and auto-serializing return values
- * were replaced by their equivalent Seiro/Web API behavior. See
+ * were replaced by their equivalent Mushiki/Web API behavior. See
  * test/ported/elysia/PROVENANCE.md for the upstream files and adaptations.
  */
 import { describe, expect, test } from "bun:test"
@@ -194,7 +194,7 @@ describe("ported Elysia request parsing", () => {
   })
 
   // Adapted from upstream test/lifecycle/error.test.ts ("handle parse
-  // error"); Elysia's ParseError hook is replaced by Seiro body()'s 400.
+  // error"); Elysia's ParseError hook is replaced by Mushiki body()'s 400.
   test("rejects invalid JSON bodies with 400", async () => {
     const app = createApp<{ body?: unknown }>()
       .use(body())
@@ -530,7 +530,7 @@ describe("ported Elysia error handling", () => {
   })
 
   // Adapted from upstream test/core/handle-error.test.ts ("handle generic
-  // error when thrown in handler"); Seiro's default 500 is JSON.
+  // error when thrown in handler"); Mushiki's default 500 is JSON.
   test("default error handler returns 500 JSON", async () => {
     const originalError = console.error
     console.error = () => {}
@@ -681,7 +681,7 @@ describe("ported Elysia streaming, cookies, HEAD/OPTIONS", () => {
   })
 
   // Adapted from upstream test/cookie/response.test.ts cookie parsing
-  // behavior using Seiro's cookie() middleware and Web Cookie headers.
+  // behavior using Mushiki's cookie() middleware and Web Cookie headers.
   test("parses incoming cookies into state", async () => {
     const app = createApp<{ cookies?: Record<string, string> }>()
       .use(cookie())

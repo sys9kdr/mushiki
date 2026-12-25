@@ -625,7 +625,7 @@ describe("security matrix: static traversal", () => {
     ]) {
       const res = await app.request(path)
       const text = await res.text()
-      expect(text).not.toContain('"name": "@sys9kdr/seiro"')
+      expect(text).not.toContain('"name": "mushiki"')
       expect(text).not.toContain("root:x:")
       if (path === "/public/..%2fpackage.json" || path === "/public/%252e%252e/package.json") {
         expect(res.status).toBe(200)

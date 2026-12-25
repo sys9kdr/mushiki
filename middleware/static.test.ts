@@ -6,7 +6,7 @@ import {
   type ServeStaticOptions,
 } from "../index.ts"
 
-const base = `/tmp/opencode/seiro-static-${crypto.randomUUID()}`
+const base = `/tmp/opencode/mushiki-static-${crypto.randomUUID()}`
 const root = `${base}/public`
 const secretPath = `${base}/secret.txt`
 

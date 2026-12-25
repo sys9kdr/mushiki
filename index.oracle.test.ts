@@ -1,4 +1,4 @@
-// Oracle/regression tests for the seiro core, generated with ds4
+// Oracle/regression tests for the mushiki core, generated with ds4
 // (deepseek-v4p1-flash-1214-ultrafast) from the documented semantics,
 // verified by execution against both the original and fixed code, then
 // reduced for duplicates. Manual additions are marked as such.

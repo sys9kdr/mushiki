@@ -1,282 +1,282 @@
-リアリスティックな開発で「絶対必要」なものは、どのフレームワークでも本番稼働に耐えるアプリを作るうえで欠かせない土台です。  
-ここでは **Hono**, **Express**, **Fastify** それぞれの代表的なミドルウェア/プラグインを、必要機能ごとに並べます。
+In realistic development, the things that are "absolutely necessary" are the foundation that every framework needs to build an application capable of surviving production.  
+Here, we list representative middleware/plugins from **Hono**, **Express**, and **Fastify**, grouped by required feature.
 
 ---
 
-## リアリスティックな開発に必須のプラグイン・ミドルウェア
+## Plugins and middleware essential for realistic development
 
-### 1. ロギング
-- **Hono** : `hono/logger`（組み込み）
+### 1. Logging
+- **Hono** : `hono/logger` (built-in)
 - **Express** : `morgan`
-- **Fastify** : `pino`（デフォルトで内蔵） / 好みで `@fastify/logger` に上書き
+- **Fastify** : `pino` (built in by default) / override with `@fastify/logger` if preferred
 
 ### 2. CORS
 - **Hono** : `hono/cors`
 - **Express** : `cors`
 - **Fastify** : `@fastify/cors`
 
-### 3. セキュリティヘッダー（Helmet系）
+### 3. Security headers (Helmet family)
 - **Hono** : `hono/secure-headers`
 - **Express** : `helmet`
 - **Fastify** : `@fastify/helmet`
 
-### 4. リクエストボディのパース
-- **Hono** : `hono/body-parser` または組み込み `c.req.json()` 等
-- **Express** : `express.json()`, `express.urlencoded({ extended: true })`（組み込み）
-- **Fastify** : 組み込み（`fastify.addContentTypeParser` で拡張可能）、ファイルは `@fastify/multipart`
+### 4. Request body parsing
+- **Hono** : `hono/body-parser` or built-in `c.req.json()`, etc.
+- **Express** : `express.json()`, `express.urlencoded({ extended: true })` (built-in)
+- **Fastify** : built-in (extensible via `fastify.addContentTypeParser`), files via `@fastify/multipart`
 
-### 5. レート制限（Rate Limiting）
-- **Hono** : `hono/rate-limiter`（Cloudflare Workersなどでも）
+### 5. Rate limiting
+- **Hono** : `hono/rate-limiter` (also on Cloudflare Workers, etc.)
 - **Express** : `express-rate-limit`
 - **Fastify** : `@fastify/rate-limit`
 
-### 6. 圧縮（Compression）
+### 6. Compression
 - **Hono** : `hono/compress`
 - **Express** : `compression`
 - **Fastify** : `@fastify/compress`
 
-### 7. 認証（JWT / セッション / クッキー）
-- **Hono** : `hono/jwt` / Cookie操作は `hono/cookie`
-- **Express** : `jsonwebtoken`＋`cookie-parser`、セッションは `express-session`
-- **Fastify** : `@fastify/jwt`、`@fastify/cookie`、セッションは `@fastify/secure-session` または `@fastify/session`
+### 7. Authentication (JWT / sessions / cookies)
+- **Hono** : `hono/jwt` / cookie handling via `hono/cookie`
+- **Express** : `jsonwebtoken` + `cookie-parser`, sessions via `express-session`
+- **Fastify** : `@fastify/jwt`, `@fastify/cookie`, sessions via `@fastify/secure-session` or `@fastify/session`
 
-### 8. 入力バリデーション
-- **Hono** : `hono/validator`（組み込み、Zodなどと統合可）
-- **Express** : `express-validator`、または `zod` + カスタムミドルウェア
-- **Fastify** : ルートスキーマ（JSON Schema）が標準。追加で `@fastify/type-provider-zod` など
+### 8. Input validation
+- **Hono** : `hono/validator` (built-in, integrable with Zod, etc.)
+- **Express** : `express-validator`, or `zod` + custom middleware
+- **Fastify** : route schemas (JSON Schema) are standard. Additionally `@fastify/type-provider-zod`, etc.
 
-### 9. エラーハンドリング
-- **Hono** : `app.onError`（組み込み）
-- **Express** : エラーハンドリングミドルウェアを自作（asyncエラーの捕捉に `express-async-errors` が事実上必須）
-- **Fastify** : `setErrorHandler`（組み込み）
+### 9. Error handling
+- **Hono** : `app.onError` (built-in)
+- **Express** : write your own error-handling middleware (`express-async-errors` is practically mandatory for catching async errors)
+- **Fastify** : `setErrorHandler` (built-in)
 
-### 10. 静的ファイル配信（開発時・小規模本番）
+### 10. Static file serving (development and small-scale production)
 - **Hono** : `hono/serve-static`
-- **Express** : `express.static`（組み込み）
+- **Express** : `express.static` (built-in)
 - **Fastify** : `@fastify/static`
 
-これらは「ないと本番で困る」レベルのものです。
+These are the "you'll be in trouble in production without them" level of things.
 
 ---
 
-## 必須ではないが感動・感心したもの
+## Not required, but impressive and inspiring
 
-### Hono の驚きポイント
+### Surprising things about Hono
 - **`hono/jsx` / `hono/jsx-renderer`**  
-  React無しでJSXをSSRできる軽量なテンプレートエンジン。パフォーマンスが非常に高く、エッジでも動く。
-- **`hono/client` (RPCクライアント)**  
-  サーバーの型定義をクライアントに共有し、APIコールを型安全に行える。tRPCライクな開発体験が信じられないほど薄く実現されている。
+  A lightweight template engine that can SSR JSX without React. Very high performance and runs at the edge.
+- **`hono/client` (RPC client)**  
+  Share server type definitions with the client and make API calls in a type-safe way. A tRPC-like developer experience achieved with unbelievable lightness.
 - **`hono/timeout`**  
-  エッジ環境でタイムアウト制御が簡潔に書ける。短命なリクエストを捌くのに驚くほどマッチしている。
+  Timeout control is concise to write in edge environments. A surprisingly good match for handling short-lived requests.
 - **`hono/cache`**  
-  非常にシンプルなキャッシュ制御ミドルウェア。CDNと連携しやすく、発想がエッジネイティブ。
-- **驚異的なバンドルサイズとマルチランタイム対応**  
-  ミドルウェアではないが、30KB未満でDeno、Bun、Cloudflare Workers、AWS Lambdaなどどこでも動く設計は感動的。
+  A very simple cache control middleware. Easy to integrate with CDNs; the approach is edge-native.
+- **Amazing bundle size and multi-runtime support**  
+  Not middleware, but the design that runs anywhere — Deno, Bun, Cloudflare Workers, AWS Lambda, etc. — in under 30KB is impressive.
 
-### Express の驚きポイント
+### Surprising things about Express
 - **`express-async-errors`**  
-  非同期ルートのエラーを自動でキャッチし、一括ハンドリング可能にする。コード一行追加するだけで世界が変わる。必須に近いが、無くても（面倒だが）try-catchを書けば動くためこちらに。
+  Automatically catches errors from async routes and enables unified handling. One line of code changes the world. It's close to mandatory, but since it still works without it (though tedious) by writing try-catch, it goes here.
 - **`express-status-monitor`**  
-  リアルタイムのサーバー状態（CPU、メモリ、レスポンスタイム、リクエスト数など）を `/status` で可視化。開発者体験が一段上がる。
+  Visualizes real-time server status (CPU, memory, response time, request count, etc.) at `/status`. Raises the developer experience a notch.
 - **`connect-flash`**  
-  リダイレクト後の一時メッセージ表示が美しく書ける。古いが、シンプルなフォーム送信後のUXにいまだに光る。
-- **`morgan` のカスタムフォーマット自由度**  
-  小さいが、開発・デバッグ時にここまで細かくログ出力できるのはありがたい。`express` の精神「必要なものを自分で組み立てる」を感じる。
+  Makes it elegant to show temporary messages after redirects. Old, but still shines for simple post-form-submission UX.
+- **`morgan`'s custom format flexibility**  
+  Small, but being able to output logs this finely during development and debugging is appreciated. You feel the `express` spirit of "assemble what you need yourself."
 
-### Fastify の驚きポイント
-- **スキーマベースの自動シリアライズ/バリデーション**  
-  ルートにJSON Schemaを書くだけで、リクエスト検証とレスポンスの高速シリアライズが自動化される。生産性とパフォーマンスが両立する世界観に感心する。
+### Surprising things about Fastify
+- **Schema-based automatic serialization/validation**  
+  Just write JSON Schema on a route, and request validation and fast response serialization are automated. I'm impressed by the worldview where productivity and performance coexist.
 - **`@fastify/swagger` + `@fastify/swagger-ui`**  
-  スキーマ定義からOpenAPIドキュメントが自動生成され、`/documentation` でSwagger UIが即座に利用可能。ここまで統合が深いと、ドキュメントを書く習慣が自然と身につく。
+  OpenAPI documentation is auto-generated from schema definitions, and Swagger UI is immediately available at `/documentation`. When integration is this deep, the habit of writing docs comes naturally.
 - **`@fastify/reply-from`**  
-  プロキシ機能。バックエンド・フォー・フロントエンド（BFF）やAPIゲートウェイを信頼できる速度で構築できる。
-- **プラグインのカプセル化とスコープ**  
-  機能そのものではないが、プラグインごとに独立したコンテキストを注入し、互いに影響を与えずに機能を組み合わせられる設計思想。大規模開発での破綻のしにくさは感動もの。
-- **`fastify-now`（コミュニティ）**  
-  ファイルベースルーティングを実現する。Next.js のような開発体験を Fastify 上で得られ、コードの見通しが劇的に良くなる。
+  Proxy functionality. Build backends-for-frontends (BFF) and API gateways at reliable speeds.
+- **Plugin encapsulation and scoping**  
+  Not a feature itself, but the design philosophy of injecting an independent context per plugin and combining features without affecting each other. The resistance to breakdown in large-scale development is impressive.
+- **`fastify-now` (community)**  
+  Enables file-based routing. You get a Next.js-like developer experience on Fastify, and code becomes dramatically easier to read.
 
 ---
 
-どのフレームワークも「実戦で困らない」設計が進化していて、最低限の構成さえ押さえれば幸せに開発できます。特に Hono のエッジ特化設計、Fastify のスキーマ駆動、Express の膨大なエコシステムはそれぞれ唯一無二の魅力です。
+Every framework has evolved a design that "doesn't get into trouble in real combat," so you can develop happily as long as you cover the minimum configuration. In particular, Hono's edge-focused design, Fastify's schema-driven approach, and Express's enormous ecosystem each have their own unique appeal.
 
 ---
 
-必須（リアリスティック／本番向け開発でほぼ必ず入れるべきもの）
+Must-haves (things you should almost always include in realistic/production-oriented development)
 
 Express
 helmet**  
-  セキュリティ関連ヘッダーをまとめて設定。これなしで公開するのはほぼありえない。
+  Sets security-related headers all at once. Publishing without this is almost unthinkable.
 cors**  
-  フロントエンドが別ドメインの場合必須。設定をちゃんと書く。
-express.json() / express.urlencoded()**（built-in）  
-  bodyパース。limitを必ず設定する。
+  Mandatory when the frontend is on a different domain. Configure it properly.
+express.json() / express.urlencoded()** (built-in)  
+  Body parsing. Always set a limit.
 express-rate-limit**  
-  公開APIなら必須レベル。DoSやブルートフォース対策。
-morgan* または *pino + pino-http**  
-  リクエストログ。本番では構造化ログ推奨。
+  Nearly mandatory for public APIs. DoS and brute-force protection.
+morgan* or *pino + pino-http**  
+  Request logging. Structured logging is recommended in production.
 compression**  
-  レスポンス圧縮。帯域節約と体感速度向上。
-カスタムエラーハンドリングミドルウェア**（最後に置く）  
-  統一されたエラーレスポンスとログ。
+  Response compression. Saves bandwidth and improves perceived speed.
+custom error-handling middleware** (place last)  
+  Unified error responses and logging.
 
 Fastify
 @fastify/cors**
 @fastify/helmet**
 @fastify/rate-limit**
-内蔵ロガー（Pino）**  
-  デフォルトで高性能。設定を本番向けにするだけで十分。
+built-in logger (Pino)**  
+  High performance by default. Configuring it for production is enough.
 @fastify/sensible**  
-  まともなHTTPエラーとユーティリティが揃う。ほぼ必須クラス。
-JSON Schemaバリデーション**（Fastify本体機能）  
-  リクエスト/レスポンスのスキーマを書く文化が強い。これを活かすのが現実的。
+  Comes with sane HTTP errors and utilities. Almost mandatory class.
+JSON Schema validation** (Fastify core feature)  
+  There's a strong culture of writing request/response schemas. Leveraging this is realistic.
 
 Hono
-cors**（built-in）
-logger**（built-in）
-jwt / bearerAuth / basicAuth**（built-in）  
-  認証の基本はこれで足りるケースが多い。
-compress**（built-in）
-requestId**（built-in）  
-  トレーシングの基礎。
-@hono/zod-validator**（またはValibotなど）  
-  型安全バリデーション。現実的な開発ではほぼ必須。
-hono-rate-limiter**（または同等）  
-  レートリミット。
+cors** (built-in)
+logger** (built-in)
+jwt / bearerAuth / basicAuth** (built-in)  
+  These cover the basics of authentication in many cases.
+compress** (built-in)
+requestId** (built-in)  
+  The foundation of tracing.
+@hono/zod-validator** (or Valibot, etc.)  
+  Type-safe validation. Almost mandatory in realistic development.
+hono-rate-limiter** (or equivalent)  
+  Rate limiting.
 
-共通して「セキュリティ（ヘッダー・CORS・レートリミット）」「ログ」「body/validation」「エラーハンドリング」が最低ライン。
+In common, "security (headers, CORS, rate limiting)," "logging," "body/validation," and "error handling" are the minimum bar.
 
-必須ではないが、使って感動・感心したもの
+Not required, but things I was impressed and inspired by using
 
 Express
-passport**（特に戦略の柔軟性）  
-  OAuthや複雑な認証フローをきれいに分離できる点に感心。
+passport** (especially the flexibility of strategies)  
+  I'm impressed by how cleanly OAuth and complex auth flows can be separated.
 multer**  
-  ファイルアップロードの扱いが素直で、長年使っても安心感がある。
-express-zod-api** や類似の型安全ラッパー  
-  Expressに型とOpenAPIを無理やり載せる試みが面白い（ただし重くなる）。
+  File upload handling is straightforward, and it feels reliable even after years of use.
+express-zod-api** and similar type-safe wrappers  
+  The attempt to force types and OpenAPI onto Express is interesting (though it gets heavy).
 
 Fastify
-@fastify/swagger + @fastify/swagger-ui**（またはScalar）  
-  ルートスキーマからOpenAPIが自動生成される体験は本当に気持ちいい。スキーマ駆動の恩恵を最大限感じる。
+@fastify/swagger + @fastify/swagger-ui** (or Scalar)  
+  The experience of auto-generating OpenAPI from route schemas feels really good. You feel the benefits of schema-driven development to the fullest.
 @fastify/autoload**  
-  ディレクトリ構造でプラグインとルートを自動ロードする仕組みが洗練されている。大規模化しても綺麗に保てる。
-プラグインのencapsulation（スコープ）**  
-  本体の設計思想。ミドルウェアがグローバルに漏れない点が非常に感心する。
+  The mechanism to auto-load plugins and routes from the directory structure is refined. It stays clean even at large scale.
+Plugin encapsulation (scope)**  
+  The core design philosophy. I'm very impressed that middleware doesn't leak globally.
 
 Hono
-hono/client（型安全RPC）**  
-  サーバーのルート定義からクライアントの型がほぼ自動で出る体験は衝撃的。OpenAPIを書かなくても型が繋がる。
-@hono/zod-validator + Zodの組み合わせ**  
-  バリデーション結果がContextに型付きで入る流れが極めて自然で美しい。
-built-in middlewareの軽さとWeb Standards準拠**  
-  エッジで動くのに必要なものが全部揃っていて、依存が少ない点に感動する。
-JSXサポート（サーバーサイド）**  
-  フルスタック的な書き方が軽量にできる点。
+hono/client (type-safe RPC)**  
+  The experience where client types emerge almost automatically from server route definitions is shocking. Types connect without writing OpenAPI.
+@hono/zod-validator + Zod combination**  
+  The flow where validation results enter the Context with types is extremely natural and beautiful.
+Lightweight built-in middleware and Web Standards compliance**  
+  Impressive that everything needed to run at the edge is included, with few dependencies.
+JSX support (server-side)**  
+  The ability to write full-stack-style code lightly.
 
-まとめの感覚
-Expressは「エコシステムの豊富さ」で勝てるが、必須ミドルウェアを自分で組み合わせる必要がある。
-Fastifyは「スキーマとプラグイン設計」が優秀で、OpenAPI周りが特に感動しやすい。
-Honoは「型と軽さ」が突出していて、zod-validatorとRPCクライアントが特に心に刺さる。
+Overall impression
+Express wins on "richness of ecosystem," but you have to assemble the required middleware yourself.
+Fastify excels at "schema and plugin design," and the OpenAPI area is especially impressive.
+Hono stands out in "types and lightness," and zod-validator and the RPC client especially resonate.
 
-現実的な開発ではまず上の必須リストを固め、その後で感動系を入れていくのがおすすめです。
+In realistic development, I recommend first solidifying the must-have list above, then adding the impressive extras.
 
 --- 
 
-TypeScriptとNode.jsでのサーバーサイド開発を前提とした場合、堅牢なプロダクション運用に耐えうる構成として、以下の機能レイヤーごとのミドルウェア/プラグイン選定がリアリスティックな開発において不可欠だと考えています。
+Assuming TypeScript and Node.js server-side development, I believe the following per-layer middleware/plugin selection is indispensable in realistic development for a configuration that can withstand robust production operation.
 
-## 1. プロダクション開発で「絶対に外せない」必須レイヤー
+## 1. "Absolutely indispensable" required layers for production development
 
-| 機能（目的） | Hono | Fastify | Express |
+| Feature (purpose) | Hono | Fastify | Express |
 | --- | --- | --- | --- |
-| **バリデーション・型推論** | `@hono/zod-validator` | `fastify-type-provider-zod` | `zod-express-middleware` |
-| **セキュリティ・CORS** | `hono/cors`<br>
+| **Validation / type inference** | `@hono/zod-validator` | `fastify-type-provider-zod` | `zod-express-middleware` |
+| **Security / CORS** | `hono/cors`<br>
 
 <br>`hono/secure-headers` | `@fastify/cors`<br>
 
 <br>`@fastify/helmet` | `cors`<br>
 
 <br>`helmet` |
-| **構造化ロギング** | `hono-pino` | (組み込みのPinoを利用) | `pino-http` |
-| **レートリミット** | `hono-rate-limiter` | `@fastify/rate-limit` | `express-rate-limit` |
-| **API仕様書自動生成** | `@hono/zod-openapi` | `@fastify/swagger` | `swagger-ui-express` |
+| **Structured logging** | `hono-pino` | (use built-in Pino) | `pino-http` |
+| **Rate limiting** | `hono-rate-limiter` | `@fastify/rate-limit` | `express-rate-limit` |
+| **Automatic API spec generation** | `@hono/zod-openapi` | `@fastify/swagger` | `swagger-ui-express` |
 
-* **バリデーション・型推論:** 外部からの入力を信用せず、スキーマ定義（Zodなど）で弾くのは必須です。同時に、それがそのままTypeScriptの型として推論されるエコシステムを選ぶことで、開発効率と安全性が劇的に向上します。
-* **構造化ロギング:** 運用フェーズのトラブルシューティングにおいて、JSON形式の構造化ログ（Pino等）は必須です。Fastifyがフレームワーク本体に極めて高速なPinoを標準搭載しているのは、バックエンド開発において大きなアドバンテージです。
-* **API仕様書自動生成:** 必須ではないケースもありますが、フロントエンド（あるいは外部の協業チーム）とのインターフェースの認識齟齬を防ぐため、コードの実装（バリデーションスキーマ）からOpenAPI仕様書を自動生成する仕組みは、現代の開発において標準的に組み込むべきです。
+* **Validation / type inference:** Never trust external input; rejecting it with schema definitions (Zod, etc.) is mandatory. At the same time, choosing an ecosystem where that is directly inferred as TypeScript types dramatically improves development efficiency and safety.
+* **Structured logging:** In production troubleshooting, JSON-formatted structured logs (Pino, etc.) are mandatory. That Fastify ships an extremely fast Pino in the framework itself is a major advantage in backend development.
+* **Automatic API spec generation:** There are cases where it isn't required, but to prevent misalignment in interface understanding with the frontend (or external collaborating teams), a mechanism to auto-generate OpenAPI specs from code implementation (validation schemas) should be incorporated as a standard in modern development.
 
 ---
 
-## 2. 必須ではないが、感動・感心したプラグイン / アプローチ
+## 2. Not required, but impressive and inspiring plugins / approaches
 
-これらは「なくてもシステムは動く」ものの、アーキテクチャの美しさや開発体験（DX）を劇的に引き上げてくれると感じたものです。
+These are things that "work even without them," but that I felt dramatically elevate architectural beauty and developer experience (DX).
 
-* **Hono: RPC機能 (`hono/client` または `hc`)**
-バックエンドで定義したルーティングとレスポンスの型情報を、そのままフロントエンドへ持ち込める機能です。GraphQLやtRPCのような巨大なツールセットを導入せずとも、数行でEnd-to-Endの型安全な通信が実現する体験は非常に秀逸です。
+* **Hono: RPC feature (`hono/client` or `hc`)**
+A feature that brings routing and response type information defined on the backend straight to the frontend. The experience of achieving end-to-end type-safe communication in a few lines without introducing huge toolsets like GraphQL or tRPC is truly excellent.
 * **Hono: `hono/jsx**`
-Reactなどの巨大なフロントエンドライブラリに依存せず、サーバーサイドで直接JSXをレンダリングできる組み込み機能です。HTMXなどと組み合わせることで、複雑なSPA（Single Page Application）を構築しなくてもリッチなUIを提供できます。最新のDXを持ちながらも、どこか「枯れた技術の水平思考」を感じさせる、シンプルで堅牢なアーキテクチャを実現できる点に感心しました。
+A built-in feature that renders JSX directly on the server without depending on huge frontend libraries like React. Combined with HTMX and the like, it can provide a rich UI without building a complex SPA (Single Page Application). I was impressed by how it achieves a simple, robust architecture that feels like "lateral thinking with seasoned technology" while having modern DX.
 * **Fastify: `@fastify/autoload**`
-ディレクトリ構造をそのままルーティングやプラグインの登録にマッピングする公式プラグインです。規模が大きくなりやすいサーバーサイド開発において、ルーティングファイルの肥大化を防ぎ、モジュールを美しく分割・自動読み込みしてくれる思想のスマートさに感動します。
+An official plugin that maps the directory structure directly to route and plugin registration. In server-side development that tends to grow large, I'm impressed by the smart philosophy of preventing route file bloat and cleanly splitting and auto-loading modules.
 * **Fastify: `fastify-type-provider-zod**`
-単なるバリデーションミドルウェアにとどまらず、Fastifyのコアの型システムにZodのスキーマを直接注入（Type Provider）できる仕組みです。リクエストのBodyやQueryから、レスポンスの型までが完全に推論されるようになり、開発中の認知負荷を大きく下げてくれます。
+More than just validation middleware, this mechanism injects Zod schemas directly into Fastify's core type system (Type Provider). Everything from request Body and Query to response types is fully inferred, greatly reducing cognitive load during development.
 
 ---
 
-いい切り分けだね。三者三様の設計思想が透けて見えるリストになるから、機能単位でまとめて、フレームワークごとの実装差も添える。
+That's a good separation. It'll be a list where the three distinct design philosophies show through, so organize it by feature and include implementation differences per framework.
 
-## 絶対に必要なもの(本番でこれが無いと事故る)
+## Absolutely required things (production accidents happen without these)
 
-- **CORS** — cors (Express) / @fastify/cors / hono/cors(Honoはコア内蔵)。設定ミスの温床なのでoriginをワイルドカードにしないことだけは死守。
-- **セキュリティヘッダー** — helmet / @fastify/helmet / hono/secure-headers。CSP・HSTS等。セキュリティ監査で必ず突かれる。
-- **構造化ロギング** — morgan/pino-http (Express) / hono/logger+pino。Fastifyは標準でpinoベースのロガーを内蔵していて、ここは後付けの2つと一線を画す。JSON構造化されてないログは本番のインシデント対応で実質使い物にならない。
-- **バリデーション** — Express: zod手動 or express-validator。Hono: @hono/zod-validator。Fastifyだけはミドルウェアではなくコア機能で、ルートごとにJSON Schemaを宣言する設計になっている——ここは「後付け」と「コア機能」の思想差が一番出るポイント。
-- **エラーハンドリング** — 現在デフォルトのExpress 5では非同期のミドルウェアやルートで発生した例外は自動的にエラーハンドリングミドルウェアに渡されるようになった。Fastify: setErrorHandler。Hono: app.onError()。かつて必須だったexpress-async-errorsは、v4のレガシー資産を触っているのでない限りもう不要。
-- **レート制限** — express-rate-limit / @fastify/rate-limit / third-party or自前実装。マルチインスタンス運用ならRedisストア必須(メモリストアはインスタンス間で共有されず無意味)。
-- **圧縮** — compression / @fastify/compress / hono/compress。ただしCDN/リバースプロキシ層で担保済みならアプリ層は不要なことも多い、思考停止で入れるものではない。
-- **認証/JWT** — passport (Express) / @fastify/jwt / hono/jwt(これもHono内蔵)。
-- **マルチパート/アップロード** — multer / @fastify/multipart。Honoは`c.req.parseBody()`がコアでmultipart/form-dataまで面倒を見るので、そもそも別パッケージが要らない。
-- **ヘルスチェック & Graceful Shutdown** — K8s/ECS運用なら必須。terminus等。後から入れようとすると全体のライフサイクル設計をやり直すことになる。
-- **リクエストID/相関ID** — AsyncLocalStorageベース。分散トレーシングの起点なので最初から仕込んでおくべき類のもの。
+- **CORS** — cors (Express) / @fastify/cors / hono/cors (built into Hono's core). A breeding ground for misconfiguration, but at minimum never set origin to a wildcard.
+- **Security headers** — helmet / @fastify/helmet / hono/secure-headers. CSP, HSTS, etc. Always poked at in security audits.
+- **Structured logging** — morgan/pino-http (Express) / hono/logger+pino. Fastify ships a pino-based logger by default, which sets it apart from the two add-ons. Logs that aren't JSON-structured are practically useless in production incident response.
+- **Validation** — Express: manual zod or express-validator. Hono: @hono/zod-validator. Fastify alone is not middleware but a core feature, designed so you declare JSON Schema per route — this is where the philosophical difference between "add-on" and "core feature" shows most.
+- **Error handling** — In the current default Express 5, exceptions thrown in async middleware or routes are automatically passed to error-handling middleware. Fastify: setErrorHandler. Hono: app.onError(). The once-mandatory express-async-errors is no longer needed unless you're touching legacy v4 assets.
+- **Rate limiting** — express-rate-limit / @fastify/rate-limit / third-party or custom implementation. For multi-instance operation, a Redis store is mandatory (in-memory stores aren't shared across instances and are meaningless).
+- **Compression** — compression / @fastify/compress / hono/compress. However, if the CDN/reverse-proxy layer already covers it, the app layer is often unnecessary; don't add it reflexively.
+- **Auth/JWT** — passport (Express) / @fastify/jwt / hono/jwt (also built into Hono).
+- **Multipart/upload** — multer / @fastify/multipart. For Hono, `c.req.parseBody()` is in the core and handles even multipart/form-data, so no separate package is needed in the first place.
+- **Health check & graceful shutdown** — Mandatory for K8s/ECS operation. terminus, etc. Trying to add it later means redoing the entire lifecycle design.
+- **Request ID/correlation ID** — AsyncLocalStorage-based. It's the starting point of distributed tracing, so it's the kind of thing to bake in from the start.
 
-## 必須ではないが感心した設計
+## Not required, but impressive designs
 
-- **Fastifyのカプセル化コンテキスト** — avvioベースのプラグイン登録で、デコレーターやフックはデフォルトで親→子にしか伝播せず、子→親には漏れない。fastify-pluginで明示的にオプトインしない限りスコープが隔離される。「デフォルトは隔離、共有は明示」という思想はDIコンテナのスコープ管理に近く、ミドルウェアの副作用汚染を構造で防いでいる。
-- **Fastifyのスキーマ駆動シリアライゼーション** — 同じJSON Schemaをバリデーションだけでなくfast-json-stringifyによるレスポンス高速化にも使い回す。ひとつの宣言がバリデーション・シリアライズ・OpenAPIドキュメントの3役を兼ねてコンパイル時最適化される設計は筋がいい。
-- **HonoのRPCクライアント(hc)** — ルーター定義からTypeScriptの型だけで完全に型安全なクライアントを生成する。コード生成もOpenAPI specも不要。Web標準のRequest/Responseに完全に乗っているからこそ成立している。
-- **Honoのランタイム非依存設計** — Node.js、Bun、Deno、Cloudflare Workers、AWS Lambda、Vercel、Netlify、Fastly Computeなど、Fetch APIを話すランタイムなら無改修で動く。ミドルウェアの合成可能性とランタイム抽象化を同時に達成している構造は素直に感心する。
-- **Standard Schema** — Zod/Valibot/ArkTypeの作者たちが共同で策定したわずか60行程度のTypeScript仕様で、tRPCやTanStack Form、TanStack Routerなどが対応し始めている。バリデーションライブラリをフレームワーク非依存の差し替え可能な部品にした——個別のミドルウェア設計というより「エコシステム全体の抽象化契約」の設計として一番筋がいい。
+- **Fastify's encapsulated context** — With avvio-based plugin registration, decorators and hooks propagate only parent→child by default and never leak child→parent. Scopes are isolated unless you explicitly opt in with fastify-plugin. The philosophy of "isolated by default, sharing is explicit" is close to DI container scope management, preventing middleware side-effect contamination structurally.
+- **Fastify's schema-driven serialization** — Reuse the same JSON Schema not only for validation but also for response speedup via fast-json-stringify. A single declaration serves three roles — validation, serialization, and OpenAPI documentation — and is compile-time optimized; that design is sound.
+- **Hono's RPC client (hc)** — Generates a fully type-safe client from router definitions using only TypeScript types. No code generation or OpenAPI spec needed. It works precisely because it rides completely on Web-standard Request/Response.
+- **Hono's runtime-independent design** — Runs unmodified on any runtime that speaks the Fetch API: Node.js, Bun, Deno, Cloudflare Workers, AWS Lambda, Vercel, Netlify, Fastly Compute, and more. The structure that achieves both middleware composability and runtime abstraction at once is frankly impressive.
+- **Standard Schema** — A TypeScript spec of only about 60 lines jointly designed by the authors of Zod/Valibot/ArkType, which tRPC, TanStack Form, TanStack Router, and others are starting to support. It turned validation libraries into framework-agnostic, swappable parts — as a design, not of individual middleware but of an "abstraction contract for the whole ecosystem," it's the most sound.
 
-正直、この2つのうち設計判断に効くのは後者だけだと思う。前者は既知のチェックボックス埋めで、Funaの意思決定には直結しない。
+Honestly, of these two, only the latter affects design decisions. The former is filling in known checkboxes and doesn't directly connect to Funa's decisions.
 
-ひとつ気になる論点を投げておく。Guardフェーズの入力をStandard Schema準拠にしておけば、Zodへの依存を強制せずに済む。さらにFastifyのようにGuardの出力型をそのままシリアライズ側にも使い回せれば、「バリデーションとレスポンス整形を同じ宣言でコンパイルする」という筋の良さをFunaにも輸入できる。これ、すでに検討済み?それとも今のGuardは「ただの型付きミドルウェア」止まりのイメージ?
+Let me raise one point I'm curious about. If Guard-phase input conforms to Standard Schema, you avoid forcing a dependency on Zod. Furthermore, if Guard's output types can be reused on the serialization side just like Fastify, the soundness of "compiling validation and response shaping from the same declaration" can be imported into Funa as well. Has this already been considered? Or is the current Guard still just imagined as "merely typed middleware"?
 
 ---
 
-かなり実務寄りに切ると、**「middleware がある」だけでは全然足りない**。deeHonoを実用フレームワークとして成立させるなら、まず「アプリケーションを組み立てるための最低限の拡張点」を揃えるべき。
+Putting it in fairly practical terms, **just "having middleware" is nowhere near enough**. If deeHono is to stand as a usable framework, it should first provide the minimum extension points for assembling an application.
 
-## 1. 絶対にリアリスティックな開発に必要
+## 1. Absolutely necessary for realistic development
 
 ### Middleware
 
-| 機能                           |   必須度 | 理由                                 |
+| Feature                      |   Necessity | Reason                                 |
 | ---------------------------- | ----: | ---------------------------------- |
-| **CORS**                     | ★★★★★ | APIをブラウザから叩くならほぼ必須                 |
-| **Logger / Request logging** | ★★★★★ | 本番運用でリクエストを追えないと厳しい                |
-| **Request ID**               | ★★★★★ | ログ・トレース・障害調査の基礎                    |
-| **Error handling**           | ★★★★★ | 例外→HTTP responseの統一                |
-| **Authentication**           | ★★★★★ | Bearer/JWT/API Key等                |
-| **Authorization**            | ★★★★★ | role/permission等                   |
-| **Body parsing**             | ★★★★★ | JSON / form / text等                |
-| **Cookie**                   | ★★★★☆ | セッション・認証・CSRF等                     |
-| **Compression**              | ★★★★☆ | gzip/br等                           |
-| **Security headers**         | ★★★★☆ | CSP, HSTS, X-Content-Type-Options等 |
-| **Rate limiting**            | ★★★★☆ | 公開APIならほぼ必須                        |
-| **Timeout**                  | ★★★★☆ | ハングしたhandlerからサーバーを守る              |
-| **Request size limit**       | ★★★★☆ | DoS対策として重要                         |
-| **Method override**          | ★★☆☆☆ | REST/HTML form系では便利だが必須ではない        |
+| **CORS**                     | ★★★★★ | Almost mandatory if the API is called from a browser                 |
+| **Logger / Request logging** | ★★★★★ | Hard to operate in production without being able to trace requests                |
+| **Request ID**               | ★★★★★ | Foundation for logs, tracing, and incident investigation                    |
+| **Error handling**           | ★★★★★ | Unified exceptions → HTTP response                |
+| **Authentication**           | ★★★★★ | Bearer/JWT/API Key, etc.                |
+| **Authorization**            | ★★★★★ | role/permission, etc.                   |
+| **Body parsing**             | ★★★★★ | JSON / form / text, etc.                |
+| **Cookie**                   | ★★★★☆ | Sessions, auth, CSRF, etc.                     |
+| **Compression**              | ★★★★☆ | gzip/br, etc.                           |
+| **Security headers**         | ★★★★☆ | CSP, HSTS, X-Content-Type-Options, etc. |
+| **Rate limiting**            | ★★★★☆ | Almost mandatory for public APIs                        |
+| **Timeout**                  | ★★★★☆ | Protect the server from hung handlers              |
+| **Request size limit**       | ★★★★☆ | Important as a DoS countermeasure                         |
+| **Method override**          | ★★☆☆☆ | Useful for REST/HTML forms, but not mandatory        |
 
-ここで重要なのは、**これらを全部「巨大なmiddleware framework」にする必要はない**ということ。
+What's important here is that **you don't need to make all of these into a "huge middleware framework."**
 
-deeHonoの設計なら、
+With deeHono's design,
 
 ```ts
 app.use(cors())
@@ -286,15 +286,15 @@ app.use(auth())
 app.use(rateLimit())
 ```
 
-みたいなcompositionができれば十分。
+If composition like that is possible, it's enough.
 
 ---
 
-# 2. Pluginとして絶対欲しいもの
+# 2. Things absolutely wanted as plugins
 
-Middlewareとは少し違って、**アプリケーション機能を拡張する仕組み**。
+Slightly different from middleware: **a mechanism to extend application functionality**.
 
-### 最重要
+### Most important
 
 #### ① Global error handler
 
@@ -304,9 +304,9 @@ app.onError((error, c) => {
 })
 ```
 
-これはほぼ必須。
+This is almost mandatory.
 
-特に重要なのは、
+Especially important is being able to consistently control:
 
 ```text
 throw Error
@@ -316,8 +316,6 @@ framework
 HTTP response
 ```
 
-を一貫して制御できること。
-
 ---
 
 #### ② 404 handler
@@ -326,39 +324,37 @@ HTTP response
 app.notFound((c) => ...)
 ```
 
-これも地味だけど必要。
+This is also subtle but necessary.
 
 ---
 
 #### ③ Lifecycle hooks
 
-最低限、
+At minimum, we want:
 
 ```text
 startup
 shutdown
 ```
 
-が欲しい。
+Needed when handling DB connections, Redis, queues, telemetry, etc.
 
-DB connection、Redis、queue、telemetryなどを扱うときに必要。
-
-理想的には：
+Ideally:
 
 ```ts
 app.onStart(...)
 app.onStop(...)
 ```
 
-程度でいい。
+That level is fine.
 
 ---
 
 #### ④ Context extension
 
-これがdeeHonoではかなり重要。
+This is quite important in deeHono.
 
-例えば、
+For example,
 
 ```ts
 app.use(auth())
@@ -368,7 +364,7 @@ app.get("/me", (c) => {
 })
 ```
 
-みたいな、
+like that,
 
 ```text
 Request
@@ -381,15 +377,17 @@ Context
   └── ...
 ```
 
-という拡張。
+That kind of extension.
 
-ただし**巨大なDI containerにはしない**ほうがいい。
+However, it's better **not to make it a huge DI container**.
 
 ---
 
 #### ⑤ Middleware scope
 
-これもかなり重要。
+This is also quite important.
+
+The three levels:
 
 ```ts
 app.use(...)
@@ -397,9 +395,7 @@ router.use(...)
 route.use(...)
 ```
 
-の3段階。
-
-特に、
+In particular, being able to naturally do:
 
 ```ts
 app.use(auth())
@@ -409,13 +405,11 @@ api.use(rateLimit())
 admin.use(adminAuth())
 ```
 
-が自然にできること。
-
 ---
 
 #### ⑥ Plugin composition
 
-例えば、
+For example, not only:
 
 ```ts
 app.use(auth())
@@ -423,15 +417,15 @@ app.use(cors())
 app.use(observability())
 ```
 
-だけでなく、
+but also:
 
 ```ts
 app.use(apiPlugin())
 ```
 
-のようにpluginが内部で複数middleware/routes/hooksを登録できる。
+where a plugin can register multiple middleware/routes/hooks internally.
 
-これがあると、
+With this, you can package things wholesale such as:
 
 ```text
 authentication
@@ -440,17 +434,15 @@ database
 OpenAPI
 ```
 
-などを丸ごとパッケージ化できる。
-
 ---
 
-# 3. Express / Fastify / Honoから見て「これは現実に欲しい」
+# 3. From the perspective of Express / Fastify / Hono, "this is genuinely wanted in practice"
 
-ここは少し上の層。
+This is a slightly higher layer.
 
 ### Validation
 
-**ほぼ必須級。**
+**Nearly mandatory.**
 
 ```ts
 app.post("/users", {
@@ -458,74 +450,78 @@ app.post("/users", {
 }, handler)
 ```
 
-あるいは
+Or
 
 ```ts
 app.post("/users", validate(UserSchema), handler)
 ```
 
-。
+.
 
-ただしdeeHono自身がZod等に強く依存する必要はない。
+However, deeHono itself doesn't need to strongly depend on Zod, etc.
+
+Providing only an interface like:
 
 ```ts
 type Validator<T> = ...
 ```
 
-というinterfaceだけ提供するのが綺麗。
+is clean.
 
 ---
 
 ### Content negotiation
+
+Handling:
 
 ```text
 Accept
 Content-Type
 ```
 
-の処理。
-
-JSON APIだけなら重要度は落ちるけど、HTTP frameworkとしてはかなりまともな機能。
+If it's a JSON API only, importance drops, but as an HTTP framework it's a fairly solid feature.
 
 ---
 
 ### Static files
 
-API frameworkなら絶対ではない。
+Not absolute for an API framework.
 
-ただ、
+Still,
 
 ```ts
 app.static("/assets", "./public")
 ```
 
-くらいは便利。
+is convenient enough.
 
 ---
 
 ### WebSocket
 
-現代のBunベースならかなり重要。
+Quite important for a modern Bun-based setup.
 
-特にBun.serveのWebSocketと自然に繋がるなら強い。
+Especially strong if it connects naturally to Bun.serve's WebSocket.
 
 ---
 
 ### SSE
 
-これは**LLM時代にはかなり重要**。
+This is **quite important in the LLM era**.
+
+Being able to cleanly handle:
 
 ```ts
 app.get("/stream", sse(...))
 ```
 
-を綺麗に扱えるとかなり実用的。
+is quite practical.
 
 ---
 
 ### Streaming
 
-SSEだけではなく、
+Not just SSE, but treating:
 
 ```text
 ReadableStream
@@ -533,21 +529,21 @@ AsyncIterable
 Response
 ```
 
-を第一級に扱えること。
+as first-class.
 
-これはdeeHonoの思想とかなり相性がいい。
+This fits very well with deeHono's philosophy.
 
 ---
 
-# 4. 必須ではないけど「感動した / 感心した」もの
+# 4. Not required, but "impressive / inspiring"
 
-ここはかなり面白い。
+This part is quite interesting.
 
 ## Fastify
 
 ### Plugin encapsulation
 
-これ、かなり賢い。
+This is quite clever.
 
 ```text
 app
@@ -560,17 +556,17 @@ app
       └── decorators
 ```
 
-という**pluginごとのスコープ**。
+That's **a scope per plugin**.
 
-単なるmiddlewareより遥かに強い。
+Far stronger than plain middleware.
 
-deeHonoがplugin architectureを作るなら、ここは研究対象。
+If deeHono builds a plugin architecture, this is a research topic.
 
 ---
 
 ### Decorators
 
-Fastifyの
+Fastify's:
 
 ```ts
 fastify.decorate(...)
@@ -578,21 +574,21 @@ fastify.decorateRequest(...)
 fastify.decorateReply(...)
 ```
 
-はかなり良い。
+are quite good.
 
-ただしdeeHonoでは、
+However, in deeHono, leaning toward:
 
 ```ts
 context
 ```
 
-に寄せたほうがTypeScriptとの相性は良さそう。
+seems to fit TypeScript better.
 
 ---
 
 ### Lifecycle hooks
 
-Fastifyの
+Fastify's:
 
 ```text
 onRequest
@@ -605,13 +601,13 @@ onResponse
 onError
 ```
 
-は凄い。
+are amazing.
 
-**ただし、deeHonoが全部真似する必要はない。**
+**However, deeHono doesn't need to imitate all of them.**
 
-これは典型的な「感心するけど実装すると複雑性が爆発する」機能。
+This is a classic "impressive but complexity explodes if implemented" feature.
 
-deeHonoなら、
+For deeHono, it's better to keep the simple model:
 
 ```text
 request
@@ -623,15 +619,13 @@ handler
 response
 ```
 
-という単純なモデルを維持したほうがいい。
-
 ---
 
-# 5. Honoで感心するもの
+# 5. Things impressive about Hono
 
 ## Middleware ecosystem
 
-Honoはここが強い。
+Hono is strong here.
 
 ```ts
 cors()
@@ -645,21 +639,19 @@ jwt()
 rateLimit()
 ```
 
-という、
+That is the philosophy of:
 
-> 「HTTP middlewareを小さい部品として組み合わせる」
+> "Compose HTTP middleware as small parts"
 
-思想。
+deeHono should adopt quite a lot of this.
 
-これはdeeHonoもかなり採用すべき。
-
-ただし、**Hono middleware APIそのものをコピーする必要はない。**
+However, **there's no need to copy Hono's middleware API itself.**
 
 ---
 
 ## Context
 
-HonoのContextはかなり上手い。
+Hono's Context is quite clever.
 
 ```ts
 c.req
@@ -670,25 +662,25 @@ c.set()
 c.get()
 ```
 
-特に、
+In particular, the flow of:
 
 ```ts
 c.set("user", user)
 ```
 
-→ downstream handlerで
+→ in a downstream handler:
 
 ```ts
 c.get("user")
 ```
 
-という流れは実用的。
+is practical.
 
 ---
 
 ## RPC
 
-Hono RPCはかなり面白い。
+Hono RPC is quite interesting.
 
 ```text
 server route definition
@@ -700,36 +692,38 @@ client
 fully typed API
 ```
 
-という発想。
+That idea.
 
-必須ではないけど、**生成AI時代のTypeScript frameworkとしては相当魅力的**。
+Not mandatory, but **as a TypeScript framework in the generative-AI era, it's quite attractive**.
 
 ---
 
-# 6. Expressで感心するもの
+# 6. Things impressive about Express
 
-Expressは古いけど、逆に、
+Express is old, but conversely:
 
-> **極端に単純なextension modelが20年近く生き残っている**
+> **An extremely simple extension model has survived for nearly 20 years**
 
-のが凄い。
+That's amazing.
+
+With only:
 
 ```ts
 app.use(...)
 router.use(...)
 ```
 
-だけで巨大なecosystemを作った。
+it built a huge ecosystem.
 
-これはdeeHonoにとって重要な教訓。
+This is an important lesson for deeHono.
 
-**middleware APIは賢くしすぎないほうがいい。**
+**It's better not to make the middleware API too clever.**
 
 ---
 
-# 7. deeHonoなら最終的にこの程度でいい
+# 7. For deeHono, ultimately this level is enough
 
-俺なら最初の完成形をかなり絞る。
+If it were me, I'd narrow the first finished form quite a bit.
 
 ```text
 Application
@@ -755,7 +749,7 @@ Application
 └── Plugin
 ```
 
-そして標準middlewareは、
+And the standard middleware:
 
 ```text
 cors
@@ -770,9 +764,9 @@ rate-limit
 timeout
 ```
 
-くらい。
+about that much.
 
-さらにHTTP機能として、
+Furthermore, as HTTP features, cover:
 
 ```text
 WebSocket
@@ -781,63 +775,65 @@ Streaming
 Static
 ```
 
-を押さえる。
-
 ---
 
-# 8. 逆に「絶対に入れないほうがいい」もの
+# 8. Conversely, things you should "absolutely never include"
 
-ここはかなり重要。
+This is quite important.
 
-deeHonoの強みを殺す可能性がある。
+They could kill deeHono's strengths.
 
 ### ❌ DI Container
+
+Something like:
 
 ```ts
 container.resolve(Database)
 ```
 
-みたいなの。
-
-要らない。
+Not needed.
 
 ---
 
-### ❌ 巨大Lifecycleシステム
+### ❌ Huge lifecycle system
 
-Fastifyのhookを全部持ち込む。
+Bringing in all of Fastify's hooks.
 
-これも要らない。
+Also not needed.
 
 ---
 
 ### ❌ Middleware priority system
 
+Something like:
+
 ```ts
 use(foo, priority: 100)
 ```
 
-みたいなの。
-
-compositionが壊れる。
+Composition breaks.
 
 ---
 
 ### ❌ Magic middleware auto-registration
 
-```ts
+Something like scanning and registering:
+
+```text
 plugins/
   auth.ts
   logger.ts
 ```
 
-を勝手に探索して登録、とか。
+automatically, or the like.
 
-AIにも人間にも追いにくい。
+Hard to follow for both AI and humans.
 
 ---
 
 ### ❌ Framework-level ORM / DI / validation coupling
+
+If you carry:
 
 ```text
 deeHono
@@ -848,19 +844,17 @@ deeHono
  └── Config
 ```
 
-まで抱えると、Hono/Fastifyとの差別化が消える。
+all the way up, differentiation from Hono/Fastify disappears.
 
 ---
 
-## 結論
+## Conclusion
 
-deeHonoが狙うべきなのは、
+What deeHono should aim for is, I think:
 
-> **Expressの単純さ + Honoのmiddleware composition + Fastifyのplugin encapsulationを、Bun.serveのprimitiveに近いところで実装する**
+> **Express's simplicity + Hono's middleware composition + Fastify's plugin encapsulation, implemented close to Bun.serve primitives**
 
-だと思う。
-
-特に重要なのはこの5つ。
+Especially important are these five:
 
 **① Middleware scope**
 **② Plugin composition**
@@ -868,6 +862,6 @@ deeHonoが狙うべきなのは、
 **④ Error/404/Lifecycle**
 **⑤ Streaming/WebSocket/SSE**
 
-そしてFastifyのhook地獄は持ち込まず、**「middlewareで十分表現できるものはmiddlewareにする」**。
+And without bringing in Fastify's hook hell, **"make things middleware if middleware can express them well enough."**
 
-この設計なら、Bun.serveの`routes`を中心にしても、アプリケーション側はかなりExpress/Hono級の開発体験を維持できる。
+With this design, even with Bun.serve's `routes` at the center, the application side can maintain a developer experience on the Express/Hono level.

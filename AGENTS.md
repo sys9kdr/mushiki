@@ -2,7 +2,7 @@
 
 ## Runtime: Bun-native only
 
-Seiro runs on Bun. Use Bun-native and Web-standard APIs. Do not introduce
+Mushiki runs on Bun. Use Bun-native and Web-standard APIs. Do not introduce
 Node.js dependencies.
 
 - Allowed: `Bun.serve`, `Bun.Server`, `Bun.file`, `Bun.WebSocketHandler`,
@@ -41,8 +41,8 @@ Node.js dependencies.
   definition + `toBun()` transform, no request-time runtime of its own.
 - Middleware is function composition over `Context`. New middleware goes
   in `middleware/<name>.ts` with a co-located `<name>.test.ts`.
-- Published package name is `@sys9kdr/seiro` (unscoped `seiro` on npm is
-  unrelated). Exports are explicitly enumerated in `package.json` (root +
+- Published package name is `mushiki` (free on npm; never publish under
+  `seiro`, which is an unrelated project). Exports are explicitly enumerated in `package.json` (root +
   `./<middleware>` subpaths + `./package.json`; no wildcards) with generated
   `dist/**/*.d.ts` via `prepack`. Adding/removing a middleware subpath requires
   updating `package.json#exports` and `scripts/pack-check.ts`; never ship tests
