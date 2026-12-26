@@ -1162,6 +1162,23 @@ Bun 1.5 AOT is experimental and has deployment caveats that differ from `bun run
 
 See [`docs/aot-deployment.md`](docs/aot-deployment.md) for the full AOT deployment contract, assets/imports guidance, supported deployment assumptions, and CI/nightly coverage.
 
+### Benchmarks and performance gates
+
+Performance is a feature: bare route overhead stays close to raw `Bun.serve`, and inactive middleware must be zero-cost. Run benchmarks alone (not concurrently with tests or other benchmarks) so loopback and CPU noise do not create false regressions.
+
+* `bun run bench` — in-process dispatch scenarios through the compiled `toBun()` route table compared against `bench/baseline.json` (40% regression threshold by default, overridable with `BENCH_THRESHOLD` or `--threshold`). `bun run bench:update` refreshes the baseline only after confirming there is no real regression; `bun run bench -- --only <id>` focuses one scenario.
+* `bun run bench:handler`, `bun run bench:throughput`, `bun run bench:static-dir` — focused raw-handler, loopback HTTP, and static-directory comparisons.
+* `bun run bench:compare` — Mushiki vs raw `Bun.serve`, Hono, and Elysia in-process and over real loopback HTTP.
+* `bun run bench:compare -- --gate` — legacy gate on the core `json-param` scenario: Mushiki's compiled route handler must stay within `--gate-ratio` (default 2.5x) of the fastest in-process result and HTTP throughput must stay at least `--gate-rps-ratio` (default 0.5x) of raw `Bun.serve`, with zero failed requests.
+* `bun run bench:compare -- --gate-frameworks` (also `bench:compare:fair`) — framework regression gate:
+  * **Correctness:** every measured implementation must complete all HTTP requests with the scenario's expected status (zero failures).
+  * **Production path (primary):** in every real HTTP scenario Mushiki's throughput must be at least `--gate-http-ratio` (default 0.85) of the fastest of Hono and Elysia. The tolerance absorbs loopback measurement noise while still catching real throughput regressions.
+  * **Direct handler overhead (secondary):** where both expose a direct route handler, Mushiki's in-process ns/op must be at most `--gate-direct-ratio` (default 2.5) times Elysia's.
+  * **In-process routed overhead (secondary):** Mushiki's routed ns/op must be at most `--gate-routed-ratio` (default 2.5) times the fastest of Hono and Elysia.
+  * `--gate-framework-ratio <n>` remains available as a legacy shorthand that applies an allowed-slower factor to HTTP and both in-process modes.
+
+Fairness conditions for the comparison: real HTTP uses each framework's native Bun path — Mushiki and raw configure `Bun.serve` routes, Elysia uses its official Bun adapter (`app.listen()`, compiling routes into `Bun.serve` routes), and Hono uses its fetch fallback because it has no native Bun route adapter. In-process `direct` calls the route handler with routing bypassed (Mushiki's prebuilt closure vs Elysia's `createBunRouteHandler` codegen; Hono has no standalone compiled handler), while `routed` goes through the framework's in-process router (Mushiki uses the `app.request()` test-client matcher, Hono `fetch()`, Elysia `fetch()`). Because Mushiki's production router is Bun's native router in `Bun.serve`, the routed in-process check is a test-client diagnostic; real HTTP is the production-path criterion. Elysia returns plain objects for JSON (its native serializer), while Mushiki and Hono use `Response.json()` / `c.json()`. HTTP reports the mean measured per-request latency, not wall time divided by request count.
+
 ### Production readiness checks
 
 Production-oriented verification ships with the repository:
