@@ -1,11 +1,13 @@
 /**
  * In-process dispatch benchmarks (no dependencies).
  *
- * There is no app.request(); scenarios dispatch through the config
- * returned by app.toBun() directly, without a socket, so the numbers
- * isolate routing + middleware overhead from loopback networking.
- * The harness does the pattern matching Bun.serve() would normally do
- * (exact, :param, trailing *) and attaches req.params the same way.
+ * Scenarios intentionally dispatch through the compiled route table returned
+ * by app.toBun() directly (not app.request()), without a socket, so the
+ * numbers isolate route-handler + middleware overhead from loopback
+ * networking and from app.request()'s in-process matcher. The harness does
+ * the pattern matching Bun.serve() would normally do (exact, :param, trailing
+ * *) and attaches req.params the same way. Cross-framework comparisons with
+ * direct-vs-routed separation live in bench/compare.ts.
  * Each iteration builds a fresh Request and consumes the response
  * body, so Request construction is included in every measurement.
  *

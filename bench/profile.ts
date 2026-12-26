@@ -90,7 +90,10 @@ const memAfter = mem()
 
 const secs = elapsedNs / 1e9
 console.log(`mode=${mode} reqs=${TOTAL} conc=${CONCURRENCY}`)
-console.log(`  throughput ${(TOTAL / secs).toFixed(0)} req/s  avg ${(elapsedNs / TOTAL / 1000).toFixed(1)}us/req`)
+console.log(
+  `  throughput ${(TOTAL / secs).toFixed(0)} req/s  wall ${(elapsedNs / TOTAL / 1000).toFixed(1)}us/req ` +
+    `(concurrency ${CONCURRENCY})`,
+)
 console.log(`  heap nodes ${nodesBefore} -> ${nodesAfter} (Δ ${nodesAfter - nodesBefore})`)
 console.log(`  rss Δ ${fmtBytes(memAfter.rss - memBefore.rss)}  heapUsed Δ ${fmtBytes(memAfter.heapUsed - memBefore.heapUsed)}`)
 
