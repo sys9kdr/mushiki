@@ -551,6 +551,39 @@ type PrefixRouteMap<Prefix extends string, RouteMap extends ClientRoutes> = stri
       [K in keyof RouteMap as K extends string ? JoinRoutePath<Prefix, K> : K]: RouteMap[K]
     }
 
+type UnionToIntersection<U> = (
+  U extends unknown ? (value: U) => void : never
+) extends (value: infer I) => void
+  ? I
+  : never
+
+type FragmentRouteMap<F> = F extends App<any, infer Routes extends ClientRoutes, any>
+  ? Routes
+  : {}
+
+/**
+ * Merge route maps from an array/tuple of route apps returned by a
+ * `group`/`plugin`/`defineRoutes` callback. Non-app entries contribute
+ * nothing, so returning arbitrary values cannot widen the phantom map.
+ */
+type MergeRouteFragments<F extends readonly unknown[]> = [F[number]] extends [never]
+  ? {}
+  : UnionToIntersection<FragmentRouteMap<F[number]>> extends infer M
+    ? M extends ClientRoutes
+      ? M
+      : {}
+    : {}
+
+type DefinedRoutesApp<State, Base extends string, R> = [R] extends [
+  App<any, infer Routes extends ClientRoutes, any>,
+]
+  ? App<State, Routes, Base>
+  : [R] extends [readonly unknown[]]
+    ? [keyof MergeRouteFragments<R>] extends [never]
+      ? App<State, {}, Base>
+      : App<State, MergeRouteFragments<R>, Base>
+    : App<State, {}, Base>
+
 type RouteApp<
   State,
   RouteMap extends ClientRoutes,
@@ -823,14 +856,21 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
   /**
    * Register routes, scoped middleware, nested groups, and plugins under a
    * path prefix. Registrations are flattened into full paths at definition
-   * time; the callback runs synchronously with the prefix active.
+   * time; the callback runs synchronously with the prefix active. Return the
+   * chained group app or an array/tuple of chained route/group apps from the
+   * callback to widen the phantom route map; void callbacks cannot be
+   * observed at the type level and keep the current map.
    */
   group<const Prefix extends string, const R>(
     prefix: Prefix,
     register: (group: App<State, {}, JoinRoutePath<Base, Prefix>>) => R,
   ): [R] extends [App<any, infer GroupRoutes extends ClientRoutes, any>]
     ? App<State, RouteMap & GroupRoutes, Base>
-    : this
+    : [R] extends [readonly unknown[]]
+      ? [keyof MergeRouteFragments<R>] extends [never]
+        ? this
+        : App<State, RouteMap & MergeRouteFragments<R>, Base>
+      : this
   group(prefix: string, register: (group: any) => any): any {
     assertFunction(register, "group callback")
     const normalized = normalizeRoutePrefix(prefix, "group prefix")
@@ -2306,7 +2346,11 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     plugin: (app: App<State, {}, Base>) => R,
   ): [R] extends [App<any, infer PluginRoutes extends ClientRoutes, any>]
     ? App<State, RouteMap & PluginRoutes, Base>
-    : this
+    : [R] extends [readonly unknown[]]
+      ? [keyof MergeRouteFragments<R>] extends [never]
+        ? this
+        : App<State, RouteMap & MergeRouteFragments<R>, Base>
+      : this
   plugin(plugin: Plugin<State>): this
   plugin(plugin: (app: any) => any): any {
     this.pluginRegistry.run(this, plugin)
@@ -2960,18 +3004,34 @@ export function createApp<State extends object = {}>(
 
 /**
  * Create an app through a route-definition callback. Return the chained app
- * from the callback to preserve its typed route map; returning void keeps the
- * app with an empty route map (runtime registrations still apply).
+ * or an array/tuple of chained route/group apps from the callback to preserve
+ * its typed route map; returning void keeps the app with an empty route map
+ * (runtime registrations still apply). Passing a prefix as the first argument
+ * bakes a base path into the returned app, acting as a typed group builder.
  */
 export function defineRoutes<State extends object = {}, const R = unknown>(
   register: (app: App<State, {}, "">) => R,
-): [R] extends [App<any, infer Routes extends ClientRoutes, any>]
-  ? App<State, Routes, "">
-  : App<State, {}, "">
+): DefinedRoutesApp<State, "", R>
+export function defineRoutes<
+  State extends object = {},
+  const Prefix extends string = string,
+  const R = unknown,
+>(
+  prefix: Prefix,
+  register: (app: App<State, {}, NormalizeAppBase<Prefix>>) => R,
+): DefinedRoutesApp<State, NormalizeAppBase<Prefix>, R>
 export function defineRoutes<State extends object = {}>(
-  register: (app: App<State, {}, "">) => unknown,
+  prefixOrRegister: string | ((app: App<State, {}, any>) => unknown),
+  maybeRegister?: (app: App<State, {}, any>) => unknown,
 ): App<State, any, any> {
-  const app = createApp<State>()
+  const prefixed = typeof prefixOrRegister === "string"
+  const register = prefixed ? maybeRegister : prefixOrRegister
+  if (typeof register !== "function") {
+    throw new TypeError(`defineRoutes callback must be a function (got ${typeof register})`)
+  }
+  const app = prefixed
+    ? new App<State>(undefined, { basePath: prefixOrRegister })
+    : createApp<State>()
   const result = register(app)
   if (isThenable(result)) {
     throw new TypeError(

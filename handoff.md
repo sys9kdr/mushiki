@@ -28,15 +28,21 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
   WebSocket route-map typing + expanded route middleware overloads,
   case-insensitive response status keys and `validateResponse` JSON Schema
   metadata, `Bun.peek` HEAD stripping, lazy cookies, request-scoped lazy body
-  cache.
+  cache. Route-map polish: `group`/`plugin`/`defineRoutes` callbacks can
+  return arrays/tuples of chained route apps to widen the phantom map for
+  block-style registration, and `defineRoutes(prefix, register)` acts as a
+  typed group builder.
 - Tooling: fair cross-framework benchmarks + updated baseline/gates,
   `scripts/size.ts` budget gate, parallel tests/coverage (`bunfig.toml`
   minimal defaults), coverage gate pass (98.2% lines / 98.4% funcs),
   46 subpaths, soak pass, aot:explain 0 warnings / aot:contract pass.
 - Still open:
-  - **route-map limits**: block-style `group` callbacks and void-returning
-    plugins cannot widen the phantom route map; expression-returning callbacks,
-    `defineRoutes`, and `definePlugin` returning the chained app do widen it.
+  - **route-map limits**: TypeScript cannot observe mutations from
+    void-returning block-style `group` callbacks or void plugins, so they
+    cannot widen the phantom route map; expression-returning callbacks,
+    route-fragment arrays/tuples, `defineRoutes` (including
+    `defineRoutes(prefix, register)`), and `definePlugin` returning the chained
+    app/fragments do widen it.
   - **validateResponse runtime**: runtime validation remains Standard Schema
     V1 only; `jsonSchema` is metadata used by OpenAPI/MCP (no JSON Schema
     runtime validator dependency).
@@ -146,9 +152,11 @@ docs, and route-map/validation/client APIs.
 
 ### 2. Remaining polish
 
-- Block-style `group` callbacks and void-returning plugins cannot widen the
-  phantom route map without a builder-style API; expression-returning callbacks,
-  `defineRoutes`, and `definePlugin` returning the chained app work.
+- Void-returning block-style `group` callbacks and plugins remain outside the
+  phantom route map by TypeScript design (discarded method return types cannot
+  be observed); return the chained app or a route-fragment array/tuple, use
+  `defineRoutes`/`defineRoutes(prefix, register)`, or return the chained app
+  from `definePlugin` to opt into typed routes.
 - `validateResponse` runtime stays Standard Schema V1 only; `jsonSchema` is
   metadata for OpenAPI/MCP.
 - Keep `mushiki/tiny` and shared metadata modules within their size budgets.

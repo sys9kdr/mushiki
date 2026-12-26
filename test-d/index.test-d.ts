@@ -25,6 +25,7 @@ import {
   csrf,
   csrfToken,
   definePlugin,
+  defineRoutes,
   derive,
   endTime,
   errorResponse,
@@ -544,6 +545,134 @@ const inlineExpressionApp = app.plugin(
 type _InlineExpressionPluginRoutes = Expect<
   Equal<keyof RoutesOf<typeof inlineExpressionApp>, "/inline-expression">
 >
+// Route-fragment arrays returned from group/plugin/defineRoutes callbacks merge
+// exact literal paths for block-style registration.
+const fragmentGroupedApp = createApp<{ count: number }>({ count: 0 }).group(
+  "/api",
+  (group) => {
+    const users = group.get("/users", () => new Response("users"))
+    const user = group.get("/users/:id", () => new Response("user"))
+    const admin = group.group("/admin", (admin) => [
+      admin.get("/stats", () => new Response("stats")),
+      admin.post("/reset", () => new Response("reset")),
+    ])
+    return [users, user, admin]
+  },
+)
+type _FragmentGroupedRoutes = Expect<
+  Equal<
+    keyof RoutesOf<typeof fragmentGroupedApp>,
+    "/api/users" | "/api/users/:id" | "/api/admin/stats" | "/api/admin/reset"
+  >
+>
+type _FragmentGroupedState = Expect<
+  Equal<StateOf<typeof fragmentGroupedApp>, { count: number }>
+>
+const fragmentPlugin = definePlugin({
+  id: "fragment-plugin",
+  fn: (pluginApp) => [
+    pluginApp.get("/fragment-plugin-a", () => new Response("a")),
+    pluginApp.post("/fragment-plugin-b", () => new Response("b")),
+  ],
+})
+const fragmentPluginApp = createApp().plugin(fragmentPlugin)
+type _FragmentPluginRoutes = Expect<
+  Equal<
+    keyof RoutesOf<typeof fragmentPluginApp>,
+    "/fragment-plugin-a" | "/fragment-plugin-b"
+  >
+>
+const anonymousFragmentPluginApp = createApp().plugin((pluginApp) => [
+  pluginApp.get("/anonymous-a", () => new Response("a")),
+  pluginApp.get("/anonymous-b", () => new Response("b")),
+])
+type _AnonymousFragmentPluginRoutes = Expect<
+  Equal<
+    keyof RoutesOf<typeof anonymousFragmentPluginApp>,
+    "/anonymous-a" | "/anonymous-b"
+  >
+>
+const definedFragmentApp = defineRoutes((route) => [
+  route.get("/defined-fragment-a", () => new Response("a")),
+  route.post("/defined-fragment-b", () => new Response("b")),
+])
+type _DefinedFragmentRoutes = Expect<
+  Equal<
+    keyof RoutesOf<typeof definedFragmentApp>,
+    "/defined-fragment-a" | "/defined-fragment-b"
+  >
+>
+const definedPrefixedApp = defineRoutes("/v1/api", (route) => {
+  return [
+    route.get("/items", () => new Response("items")),
+    route.get("/items/:id", () => new Response("item")),
+  ]
+})
+type _DefinedPrefixedRoutes = Expect<
+  Equal<
+    keyof RoutesOf<typeof definedPrefixedApp>,
+    "/v1/api/items" | "/v1/api/items/:id"
+  >
+>
+const definedPrefixedExpression = defineRoutes("/v1", (route) =>
+  route.get("/ping", () => new Response("pong")),
+)
+type _DefinedPrefixedExpressionRoutes = Expect<
+  Equal<keyof RoutesOf<typeof definedPrefixedExpression>, "/v1/ping">
+>
+
+// Void-returning block callbacks cannot widen the phantom route map, and
+// non-app array entries do not widen to arbitrary string paths.
+const voidGroupApp = createApp()
+  .get("/known", () => new Response("known"))
+  .group("/api", (group) => {
+    group.get("/hidden", () => new Response("hidden"))
+  })
+type _VoidGroupRoutes = Expect<Equal<keyof RoutesOf<typeof voidGroupApp>, "/known">>
+const voidPluginApp = createApp()
+  .get("/known", () => new Response("known"))
+  .plugin((pluginApp) => {
+    pluginApp.get("/hidden-plugin", () => new Response("hidden"))
+  })
+type _VoidPluginRoutes = Expect<Equal<keyof RoutesOf<typeof voidPluginApp>, "/known">>
+const voidDefinedPlugin = definePlugin({
+  id: "void-defined-plugin",
+  fn: (pluginApp) => {
+    pluginApp.get("/hidden-defined-plugin", () => new Response("hidden"))
+  },
+})
+const voidDefinedPluginApp = createApp()
+  .get("/known", () => new Response("known"))
+  .plugin(voidDefinedPlugin)
+type _VoidDefinedPluginRoutes = Expect<
+  Equal<keyof RoutesOf<typeof voidDefinedPluginApp>, "/known">
+>
+const voidDefinedRoutesApp = defineRoutes((route) => {
+  route.get("/hidden-defined-routes", () => new Response("hidden"))
+})
+type _VoidDefinedRoutes = Expect<
+  Equal<keyof RoutesOf<typeof voidDefinedRoutesApp>, never>
+>
+const voidPrefixedDefinedRoutesApp = defineRoutes("/api", (route) => {
+  route.get("/hidden", () => new Response("hidden"))
+})
+type _VoidPrefixedDefinedRoutes = Expect<
+  Equal<keyof RoutesOf<typeof voidPrefixedDefinedRoutesApp>, never>
+>
+const stringFragmentApp = defineRoutes(() => ["/not-a-route"] as const)
+type _StringFragmentRoutes = Expect<Equal<keyof RoutesOf<typeof stringFragmentApp>, never>>
+const mixedFragmentApp = createApp().group("/api", (group) => {
+  const ok = group.get("/ok", () => new Response("ok"))
+  return [ok, "/not-a-route"] as const
+})
+type _MixedFragmentRoutes = Expect<
+  Equal<keyof RoutesOf<typeof mixedFragmentApp>, "/api/ok">
+>
+// @ts-expect-error defineRoutes prefix overload requires a callback function
+defineRoutes("/api", "nope")
+// @ts-expect-error defineRoutes requires a callback or prefix plus callback
+defineRoutes(123, () => {})
+
 void appWithExpressionPlugin
 void inlineExpressionApp
 void typedPluginId

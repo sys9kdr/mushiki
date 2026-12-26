@@ -165,7 +165,7 @@ app.group("/api", (api) => {
 })
 ```
 
-`group()` callbacks run synchronously; returning a promise throws. Inside a group, unscoped `group.use(mw)` is scoped to the group prefix (and any `basePath`), while `group.use("/sub", mw)` adds a nested scope. Route-level middleware, automatic `HEAD`/`OPTIONS`, `405`/`Allow`, and `notFound()` keep working through the flattened paths. Plugins registered inside the callback also inherit the active prefix.
+`group()` callbacks run synchronously; returning a promise throws. Inside a group, unscoped `group.use(mw)` is scoped to the group prefix (and any `basePath`), while `group.use("/sub", mw)` adds a nested scope. Route-level middleware, automatic `HEAD`/`OPTIONS`, `405`/`Allow`, and `notFound()` keep working through the flattened paths. Plugins registered inside the callback also inherit the active prefix. Callback return values are used only for type inference: return the chained group app or an array/tuple of chained route/group apps to widen the phantom route map; a callback that returns `void` still registers routes at runtime but leaves the route map unchanged. `defineRoutes(prefix, register)` provides the same typed group builder as a standalone app.
 
 Mount another `App` with `route(prefix, subApp)` or its alias `mount(prefix, subApp)`:
 
@@ -573,7 +573,7 @@ Duplicate policy is configured per app with `duplicatePlugins`:
 
 Dependencies are explicit ids that must already be registered on the same app before the dependent plugin runs. A missing dependency throws before the plugin body runs; self-dependencies and cycles through nested `app.plugin()` calls are reported as errors. Because dependencies must be registered first, an unresolvable mutual dependency fails with a missing-dependency error instead of looping.
 
-A plugin is marked registered only after its synchronous body completes successfully. If it throws or returns a promise/thenable, it is not recorded as registered and can be registered again later. Both the root `mushiki` entry and `mushiki/tiny` enforce all of the rules above, including explicit-id dedupe, duplicate policy, dependency validation, definition validation, and failure atomicity (use `createApp(undefined, { duplicatePlugins: "error" })` on tiny to select `"error"`). When a plugin `fn` returns the chained app expression, `definePlugin()` preserves that return type so `app.plugin(...)` widens the phantom route map just like an anonymous expression-returning plugin; block-style void plugins remain outside the route map.
+A plugin is marked registered only after its synchronous body completes successfully. If it throws or returns a promise/thenable, it is not recorded as registered and can be registered again later. Both the root `mushiki` entry and `mushiki/tiny` enforce all of the rules above, including explicit-id dedupe, duplicate policy, dependency validation, definition validation, and failure atomicity (use `createApp(undefined, { duplicatePlugins: "error" })` on tiny to select `"error"`). When a plugin `fn` returns the chained app expression or an array/tuple of chained route apps, `definePlugin()` preserves that return type so `app.plugin(...)` widens the phantom route map just like an anonymous expression-returning plugin; block-style void plugins remain outside the route map (return the chained app or a route-fragment array to opt in).
 
 Most request-time concerns should simply be middleware.
 
@@ -854,7 +854,7 @@ const user = await client.get("/users/:id", { params: { id: "42" }, parse: "json
 
 `PathParams<"/users/:id">` (alias `ExtractParams`) infers `{ id: string }` from path literals; `PathParams<"/users/:id?">` makes `id` optional, repeated parameters merge, trailing slashes are ignored, static percent-encoded segments stay literal, and wildcards produce `{}`. Request schema inputs use `~standard.types.input` (falling back to the schema output) and responses use `OutputOf<S>` / `ResponseOfSchema<S>`. `ResponseOfRouteMeta<M>` and `ResponseOfValidation<V>` extract response types from route metadata and validation metadata shapes. Type-level params reject missing and extra keys, and runtime substitution performs the same checks. Validation remains Standard Schema V1 only (no Zod/Valibot/TypeBox dependency).
 
-`App<State, Routes>` carries an additive phantom route map, so chained route registration (`get`/`post`/`put`/`patch`/`delete`/`head`/`options`/`all`), `describe`/`routeMeta`, expression-returning `group` callbacks, `mount`/`route`, `defineRoutes`, and path-scoped WebSocket routes (`wsRoute`/`ws(path, ...)`/`websocket(path, ...)`) accumulate paths, methods, path params, handler/response types, metadata, and composed route middleware state at the type level. The client can read that map directly without importing the server runtime:
+`App<State, Routes>` carries an additive phantom route map, so chained route registration (`get`/`post`/`put`/`patch`/`delete`/`head`/`options`/`all`), `describe`/`routeMeta`, `group` callbacks returning the chained app or an array/tuple of chained route/group apps, `mount`/`route`, `defineRoutes` (including `defineRoutes(prefix, register)`), `plugin` callbacks and `definePlugin` returning the chained app or a route-fragment array, and path-scoped WebSocket routes (`wsRoute`/`ws(path, ...)`/`websocket(path, ...)`) accumulate paths, methods, path params, handler/response types, metadata, and composed route middleware state at the type level. The client can read that map directly without importing the server runtime:
 
 ```ts
 import { createApp, defineRoutes, validate } from "mushiki"
@@ -881,12 +881,22 @@ const app2 = defineRoutes((route) =>
   route.get("/health", () => new Response("ok")),
 )
 const client2: ClientOf<typeof app2> = createClient<typeof app2>({})
+const app3 = defineRoutes("/api", (route) => {
+  return [
+    route.get("/users", () => new Response("users")),
+    route.post("/users", () => new Response("created")),
+  ]
+})
 type AppRoutes = RoutesOf<typeof app>
 type AppState = StateOf<typeof app>
+type GroupedRoutes = RoutesOf<typeof app3>
 void client2
+void app3
 ```
 
-`createClient<typeof app>()` and `createTestClient(app)` infer allowed paths, methods, path params, and response types from the app's route map; explicit `createClient<typeof routes>()` maps remain compatible. `describe()` metadata (`responses` 2xx schemas), `validate(..., { responseSchema })`, and `TypedResponse<T>` handler returns feed response inference in that order. Route map paths include the app's normalized `basePath`/`group`/`mount` prefixes (for example `createApp({ basePath: "/api" }).get("/users/:id", ...)` maps to `/api/users/:id`), so pair that map with `baseUrl: "https://api.example.com"` rather than repeating the prefix in `baseUrl`. Pass a literal `basePath` (or chain `.basePath("/api")`; with an explicit `State` generic, also pass it as the second type argument or chain the method) to bake it into the type-level keys; a widened `string` base path leaves keys unprefixed. Path-scoped WebSocket routes add a `ws` entry on their path with `pathParams`, composed `state`, `handler`, and `data` metadata without adding a client HTTP method; `ws(handler)`/`websocket(handler)` remain global handlers. Block-style `group` callbacks and void-returning plugins cannot be reflected in the phantom map; return the chained app or use `defineRoutes` when you need typed routes from them.
+Callbacks that return `void` cannot be observed by TypeScript: block-style `group` callbacks and void-returning plugins still register routes at runtime, but they do not widen the phantom route map. To opt into typed block-style registration, return the chained app or an array/tuple of chained route/group apps from the callback; `group`, `plugin`, and `defineRoutes` merge the returned route fragments, and `defineRoutes(prefix, register)` bakes a literal prefix into a standalone app's route-map keys. Non-app array entries are ignored, so returning arbitrary strings never widens the map.
+
+`createClient<typeof app>()` and `createTestClient(app)` infer allowed paths, methods, path params, and response types from the app's route map; explicit `createClient<typeof routes>()` maps remain compatible. `describe()` metadata (`responses` 2xx schemas), `validate(..., { responseSchema })`, and `TypedResponse<T>` handler returns feed response inference in that order. Route map paths include the app's normalized `basePath`/`group`/`mount` prefixes (for example `createApp({ basePath: "/api" }).get("/users/:id", ...)` maps to `/api/users/:id`), so pair that map with `baseUrl: "https://api.example.com"` rather than repeating the prefix in `baseUrl`. Pass a literal `basePath` (or chain `.basePath("/api")`; with an explicit `State` generic, also pass it as the second type argument or chain the method) to bake it into the type-level keys; a widened `string` base path leaves keys unprefixed. Path-scoped WebSocket routes add a `ws` entry on their path with `pathParams`, composed `state`, `handler`, and `data` metadata without adding a client HTTP method; `ws(handler)`/`websocket(handler)` remain global handlers. Block-style `group` callbacks and void-returning plugins cannot be reflected in the phantom map because TypeScript does not observe mutations from a `void` callback; return the chained app or a route-fragment array, or use `defineRoutes`/`defineRoutes(prefix, register)`, when you need typed routes from them.
 
 `mushiki/testing` provides `createTestClient(app, options?)` (alias `testClient`) with the same path-literal API and parsing/error behavior, dispatching in-memory through `app.request()` with no server or socket:
 
