@@ -259,6 +259,19 @@ describe("file", () => {
       headers: { "content-disposition": "inline" },
     }).request("/f")
     expect(overridden.headers.get("content-disposition")).toBe("inline")
+    const bunFileDownload = await appFor(Bun.file(`${root}/hello.txt`), {
+      download: true,
+    }).request("/f")
+    expect(bunFileDownload.headers.get("content-disposition")).toBe(
+      `attachment; filename="hello.txt"; filename*=UTF-8''hello.txt`,
+    )
+
+    const bunFileInline = await appFor(Bun.file(`${root}/hello.txt`), {
+      inline: true,
+    }).request("/f")
+    expect(bunFileInline.headers.get("content-disposition")).toBe(
+      `inline; filename="hello.txt"; filename*=UTF-8''hello.txt`,
+    )
   })
 
   test("root containment rejects traversal and invalid paths without leaking paths", async () => {

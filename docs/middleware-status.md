@@ -22,7 +22,7 @@
 - [x] **Timeout / Request size limit** (`timeout()` exposes 408 + AbortSignal; body size limits, multipart, and decompression limits are built into `body()`)
 - [x] **Lifecycle hooks** (startup/shutdown. `onStart`/`onShutdown`/`app.start()`. Needed for DB, Redis, queues, telemetry, etc.)
 - [x] **Plugin composition** (mechanism to package features and register them wholesale. `app.plugin()`)
-- [x] **Streaming** (Web Streams and SSE with backpressure, JSX `<Suspense>` streaming; async-iterable response helper is a backlog candidate)
+- [x] **Streaming** (Web Streams, async iterables, SSE with backpressure, JSX `<Suspense>` streaming)
 - [ ] **Importing Fastify-style plugin encapsulation philosophy** (intentionally not planned: considered overkill for Mushiki's composition model)
 - [x] **Guard input Standard Schema compliance** (design that doesn't force a Zod dependency. `validate()` conforms to Standard Schema V1)
 

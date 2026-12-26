@@ -472,6 +472,17 @@ describe("validateRequest", () => {
     ).toEqual(responseJson)
   })
 
+  test("empty options passes through and exposes metadata helpers", async () => {
+    const middleware = validateRequest({})
+    const app = createApp().get("/empty", middleware, () => new Response("ok"))
+    const res = await app.request("/empty")
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe("ok")
+    const [route] = app.inspect()
+    expect(route!.validations).toEqual([])
+    expect(route!.responseValidations).toEqual([])
+  })
+
   test("construction validates options, schemas, and metadata shapes", () => {
     expect(() => validateRequest(null as any)).toThrow(TypeError)
     expect(() => validateRequest([] as any)).toThrow(TypeError)

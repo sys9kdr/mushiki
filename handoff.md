@@ -34,13 +34,20 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
   cache. Route-map polish: `group`/`plugin`/`defineRoutes` callbacks can
   return arrays/tuples of chained route apps to widen the phantom map for
   block-style registration, and `defineRoutes(prefix, register)` acts as a
-  typed group builder.
+  typed group builder. Borrow wave 2: `withJsonSchema()` + multi-source
+  `validateRequest()` (`mushiki/validate-request`), async-iterable
+  `stream()`/`textStream()` and SSE iterables, MCP Streamable HTTP endpoint
+  (`mushiki/mcp-endpoint`: `mcpEndpoint`/`createMcpHandler`), OpenAPI docs UI
+  plugin (`mushiki/openapi-docs`: `openApiDocs`), `client.sse()`/
+  `client.stream()`, and zero-copy single-file helper (`mushiki/file`) with
+  shared static containment/range/ETag internals.
 - Tooling: fair cross-framework benchmarks + updated baseline/gates,
   `scripts/size.ts` budget gate, parallel tests/coverage (`bunfig.toml`
-  minimal defaults), coverage gate pass (98.3% lines / 98.3% funcs),
-  46 subpaths, parity/oracle regression tests for fast paths and new helpers,
+  minimal defaults), coverage gate pass (~97.9% lines / ~97.9% funcs),
+  50 subpaths, parity/oracle regression tests for fast paths and new helpers,
   soak pass, aot:explain 0 warnings / aot:contract pass. Borrowing research is
-  recorded in `docs/borrow-backlog.md` (Express/Hono/Fastify ROI ranking).
+  recorded in `docs/borrow-backlog.md` (Express/Hono/Fastify ROI ranking;
+  implemented rows marked there).
 - Still open:
   - **route-map limits**: TypeScript cannot observe mutations from
     void-returning block-style `group` callbacks or void plugins, so they
@@ -51,8 +58,8 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
   - **validateResponse runtime**: runtime validation remains Standard Schema
     V1 only; `jsonSchema` is metadata used by OpenAPI/MCP (no JSON Schema
     runtime validator dependency).
-  - **tiny/shared-core size**: tiny gzip is ~5139B against the 5200B budget
-    (~60B headroom); verify with `bun run size --gate` before adding anything
+  - **tiny/shared-core size**: tiny gzip is ~5184B against the 5200B budget
+    (~16B headroom); verify with `bun run size --gate` before adding anything
     to tiny/shared core. Several metadata/validate subpaths are also close to
     their budgets.
   - **benchmark**: in-process direct/routed gaps vs Elysia codegen are much
@@ -77,8 +84,8 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
   - `bun run soak`
   - `bun run bench` (baseline current; run alone, machine-specific)
   - `bun run bench:compare -- --gate` (and `--gate-frameworks` alone)
-  - `bun run size --gate` (46 entries within budget; tiny ~13.5KB min / ~5139B gzip)
-- `pack-check` currently covers 46 subpaths + root.
+  - `bun run size --gate` (50 entries within budget; tiny ~13.3KB min / ~5184B gzip)
+- `pack-check` currently covers 50 subpaths + root.
 
 ## Non-negotiable rules
 
@@ -168,10 +175,12 @@ docs, and route-map/validation/client APIs.
   metadata for OpenAPI/MCP.
 - Keep `mushiki/tiny` and shared metadata modules within their size budgets.
 - See `docs/borrow-backlog.md` for ranked Express/Hono/Fastify borrow ideas;
-  top candidates are `withJsonSchema`, `validateRequest`, async-iterable
-  streaming helpers, MCP runtime endpoint, OpenAPI docs UI, `ctx.query`/`ctx.path`,
-  and `client.sse()`/`client.stream()`. Fastify-style plugin encapsulation is
-  intentionally excluded.
+  implemented: `withJsonSchema`, `validateRequest`, async-iterable streaming,
+  MCP runtime endpoint, OpenAPI docs UI, `client.sse()`/`client.stream()`, and
+  `file()`. Remaining candidates: mount arbitrary fetch handlers, lazy
+  `ctx.query`/`ctx.path`, test client cookie jar + redirects, conditional
+  middleware helpers, custom body parser registry, and small quick wins.
+  Fastify-style plugin encapsulation is intentionally excluded.
 
 
 
