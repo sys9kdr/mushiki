@@ -2020,13 +2020,21 @@ import {
   clearCookie,
   except,
   getCookie,
+  logger,
   redirect,
   requestId,
   unless,
   when,
   type BodyParser,
+  type ChildLogEntry,
+  type ChildLogger,
+  type ChildLoggerState,
   type CookieState,
   type FetchHandler,
+  type LogEntry,
+  type LogFields,
+  type LogLevel,
+  type LoggerState,
   type MiddlewarePredicate,
   type MountHandler,
   type RedirectStatus,
@@ -2114,3 +2122,59 @@ type _OnMethods = Expect<
 type keyofRoutes<A, P extends string> = P extends keyof RoutesOf<A>
   ? keyof RoutesOf<A>[P]
   : never
+
+// --- logger child ---
+const baseLoggerMiddleware: Middleware<LoggerState> = logger({ sink: () => {} })
+const childLoggerMiddleware: Middleware<ChildLoggerState> = logger({ child: true })
+void baseLoggerMiddleware
+void childLoggerMiddleware
+
+const childLoggerApp = createApp()
+  .use(logger({ child: true }))
+  .get("/child", (ctx) => {
+    const maybeLog: ChildLogger | undefined = ctx.log
+    const log: ChildLogger = ctx.log
+    ctx.log.info("hello", { count: 1 })
+    ctx.log.warn("warn")
+    ctx.log.error("error", { code: "E" })
+    ctx.log.debug("debug")
+    ctx.state.log.info("from state", { ok: true })
+    const stateLog: ChildLogger = ctx.state.log
+    void maybeLog
+    void log
+    void stateLog
+    return new Response("ok")
+  })
+void childLoggerApp
+
+const plainLoggerApp = createApp().get("/plain", (ctx) => {
+  // @ts-expect-error ctx.log is optional when logger({ child: true }) is not used
+  ctx.log.info("missing")
+  return new Response("ok")
+})
+void plainLoggerApp
+
+const logFields: LogFields = { count: 1 }
+const logLevel: LogLevel = "debug"
+const childEntry: ChildLogEntry = {
+  level: "info",
+  msg: "hello",
+  requestId: "id",
+  method: "GET",
+  path: "/",
+  status: 0,
+  ms: 0,
+  fields: logFields,
+}
+const requestEntry: LogEntry = {
+  level: "info",
+  msg: "request",
+  requestId: "id",
+  method: "GET",
+  path: "/",
+  status: 200,
+  ms: 0,
+}
+void logLevel
+void childEntry
+void requestEntry

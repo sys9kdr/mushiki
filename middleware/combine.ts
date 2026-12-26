@@ -189,7 +189,7 @@ function conditionalMiddleware<State>(
   const shouldRun = (ctx: Context<any>): boolean => {
     const cached = decisions.get(ctx)
     if (cached !== undefined) return cached
-    const decision = Boolean(predicate(ctx)) !== negate
+    const decision = Boolean((predicate as (ctx: Context<any>) => boolean)(ctx)) !== negate
     decisions.set(ctx, decision)
     return decision
   }
@@ -226,7 +226,9 @@ export function when<State = any>(
     }
   }
   const inner =
-    middlewares.length === 1 ? middlewares[0]! : combine(...middlewares)
+    middlewares.length === 1
+      ? middlewares[0]!
+      : combine(...(middlewares as [AnyMiddleware, ...AnyMiddleware[]]))
   return conditionalMiddleware(predicate, inner, false, "when")
 }
 
@@ -244,7 +246,9 @@ export function unless<State = any>(
     }
   }
   const inner =
-    middlewares.length === 1 ? middlewares[0]! : combine(...middlewares)
+    middlewares.length === 1
+      ? middlewares[0]!
+      : combine(...(middlewares as [AnyMiddleware, ...AnyMiddleware[]]))
   return conditionalMiddleware(predicate, inner, true, "unless")
 }
 
@@ -322,4 +326,16 @@ function restoreReplacedContext(ctx: Context<any>, replacement: Context<any>): v
   if (!("state" in target)) target.state = ctx.state
   if (!("path" in target)) target.path = ctx.path
   if (!("query" in target)) target.query = ctx.query
+  const log = (ctx as any).log
+  if (log !== undefined) {
+    if (!("log" in target)) target.log = log
+    const state = target.state
+    if (state !== null && typeof state === "object" && !("log" in state)) {
+      try {
+        state.log = log
+      } catch {
+        // A frozen replacement state keeps ctx.log as the primary accessor.
+      }
+    }
+  }
 }

@@ -3,8 +3,13 @@ import { hasRequestScope, onFinalize } from "./lifecycle.ts"
 import { markSingleNext } from "./internal.ts"
 import { ensureRequestId } from "./observe.ts"
 
+export type LogLevel = "debug" | "info" | "warn" | "error"
+
+/** Structured fields attached to a log entry. */
+export type LogFields = Record<string, unknown>
+
 export type LogEntry = {
-  level: "info" | "warn" | "error"
+  level: LogLevel
   msg: string
   requestId: string
   method: string
@@ -12,9 +17,27 @@ export type LogEntry = {
   status: number
   ms: number
   error?: string
+  fields?: LogFields
+}
+
+/**
+ * Entry emitted by a child logger call made while a request is in flight.
+ * `status` is `0` because no response status exists yet.
+ */
+export type ChildLogEntry = Omit<LogEntry, "status"> & { status: 0 }
+
+/** Request-scoped logger attached to `ctx.log` by `logger({ child: true })`. */
+export type ChildLogger = {
+  debug(msg: string, fields?: LogFields): void
+  info(msg: string, fields?: LogFields): void
+  warn(msg: string, fields?: LogFields): void
+  error(msg: string, fields?: LogFields): void
 }
 
 export type LoggerState = { requestId: string }
+
+/** State shape when `logger({ child: true })` attaches the child logger. */
+export type ChildLoggerState = LoggerState & { log: ChildLogger }
 
 export type LoggerOptions = {
   header?: string
@@ -32,6 +55,12 @@ export type LoggerOptions = {
   batch?: { size?: number; flushMs?: number }
   /** String writer used in batch mode. Default `console.log`. */
   write?: (text: string) => void
+  /**
+   * Attach a request-scoped child logger to `ctx.log` (also exposed as
+   * `ctx.state.log`) before calling downstream. Default false: no context
+   * property is added and the request path stays zero-cost.
+   */
+  child?: boolean
 }
 
 // Reflecting one of these request headers into the response (and the log)
@@ -48,7 +77,9 @@ const FORBIDDEN_HEADERS = new Set([
   "content-security-policy",
 ])
 
-export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
+export function logger(options: LoggerOptions & { child: true }): Middleware<ChildLoggerState>
+export function logger(options?: LoggerOptions): Middleware<LoggerState>
+export function logger(options: LoggerOptions = {}): Middleware<any> {
   if (options === null || typeof options !== "object") {
     throw new TypeError("logger options must be an object")
   }
@@ -59,6 +90,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     sampleErrors = true,
     batch,
     write = (text) => console.log(text),
+    child = false,
   } = options
 
   if (typeof header !== "string" || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(header)) {
@@ -72,6 +104,9 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
   }
   if (typeof write !== "function") {
     throw new TypeError("logger write must be a function")
+  }
+  if (typeof child !== "boolean") {
+    throw new TypeError("logger child must be a boolean")
   }
   if (batch !== undefined) {
     if (batch === null || typeof batch !== "object") {
@@ -127,8 +162,45 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
       }
       return
     }
-    buffer.push(JSON.stringify(entry))
+    let line: string
+    try {
+      line = JSON.stringify(entry)
+    } catch (sinkError) {
+      // Unserializable structured fields must not break the request.
+      console.error("logger sink failed", sinkError)
+      return
+    }
+    buffer.push(line)
     if (buffer.length >= batchSize) flush()
+  }
+
+  function createChildLogger(
+    ctx: Context<LoggerState>,
+    requestId: string,
+    start: number,
+  ): ChildLogger {
+    const req = ctx.req
+    const method = req.method
+    const path = safePathname(req.url)
+    const writeChild = (level: LogLevel, msg: string, fields?: LogFields) => {
+      const entry: LogEntry = {
+        level,
+        msg,
+        requestId,
+        method,
+        path,
+        status: 0,
+        ms: elapsed(start),
+      }
+      if (fields !== undefined) entry.fields = fields
+      emit(entry)
+    }
+    return {
+      debug: (msg, fields) => writeChild("debug", msg, fields),
+      info: (msg, fields) => writeChild("info", msg, fields),
+      warn: (msg, fields) => writeChild("warn", msg, fields),
+      error: (msg, fields) => writeChild("error", msg, fields),
+    }
   }
 
   const emitEntry = (
@@ -150,7 +222,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
       method: req.method,
       path: safePathname(req.url),
       status,
-      ms: Math.round((performance.now() - start) * 100) / 100,
+      ms: elapsed(start),
       error: failed ? describeError(error) : undefined,
     })
     return true
@@ -192,12 +264,17 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
 
   return markSingleNext((ctx, next) => {
     // Fast path: unsampled with no error interest — pure passthrough.
-    if (!alwaysSample && !sampleErrors && Math.random() >= sample) {
+    if (!child && !alwaysSample && !sampleErrors && Math.random() >= sample) {
       return next(ctx)
     }
 
     const start = performance.now()
     const incoming = ensureRequestId(ctx, header)
+    if (child) {
+      const childLogger = createChildLogger(ctx, incoming, start)
+      ;(ctx as any).log = childLogger
+      ;(ctx.state as Record<string, unknown>).log = childLogger
+    }
 
     let out: Response | Promise<Response>
     try {
@@ -223,6 +300,10 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
       return Promise.reject(error)
     }
   })
+}
+
+function elapsed(start: number): number {
+  return Math.round((performance.now() - start) * 100) / 100
 }
 
 function describeError(error: unknown): string {

@@ -823,10 +823,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     scope: string,
     ...middlewares: [Middleware<any>, ...Middleware<any>[]]
   ): this
-  use(
-    scope: string | Middleware<any>,
-    ...middlewares: Middleware<any>[]
-  ): any {
+  use(scope: any, ...middlewares: any[]): any {
     this.requestPlan = undefined
     if (typeof scope === "string") {
       if (middlewares.length === 0) {
@@ -3219,8 +3216,9 @@ function makeWsData<State>(
     server: ctx.server,
     path: ctx.path,
     query: ctx.query,
+    log: ctx.log,
     data,
-  }
+  } as WsData<State, any>
   Object.defineProperty(wsData, WS_HANDLERS, {
     value: handlers,
     enumerable: false,
@@ -3243,7 +3241,7 @@ function makeWsHandshakeHandler<State>(
     }
     const data = makeWsData(ctx, handlers)
     const server = ctx.server as Bun.Server<WsData<State, any>>
-    const upgraded = server.upgrade(ctx.req, { data })
+    const upgraded = server.upgrade(ctx.req, { data } as any)
     if (!upgraded) {
       return new Response("WebSocket upgrade failed", { status: 400 })
     }
@@ -3450,6 +3448,18 @@ const restoreReplacedContext: ContextRestorer = (ctx, c) => {
   if (!("state" in (c as any))) (c as any).state = ctx.state
   if (!("path" in (c as any))) (c as any).path = ctx.path
   if (!("query" in (c as any))) (c as any).query = ctx.query
+  const log = (ctx as any).log
+  if (log !== undefined) {
+    if (!("log" in (c as any))) (c as any).log = log
+    const state = (c as any).state
+    if (state !== null && typeof state === "object" && !("log" in state)) {
+      try {
+        state.log = log
+      } catch {
+        // A frozen replacement state keeps ctx.log as the primary accessor.
+      }
+    }
+  }
 }
 
 const REQUEST_PATHNAME = Symbol("mushiki.requestPathname")
@@ -4730,7 +4740,16 @@ export type {
   RawBodyState,
 } from "./middleware/body.ts"
 export { logger } from "./middleware/logger.ts"
-export type { LogEntry, LoggerOptions, LoggerState } from "./middleware/logger.ts"
+export type {
+  ChildLogEntry,
+  ChildLogger,
+  ChildLoggerState,
+  LogEntry,
+  LogFields,
+  LogLevel,
+  LoggerOptions,
+  LoggerState,
+} from "./middleware/logger.ts"
 export { validate, withJsonSchema } from "./middleware/validate.ts"
 export type {
   OutputOf,

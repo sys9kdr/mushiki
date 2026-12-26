@@ -1,6 +1,7 @@
 import { getFinalizeHook, isSingleNext, markSingleNext } from "./internal.ts"
 import { isThenable } from "./thenable.ts"
 import { patternMayMatchScope } from "./scope-match.ts"
+import type { ChildLogger } from "./logger.ts"
 
 export { isThenable } from "./thenable.ts"
 
@@ -40,6 +41,15 @@ export type Context<State = {}> = {
    * as a Web `URLSearchParams`.
    */
   query: URLSearchParams
+  /**
+   * Request-scoped child logger attached by `logger({ child: true })`.
+   * Present only when that option is enabled; `undefined` otherwise. When
+   * `logger({ child: true })` is in the middleware chain, this is typed as
+   * always present.
+   */
+  log?: ChildLogger
+} & {
+  [K in keyof State & (0 extends 1 & State ? never : "log")]: State[K]
 }
 
 export type Handler<State = {}> = (ctx: Context<State>) => Response | Promise<Response>
@@ -295,6 +305,7 @@ export class RequestContext<State> {
   declare clientIp: string | undefined
   declare path: string
   declare query: URLSearchParams
+  declare log?: ChildLogger
 
   constructor(
     req: Request,

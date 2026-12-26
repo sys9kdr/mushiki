@@ -169,10 +169,7 @@ export class App<State = {}> {
     scope: string,
     ...middlewares: [Middleware<any>, ...Middleware<any>[]]
   ): this
-  use(
-    scope: string | Middleware<any>,
-    ...middlewares: Middleware<any>[]
-  ): this {
+  use(scope: any, ...middlewares: any[]): this {
     const scoped = typeof scope === "string"
     if (scoped && middlewares.length === 0) {
       throw new TypeError("app.use needs middleware")

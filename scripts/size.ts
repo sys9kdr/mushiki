@@ -99,7 +99,7 @@ const BUDGETS: Record<string, Budget> = {
   helmet: { min: 7000, gzip: 2600 },
   body: { min: 15500, gzip: 5700 },
   validate: { min: 8400, gzip: 3200 },
-  logger: { min: 5600, gzip: 2400 },
+  logger: { min: 6300, gzip: 2700 },
   compress: { min: 4500, gzip: 2000 },
   cookie: { min: 3400, gzip: 1500 },
   auth: { min: 11000, gzip: 4200 },
