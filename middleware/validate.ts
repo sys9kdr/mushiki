@@ -1,6 +1,7 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
+import { parseCookies } from "./cookie.ts"
 
 export interface StandardSchemaV1<Input = unknown, Output = Input> {
   readonly "~standard": {
@@ -22,38 +23,94 @@ export type StandardIssue = {
   readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>
 }
 
-export type OutputOf<S> = S extends StandardSchemaV1<any, infer O> ? O : never
+/**
+ * Extracts the output type of a Standard Schema V1 schema. Prefers the
+ * schema's declared `~standard.types.output` and falls back to inferring it
+ * from the `validate` return type when `types` is absent.
+ */
+export type OutputOf<S> = S extends {
+  readonly "~standard": { readonly types?: infer Types }
+}
+  ? NonNullable<Types> extends { readonly output: infer Output }
+    ? Output
+    : S extends StandardSchemaV1<any, infer Output>
+      ? Output
+      : never
+  : S extends StandardSchemaV1<any, infer Output>
+    ? Output
+    : never
 
-export type ValidationState<S> = { body?: OutputOf<S> }
+export type ValidationSource = "body" | "query" | "params" | "headers" | "cookie"
 
-export type ValidationSource = "body" | "query"
+export type ValidationState<S, K extends PropertyKey = "body"> = {
+  [P in K]?: OutputOf<S>
+}
 
 export type ValidateOptions = {
   source?: ValidationSource
   onError?: (issues: ReadonlyArray<StandardIssue>) => Response | Promise<Response>
   /**
-   * State key the validated value is written to (default "body", also for
-   * source "query"). Use distinct keys to validate body and query on the
-   * same route without one overwriting the other.
+   * State key the validated value is written to. Defaults depend on `source`:
+   * `body` and `query` use `"body"` (legacy compatibility), `params` uses
+   * `"params"`, `headers` uses `"headers"`, and `cookie` uses `"cookies"`.
+   * Use distinct keys to validate multiple sources on the same route without
+   * one overwriting another.
    */
   stateKey?: string
 }
 
+type DefaultStateKey<Source extends ValidationSource> =
+  Source extends "params"
+    ? "params"
+    : Source extends "headers"
+      ? "headers"
+      : Source extends "cookie"
+        ? "cookies"
+        : "body"
+
+type OptionDefaultStateKey<O extends ValidateOptions> = "source" extends keyof O
+  ? DefaultStateKey<Extract<NonNullable<O["source"]>, ValidationSource>>
+  : "body"
+
+type OptionStateKey<O extends ValidateOptions> = "stateKey" extends keyof O
+  ? [Extract<NonNullable<O["stateKey"]>, string>] extends [never]
+    ? OptionDefaultStateKey<O>
+    : Extract<NonNullable<O["stateKey"]>, string>
+  : OptionDefaultStateKey<O>
+
 export function validate<S extends StandardSchemaV1>(
   schema: S,
+  options?: { source?: "body" | "query"; stateKey?: undefined },
+): Middleware<ValidationState<S>>
+export function validate<S extends StandardSchemaV1, const O extends ValidateOptions>(
+  schema: S,
+  options: O,
+): Middleware<ValidationState<S, OptionStateKey<O>>>
+export function validate(
+  schema: StandardSchemaV1,
   options: ValidateOptions = {},
-): Middleware<{ body?: any }> {
+): Middleware<any> {
   if (options === null || typeof options !== "object") {
     throw new TypeError("validate options must be an object")
   }
-  const { source = "body", onError, stateKey = "body" } = options
+  const { source = "body", onError } = options
+  const stateKey =
+    options.stateKey === undefined ? defaultStateKey(source) : options.stateKey
 
   const standard = (schema as StandardSchemaV1 | null | undefined)?.["~standard"]
   if (!standard || standard.version !== 1 || typeof standard.validate !== "function") {
     throw new TypeError("validate schema must be a Standard Schema V1 schema")
   }
-  if (source !== "body" && source !== "query") {
-    throw new TypeError('validate source must be "body" or "query"')
+  if (
+    source !== "body" &&
+    source !== "query" &&
+    source !== "params" &&
+    source !== "headers" &&
+    source !== "cookie"
+  ) {
+    throw new TypeError(
+      'validate source must be "body", "query", "params", "headers", or "cookie"',
+    )
   }
   if (onError !== undefined && typeof onError !== "function") {
     throw new TypeError("validate onError must be a function")
@@ -70,7 +127,7 @@ export function validate<S extends StandardSchemaV1>(
 
   return markSingleNext((ctx, next) => {
     try {
-      const value = source === "body" ? ctx.state.body : extractQuery(ctx)
+      const value = extractSource(source, ctx)
       const result = standard.validate(value)
       if (result instanceof Promise) {
         return result.then((resolved) =>
@@ -82,6 +139,34 @@ export function validate<S extends StandardSchemaV1>(
       return Promise.reject(error)
     }
   })
+}
+
+function defaultStateKey(source: ValidationSource): string {
+  switch (source) {
+    case "params":
+      return "params"
+    case "headers":
+      return "headers"
+    case "cookie":
+      return "cookies"
+    default:
+      return "body"
+  }
+}
+
+function extractSource(source: ValidationSource, ctx: Context<any>): unknown {
+  switch (source) {
+    case "body":
+      return ctx.state.body
+    case "query":
+      return extractQuery(ctx)
+    case "params":
+      return { ...ctx.params }
+    case "headers":
+      return extractHeaders(ctx)
+    case "cookie":
+      return parseCookies(ctx.req.headers.get("cookie"))
+  }
 }
 
 function finish<State>(
@@ -116,12 +201,83 @@ function finish<State>(
     }
     return errorResponse(400, "Validation failed", {
       code: "validation_failed",
-      issues,
+      issues: projectIssues(issues),
     })
   }
 
   ;(ctx.state as Record<string, unknown>)[stateKey] = (result as { value: unknown }).value
   return next(ctx)
+}
+
+const MAX_VALIDATION_ISSUES = 50
+const MAX_ISSUE_PATH_SEGMENTS = 32
+
+// Default error envelopes expose a bounded, safe projection of schema issues:
+// only `message` and `path` survive, and at most the first 50 issues are
+// included. Extra schema-specific fields (which may contain the raw input or
+// other sensitive values) are dropped. Custom `onError` handlers still receive
+// the original issues array.
+function projectIssues(issues: ReadonlyArray<unknown>): StandardIssue[] {
+  const count = issues.length < MAX_VALIDATION_ISSUES ? issues.length : MAX_VALIDATION_ISSUES
+  const projected = new Array<StandardIssue>(count)
+  for (let i = 0; i < count; i++) {
+    projected[i] = projectIssue(issues[i])
+  }
+  return projected
+}
+
+function projectIssue(issue: unknown): StandardIssue {
+  if (issue === null || typeof issue !== "object") {
+    return { message: "Invalid input" }
+  }
+  const source = issue as { message?: unknown; path?: unknown }
+  const message = typeof source.message === "string" ? source.message : "Invalid input"
+  if (!Array.isArray(source.path)) return { message }
+
+  const length =
+    source.path.length < MAX_ISSUE_PATH_SEGMENTS
+      ? source.path.length
+      : MAX_ISSUE_PATH_SEGMENTS
+  const path: Array<PropertyKey | { readonly key: PropertyKey }> = []
+  for (let i = 0; i < length; i++) {
+    const segment = source.path[i]
+    if (
+      typeof segment === "string" ||
+      typeof segment === "number" ||
+      typeof segment === "symbol"
+    ) {
+      path.push(segment)
+    } else if (segment !== null && typeof segment === "object") {
+      const key = (segment as { key?: unknown }).key
+      if (
+        typeof key === "string" ||
+        typeof key === "number" ||
+        typeof key === "symbol"
+      ) {
+        path.push({ key })
+      }
+    }
+  }
+  return { message, path }
+}
+
+function extractHeaders(ctx: { req: Request }): Record<string, string> {
+  const headers: Record<string, string> = {}
+  for (const [key, value] of ctx.req.headers) {
+    const existing = Object.hasOwn(headers, key) ? headers[key] : undefined
+    const combined = existing === undefined ? value : `${existing}, ${value}`
+    if (key === "__proto__") {
+      Object.defineProperty(headers, key, {
+        value: combined,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
+    } else {
+      headers[key] = combined
+    }
+  }
+  return headers
 }
 
 function extractQuery(ctx: { req: Request }): Record<string, string | string[]> {

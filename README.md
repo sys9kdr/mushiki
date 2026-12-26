@@ -278,7 +278,7 @@ const app = createApp<{ user?: User }>()
 
 State starts empty per request unless you seed it: `createApp(initialState)` accepts a value or a factory called per request. Flat values are copied with a shallow spread; nested mutable values are deep-cloned with `structuredClone` (non-cloneable nested values throw at creation, so use a factory for those). Unscoped and route-level middleware that provides state widens the app type when chained, so `createApp().use(logger()).get("/", ({ state }) => ...)` knows `state.requestId` is a `string`, and multiple route middleware contributions compose in registration order. Scoped `use("/api", mw)` applies at runtime but does not widen the app-wide state type, because its state exists only inside that path scope.
 
-Reserved state keys used by built-in middleware (pre-1.0): `requestId` and `trace` (`observe()`/`logger()`), `signal` (`timeout()`, kept for backwards compatibility with `ctx.signal`), `body` (`body()`/`validate()`), `cookies` (`cookie()`), `user` (`authenticate()`/`authorize()`/`basicAuth()`/`apiKey()`/`jwt()`), and `session` (`session()`). Avoid reusing these names for unrelated data.
+Reserved state keys used by built-in middleware (pre-1.0): `requestId` and `trace` (`observe()`/`logger()`), `signal` (`timeout()`, kept for backwards compatibility with `ctx.signal`), `body` (`body()`/`validate()` default for `body` and `query`), `params` and `headers` (`validate()` defaults for those sources), `cookies` (`cookie()`/`validate()` cookie source), `user` (`authenticate()`/`authorize()`/`basicAuth()`/`apiKey()`/`jwt()`), and `session` (`session()`). Avoid reusing these names for unrelated data.
 
 Authentication is the same mechanism:
 
@@ -927,7 +927,7 @@ More policies ship alongside:
 | Middleware     | What it does                                                             |
 | -------------- | ------------------------------------------------------------------------ |
 | `health()`     | plugin: `/health` readiness endpoint, `503` while shutting down / not ready |
-| `validate()`   | Standard Schema (V1) validation of `body`/`query` into `state.body`      |
+| `validate()`   | Standard Schema (V1) validation of `body`/`query`/`params`/`headers`/`cookie` into typed state |
 | `authenticate` | `verify(token, req)` → user, `401` when missing/invalid                  |
 | `authorize`    | role checks against the authenticated user, `401`/`403`                  |
 | `basicAuth()`  | HTTP Basic auth, constant-time static credentials or verify callback     |
@@ -955,7 +955,7 @@ More policies ship alongside:
 | `createOverloadGuard()` | concurrency limit + bounded FIFO queue + `503` shedding + `stats()` |
 | `proxy()` / `proxyMiddleware()` | streaming reverse proxy with hop-by-hop stripping, allowlist, timeout/abort, and forwarded headers |
 
-`validate()` writes the validated value to `state.body` (for `source: "query"` too); pass `stateKey` to validate body and query on one route without overwriting. Repeated query keys arrive as `string[]`, single keys as `string`.
+`validate(schema, options?)` validates with any Standard Schema V1 schema (no runtime dependency required) and writes the transformed output to state. Sources: `body` reads `ctx.state.body` (run `body()` first), `query` reads URL search params (repeated keys arrive as `string[]`, single keys as `string`), `params` reads a shallow copy of `ctx.params`, `headers` reads request headers as a lowercase `Record<string, string>` (duplicate values combined per `Headers` iteration), and `cookie` reads parsed cookies (percent-decoded values, first occurrence wins). Default state keys are `body` for `body`/`query` (legacy-compatible), `params` for `params`, `headers` for `headers`, and `cookies` for `cookie`; pass `stateKey` to write elsewhere and validate multiple sources on one route without overwriting. The return type is `Middleware<{ [key]?: OutputOf<S> }>`, where `OutputOf<S>` comes from `~standard.types.output` (falling back to the schema's `validate` output), so handlers see the validated output type at the chosen state key. Default validation failures return `400` with code `validation_failed` and at most the first 50 issues, each projected to `{ message, path? }` (extra schema-specific fields are dropped); custom `onError` handlers receive the original issues array.
 
 Every context carries `ctx.clientIp`: the socket address from `server.requestIP(req)`, never a header. Behind proxies, register `clientIp({ trustProxy })` first to interpret `X-Forwarded-For` in exactly one place — `trustProxy: 1` trusts one hop (entries a client prepends are ignored), `true` trusts the whole chain and takes the leftmost entry, the default `false` ignores the header. With numeric `trustProxy`, entries a client prepends are ignored and a malformed entry in the trusted suffix discards the header; if the chain is shorter than the trusted hop count, the socket IP wins. Downstream middleware should read `ctx.clientIp`, not the header. `proxyTrust` is an alias for `clientIp`.
 
