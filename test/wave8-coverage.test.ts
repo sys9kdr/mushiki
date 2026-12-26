@@ -68,4 +68,23 @@ describe("wave 8 defensive branches", () => {
     const tools = generateMcpTools(app)
     expect(tools.map((tool) => tool.name)).toEqual(["getPlain"])
   })
+
+  test("body server-dispatched known-length uses the native byte path", async () => {
+    const server = { requestIP: () => undefined } as unknown as Bun.Server<any>
+    const run = async (bodyText: string, contentType: string, length: number) => {
+      const req = new Request("http://localhost/echo", {
+        method: "POST",
+        headers: { "content-type": contentType, "content-length": String(length) },
+        body: bodyText,
+      })
+      const ctx: any = { req, params: {}, state: {}, server }
+      const result = await body()(ctx, () => new Response("ok"))
+      return { result, ctx }
+    }
+    const ok = await run('{"a":1}', "application/json", 7)
+    expect(ok.result.status).toBe(200)
+    expect(ok.ctx.state.body).toEqual({ a: 1 })
+    const bad = await run("[0x22, 0xF0]", "application/json", 2)
+    expect(bad.result.status).toBe(400)
+  })
 })
