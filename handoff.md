@@ -18,10 +18,28 @@ State as of `7564308` on `main` (working tree clean).
 - Tooling: fair cross-framework benchmarks, `scripts/size.ts` budget gate,
   parallel tests/coverage (`bunfig.toml` minimal defaults), coverage gate
   pass (98.3% lines / 98.8% funcs), 42 subpaths.
-- Still open: plugin explicit-ID dedupe, route-map phantom types / typed
-  `app.describe` meta inference, validateResponse auto-registration in
-  OpenAPI metadata, AOT explain warnings (2 route-meta warnings), tiny/root
-  shared-core extraction, benchmark routed in-process gaps vs Elysia codegen.
+- Still open (parallelizable workstreams):
+  - **meta-polish**: clear the 2 `aot:explain` route-meta warnings; attach
+    `validateResponse()` metadata so OpenAPI/MCP/inspect automatically see
+    response validation without duplicate `responseSchema` declarations.
+  - **plugin-dedupe**: explicit plugin identity (`definePlugin(id, fn)` or
+    `plugin.id`) with duplicate registration policy (skip/error) and
+    dependency metadata; avoid Elysia's checksum/`fn.toString()` approach.
+  - **routemap-types**: phantom route map on `App` / `describe()` meta
+    inference / `PathParams` + `ResponseOfRouteMeta` connection into
+    `mushiki/client`, with type stress tests and compile-budget checks.
+  - **tiny-core**: extract shared core between `tiny.ts` and `index.ts` so
+    route/context/middleware logic is not duplicated while keeping
+    `tiny` <= 15KB min / 5KB gzip and zero runtime deps.
+  - **bench-baseline**: refresh `bench/baseline.json` after confirming no
+    regression; investigate `--gate-frameworks` in-process direct/routed
+    gaps vs Elysia codegen (real HTTP is already ahead/tied); keep the
+    legacy `--gate` meaningful and document any fairness adjustments.
+  - **perf leftovers**: sync `Bun.peek` fast path for buffered HEAD, lazy
+    cookie parsing, and other small allocation reductions (measure first).
+  - **borrow backlog**: HonoRequest-style shared lazy body cache, typed
+    response helpers, Suspense/out-of-order JSX streaming, accepts/combine
+    helpers, optional regex params tradeoff.
 
 ## Current status
 
