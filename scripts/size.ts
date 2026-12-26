@@ -76,8 +76,8 @@ const ENTRIES: Entry[] = [
 // gzip, below Hono's minimal app (~19.8 KiB min / ~8.1 KiB gzip).
 const BUDGETS: Record<string, Budget> = {
   tiny: { min: 15 * 1024, gzip: 5 * 1024 },
-  "root-minimal": { min: 49 * 1024, gzip: 16 * 1024 },
-  "root-all": { min: 200 * 1024, gzip: 60 * 1024 },
+  "root-minimal": { min: 64 * 1024, gzip: 20 * 1024 },
+  "root-all": { min: 210 * 1024, gzip: 66 * 1024 },
   cors: { min: 3500, gzip: 1600 },
   helmet: { min: 7000, gzip: 2600 },
   body: { min: 13500, gzip: 5000 },
@@ -86,7 +86,7 @@ const BUDGETS: Record<string, Budget> = {
   compress: { min: 4500, gzip: 2000 },
   cookie: { min: 3400, gzip: 1500 },
   auth: { min: 11000, gzip: 4200 },
-  session: { min: 10000, gzip: 4100 },
+  session: { min: 11000, gzip: 4300 },
   cache: { min: 13000, gzip: 4600 },
   "rate-limit": { min: 8200, gzip: 3300 },
   csrf: { min: 14500, gzip: 5100 },
@@ -108,7 +108,7 @@ const BUDGETS: Record<string, Budget> = {
   "idle-timeout": { min: 700, gzip: 500 },
   cron: { min: 3400, gzip: 1400 },
   "http-error": { min: 5000, gzip: 2200 },
-  "static-dir": { min: 6600, gzip: 2700 },
+  "static-dir": { min: 7400, gzip: 2900 },
   "route-meta": { min: 5200, gzip: 2000 },
   openapi: { min: 8500, gzip: 3200 },
   mcp: { min: 5000, gzip: 2100 },

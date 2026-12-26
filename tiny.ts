@@ -8,14 +8,9 @@
  * same `toBun()` contract and middleware model.
  */
 import {
-  combineRoutePrefixes,
-  expandRoutePaths,
   getFinalizeHook,
   isSingleNext,
-  joinRoutePath,
-  joinScopePrefix,
   markSingleNext,
-  normalizeRoutePrefix,
 } from "./middleware/internal.ts"
 import {
   inspectRoutes,
@@ -24,10 +19,7 @@ import {
   type RouteMeta,
 } from "./middleware/route-meta.ts"
 import type {
-  AppOptions,
   Context,
-  DuplicateRouteDiagnostic,
-  DuplicateRouteOption,
   ErrorHandler,
   FallbackHandler,
   FinalizeHandler,
@@ -44,14 +36,10 @@ import type {
   ServeConfigWithWebSocket,
   ServeOptions,
   StaticRouteValue,
-  TrailingSlashMode,
 } from "./index.ts"
 
 export type {
-  AppOptions,
   Context,
-  DuplicateRouteDiagnostic,
-  DuplicateRouteOption,
   ErrorHandler,
   FallbackHandler,
   FinalizeHandler,
@@ -68,7 +56,6 @@ export type {
   ServeConfigWithWebSocket,
   ServeOptions,
   StaticRouteValue,
-  TrailingSlashMode,
 }
 export type { RouteInspection, RouteMeta } from "./middleware/route-meta.ts"
 
@@ -97,11 +84,6 @@ type MiddlewareEntry<State> = {
   fn: Middleware<State>
 }
 
-type FinalizerEntry<State> = {
-  handler: FinalizeHandler<State>
-  scope?: string
-}
-
 type MiddlewareState<M> = M extends Middleware<infer S> ? S : unknown
 type MergeMiddlewareStates<Ms extends readonly unknown[]> = Ms extends readonly [
   infer Head,
@@ -126,35 +108,13 @@ const defaultErrorHandler: ErrorHandler<any> = (error, _ctx) => {
 export class App<State = {}> {
   private routes: Route<State>[] = []
   private middlewares: MiddlewareEntry<State>[] = []
-  private responseFinalizers: FinalizerEntry<State>[] = []
+  private responseFinalizers: FinalizeHandler<State>[] = []
   private errorHandler: ErrorHandler<State> = defaultErrorHandler
   private fallback?: FallbackHandler<State>
   private wsHandler?: Bun.WebSocketHandler<any>
   private readonly initialState: () => State
-  private readonly trailingSlashMode: TrailingSlashMode
-  private readonly duplicateRouteMode: DuplicateRouteOption
-  private readonly duplicateRouteDiagnostics: DuplicateRouteDiagnostic[] = []
-  private readonly routeMethodIndex = new Map<string, Map<Method, string>>()
-  private basePathPrefix = ""
-  private groupPrefix = ""
 
-  constructor(initialState?: InitialState<State>, options?: AppOptions<State>) {
-    this.trailingSlashMode = resolveTrailingSlashMode(options)
-    const duplicateOption = options?.duplicateRoutes ?? options?.onDuplicateRoute ?? "warn"
-    if (
-      duplicateOption !== "warn" &&
-      duplicateOption !== "error" &&
-      duplicateOption !== "ignore" &&
-      typeof duplicateOption !== "function"
-    ) {
-      throw new TypeError(
-        `duplicateRoutes must be "warn", "error", "ignore", or a callback (got ${typeof duplicateOption})`,
-      )
-    }
-    this.duplicateRouteMode = duplicateOption
-    if (options?.basePath !== undefined) {
-      this.basePathPrefix = normalizeRoutePrefix(options.basePath, "basePath")
-    }
+  constructor(initialState?: InitialState<State>) {
     if (typeof initialState === "function") {
       this.initialState = initialState as () => State
     } else if (initialState !== undefined) {
@@ -195,125 +155,38 @@ export class App<State = {}> {
       if (middlewares.length === 0) {
         throw new TypeError(`app.use("${scope}") requires at least one middleware`)
       }
-      const normalized = joinScopePrefix(
-        this.effectivePrefix(),
-        normalizeScope(scope),
-      )
+      const normalized = normalizeScope(scope)
       for (const middleware of middlewares) {
         assertFunction(middleware, "middleware")
         this.middlewares.push({ scope: normalized, fn: middleware })
         this.attachMiddlewareFinalizer(middleware, normalized)
       }
     } else {
-      const groupScope =
-        this.groupPrefix !== "" ? this.effectivePrefix() : undefined
       for (const middleware of [scope, ...middlewares]) {
         assertFunction(middleware, "middleware")
-        this.middlewares.push(
-          groupScope === undefined
-            ? { fn: middleware }
-            : { scope: groupScope, fn: middleware },
-        )
-        this.attachMiddlewareFinalizer(middleware, groupScope)
+        this.middlewares.push({ fn: middleware })
+        this.attachMiddlewareFinalizer(middleware)
       }
     }
     return this
-  }
-
-  private effectivePrefix(): string {
-    return combineRoutePrefixes(this.basePathPrefix, this.groupPrefix)
-  }
-
-  basePath(prefix: string): this {
-    this.basePathPrefix = normalizeRoutePrefix(prefix, "basePath")
-    return this
-  }
-
-  group(prefix: string, register: (group: App<State>) => void): this {
-    assertFunction(register, "group callback")
-    const normalized = normalizeRoutePrefix(prefix, "group prefix")
-    const previous = this.groupPrefix
-    this.groupPrefix = combineRoutePrefixes(previous, normalized)
-    try {
-      const result: unknown = register(this)
-      if (isThenable(result)) {
-        throw new TypeError(
-          "group callbacks must be synchronous; an async callback's registrations would race toBun()/start()",
-        )
-      }
-    } finally {
-      this.groupPrefix = previous
-    }
-    return this
-  }
-
-  route(prefix: string, subApp: App<any>): this {
-    if (!(subApp instanceof App)) {
-      throw new TypeError("app.route()/mount() requires an App instance")
-    }
-    if (subApp === this) {
-      throw new TypeError("cannot mount an app onto itself")
-    }
-    const normalized = normalizeRoutePrefix(prefix, "mount prefix")
-    const mountPrefix = combineRoutePrefixes(this.effectivePrefix(), normalized)
-    for (const entry of subApp.middlewares) {
-      const subScope =
-        entry.scope === undefined || entry.scope === "/" ? "" : entry.scope
-      const scope = combineRoutePrefixes(mountPrefix, subScope)
-      this.middlewares.push(scope === "" ? { fn: entry.fn } : { scope, fn: entry.fn })
-    }
-    for (const entry of subApp.responseFinalizers) {
-      const subScope =
-        entry.scope === undefined || entry.scope === "/" ? "" : entry.scope
-      const scope = combineRoutePrefixes(mountPrefix, subScope)
-      this.responseFinalizers.push(
-        scope === "" ? { handler: entry.handler } : { handler: entry.handler, scope },
-      )
-    }
-    for (const route of subApp.routes) {
-      this.registerRoute(
-        route.methods.slice(),
-        joinRoutePath(mountPrefix, route.path),
-        route.handler,
-        route.middlewares.slice(),
-        route.finalizers.slice(),
-      )
-    }
-    return this
-  }
-
-  mount(prefix: string, subApp: App<any>): this {
-    return this.route(prefix, subApp)
-  }
-
-  diagnostics(): DuplicateRouteDiagnostic[] {
-    return this.duplicateRouteDiagnostics.map((entry) => ({
-      ...entry,
-      methods: entry.methods.slice(),
-      previousDeclaredPaths: entry.previousDeclaredPaths.slice(),
-    }))
-  }
-
-  routeDiagnostics(): DuplicateRouteDiagnostic[] {
-    return this.diagnostics()
   }
 
   private attachMiddlewareFinalizer(middleware: Middleware<any>, scope?: string): void {
     const hook = getFinalizeHook(middleware)
     if (!hook) return
     if (scope === undefined || scope === "/") {
-      this.responseFinalizers.push({ handler: hook as FinalizeHandler<State> })
+      this.responseFinalizers.push(hook as FinalizeHandler<State>)
       return
     }
-    this.responseFinalizers.push({
-      handler: hook as FinalizeHandler<State>,
-      scope,
-    })
+    const scopePrefix = scope + "/"
+    this.responseFinalizers.push((ctx, response) =>
+      inScopePath(scope, pathnameOf(ctx), scopePrefix) ? hook(ctx, response) : response,
+    )
   }
 
   finalize(handler: FinalizeHandler<State>): this {
     assertFunction(handler, "finalize handler")
-    this.responseFinalizers.push({ handler })
+    this.responseFinalizers.push(handler)
     return this
   }
 
@@ -431,7 +304,8 @@ export class App<State = {}> {
     const fallback = this.fallback
     const wsHandler = this.wsHandler
     const handleError = makeErrorHandler(errorHandler)
-    const appFinalizers = resolveFinalizers(this.responseFinalizers)
+    const appFinalizers =
+      this.responseFinalizers.length > 0 ? this.responseFinalizers.slice() : undefined
     const routes: Routes = {}
     const info = new Map<
       string,
@@ -445,49 +319,46 @@ export class App<State = {}> {
     >()
 
     for (const route of this.routes) {
-      const expandedPaths = expandRoutePaths(route.path, this.trailingSlashMode)
-      for (const path of expandedPaths) {
-        let pathInfo = info.get(path)
-        if (!pathInfo) {
-          const chain: Middleware<State>[] = []
-          for (let i = 0; i < this.middlewares.length; i++) {
-            const entry = this.middlewares[i]!
-            if (entry.scope === undefined) {
-              chain.push(entry.fn)
-              continue
-            }
-            if (!patternMayMatchScope(entry.scope, path)) continue
-            chain.push(scopeAlwaysMatchesRoute(entry.scope, path) ? entry.fn : scoped(entry))
+      let pathInfo = info.get(route.path)
+      if (!pathInfo) {
+        const chain: Middleware<State>[] = []
+        for (let i = 0; i < this.middlewares.length; i++) {
+          const entry = this.middlewares[i]!
+          if (entry.scope === undefined) {
+            chain.push(entry.fn)
+            continue
           }
-          pathInfo = {
-            chain,
-            routeMiddlewares: [],
-            routeFinalizers: [],
-            cloneParams: path.includes(":"),
-          }
-          info.set(path, pathInfo)
+          if (!patternMayMatchScope(entry.scope, route.path)) continue
+          chain.push(scopeAlwaysMatchesRoute(entry.scope, route.path) ? entry.fn : scoped(entry))
         }
-        for (const middleware of route.middlewares) {
-          if (!pathInfo.routeMiddlewares.includes(middleware)) pathInfo.routeMiddlewares.push(middleware)
-        }
-        for (const finalizer of route.finalizers) {
-          if (!pathInfo.routeFinalizers.includes(finalizer)) pathInfo.routeFinalizers.push(finalizer)
-        }
-        const chain = [...pathInfo.chain, ...route.middlewares]
-        const value = toRouteValue(
-          route.handler,
+        pathInfo = {
           chain,
-          handleError,
-          this.initialState,
-          pathInfo.cloneParams,
-          path,
-          combineFinalizers(appFinalizers, route.finalizers),
-        )
-        const entry = (routes[path] ??= {})
-        for (const method of route.methods) {
-          entry[method] = value
-          if (method === "GET") pathInfo.getValue = value
+          routeMiddlewares: [],
+          routeFinalizers: [],
+          cloneParams: route.path.includes(":"),
         }
+        info.set(route.path, pathInfo)
+      }
+      for (const middleware of route.middlewares) {
+        if (!pathInfo.routeMiddlewares.includes(middleware)) pathInfo.routeMiddlewares.push(middleware)
+      }
+      for (const finalizer of route.finalizers) {
+        if (!pathInfo.routeFinalizers.includes(finalizer)) pathInfo.routeFinalizers.push(finalizer)
+      }
+      const chain = [...pathInfo.chain, ...route.middlewares]
+      const value = toRouteValue(
+        route.handler,
+        chain,
+        handleError,
+        this.initialState,
+        pathInfo.cloneParams,
+        route.path,
+        combineFinalizers(appFinalizers, route.finalizers),
+      )
+      const entry = (routes[route.path] ??= {})
+      for (const method of route.methods) {
+        entry[method] = value
+        if (method === "GET") pathInfo.getValue = value
       }
     }
 
@@ -570,140 +441,15 @@ export class App<State = {}> {
       const hook = getFinalizeHook(middleware)
       if (hook) finalizers.push(hook as FinalizeHandler<State>)
     }
-    const fullPath = joinRoutePath(this.effectivePrefix(), path)
-    this.registerRoute(methods, fullPath, handler, middlewares, finalizers)
+    this.routes.push({ path, methods, handler, middlewares, finalizers })
     return this
   }
-
-  private registerRoute(
-    methods: Method[],
-    path: string,
-    handler: Handler<State> | StaticRouteValue,
-    middlewares: Middleware<State>[],
-    finalizers: FinalizeHandler<State>[],
-  ): void {
-    const expandedPaths = expandRoutePaths(path, this.trailingSlashMode)
-    const diagnostics: DuplicateRouteDiagnostic[] = []
-    for (const concretePath of expandedPaths) {
-      const existing = this.routeMethodIndex.get(concretePath)
-      if (!existing) continue
-      const conflictingMethods: Method[] = []
-      const previousPaths = new Set<string>()
-      for (const method of methods) {
-        const previous = existing.get(method)
-        if (previous !== undefined) {
-          conflictingMethods.push(method)
-          previousPaths.add(previous)
-        }
-      }
-      if (conflictingMethods.length === 0) continue
-      const previousDeclaredPaths = [...previousPaths]
-      const message =
-        `duplicate route ${conflictingMethods.join("/")} ${concretePath} ` +
-        `declared as ${JSON.stringify(path)} conflicts with earlier ` +
-        `${previousDeclaredPaths.map((item) => JSON.stringify(item)).join(", ")}; ` +
-        "the later registration wins"
-      diagnostics.push({
-        type: "duplicate_route",
-        path: concretePath,
-        methods: conflictingMethods,
-        declaredPath: path,
-        previousDeclaredPaths,
-        message,
-      })
-    }
-    for (const diagnostic of diagnostics) {
-      this.duplicateRouteDiagnostics.push(diagnostic)
-      this.emitDuplicateRoute(diagnostic)
-    }
-    for (const concretePath of expandedPaths) {
-      let methodsByPath = this.routeMethodIndex.get(concretePath)
-      if (!methodsByPath) {
-        methodsByPath = new Map()
-        this.routeMethodIndex.set(concretePath, methodsByPath)
-      }
-      for (const method of methods) methodsByPath.set(method, path)
-    }
-    this.routes.push({ path, methods, handler, middlewares, finalizers })
-  }
-
-  private emitDuplicateRoute(diagnostic: DuplicateRouteDiagnostic): void {
-    const mode = this.duplicateRouteMode
-    if (mode === "ignore") return
-    if (mode === "error") throw new TypeError(diagnostic.message)
-    if (typeof mode === "function") {
-      mode(diagnostic)
-      return
-    }
-    console.warn(diagnostic.message)
-  }
 }
 
-const APP_OPTION_KEYS = new Set([
-  "trailingSlash",
-  "strict",
-  "basePath",
-  "duplicateRoutes",
-  "onDuplicateRoute",
-  "initialState",
-])
-
-function isAppOptions(value: unknown): value is AppOptions<any> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false
-  const keys = Object.keys(value)
-  if (keys.length === 0) return false
-  let hasOption = false
-  for (const key of keys) {
-    if (!APP_OPTION_KEYS.has(key)) return false
-    if (key !== "initialState") hasOption = true
-  }
-  return hasOption
-}
-
-function resolveTrailingSlashMode(options?: AppOptions<any>): TrailingSlashMode {
-  const trailingSlash = options?.trailingSlash
-  if (
-    trailingSlash !== undefined &&
-    trailingSlash !== "strict" &&
-    trailingSlash !== "ignore"
-  ) {
-    throw new TypeError(
-      `trailingSlash must be "strict" or "ignore" (got ${JSON.stringify(trailingSlash)})`,
-    )
-  }
-  if (options?.strict !== undefined) {
-    if (typeof options.strict !== "boolean") {
-      throw new TypeError("strict must be a boolean")
-    }
-    const fromStrict: TrailingSlashMode = options.strict ? "strict" : "ignore"
-    if (trailingSlash !== undefined && trailingSlash !== fromStrict) {
-      throw new TypeError(
-        `conflicting options: trailingSlash="${trailingSlash}" and strict=${options.strict}`,
-      )
-    }
-    return fromStrict
-  }
-  return trailingSlash ?? "strict"
-}
-
-export function createApp<State extends object = {}>(
-  options: AppOptions<State>,
-): App<State>
 export function createApp<State extends object = {}>(
   initialState?: InitialState<State>,
-  options?: AppOptions<State>,
-): App<State>
-export function createApp<State extends object = {}>(
-  initialStateOrOptions?: InitialState<State> | AppOptions<State>,
-  options?: AppOptions<State>,
 ): App<State> {
-  if (isAppOptions(initialStateOrOptions)) {
-    return new App<State>(initialStateOrOptions.initialState, initialStateOrOptions)
-  }
-  return new App<State>(
-    initialStateOrOptions as InitialState<State> | undefined,
-    options,
-  )
+  return new App<State>(initialState)
 }
 
 type ErrorSink<State> = (error: unknown, ctx?: Context<State>) => Response | Promise<Response>
@@ -954,27 +700,6 @@ function makeContext<State>(
     server,
     route,
   ) as unknown as Context<State>
-}
-
-function resolveFinalizers<State>(
-  entries: readonly FinalizerEntry<State>[],
-): FinalizeHandler<State>[] | undefined {
-  if (entries.length === 0) return undefined
-  const handlers: FinalizeHandler<State>[] = []
-  for (const entry of entries) {
-    if (entry.scope === undefined || entry.scope === "/") {
-      handlers.push(entry.handler)
-      continue
-    }
-    const scope = entry.scope
-    const prefix = scope + "/"
-    const hook = entry.handler
-    handlers.push((ctx, response) => {
-      const pathname = pathnameOf(ctx)
-      return inScopePath(scope, pathname, prefix) ? hook(ctx, response) : response
-    })
-  }
-  return handlers
 }
 
 function combineFinalizers<State>(
