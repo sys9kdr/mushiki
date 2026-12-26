@@ -634,4 +634,98 @@ describe("sse", () => {
     const res = await app.request("/events")
     expect(await res.text()).toBe("data: x\n\n")
   })
+
+  test("async iterable source frames events with backpressure and cleanup", async () => {
+    const yielded: number[] = []
+    let returned = 0
+    let index = 0
+    const source: AsyncIterable<{ data: string }> = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next(): Promise<IteratorResult<{ data: string }>> {
+            if (index >= 4) return { done: true, value: undefined }
+            yielded.push(index)
+            return { done: false, value: { data: String(index++) } }
+          },
+          async return(): Promise<IteratorResult<{ data: string }>> {
+            returned++
+            return { done: true, value: undefined }
+          },
+        }
+      },
+    }
+    const app = createApp().get("/events", sse(source))
+    const res = await app.request("/events")
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toBe("text/event-stream")
+    const reader = res.body!.getReader()
+    const decoder = new TextDecoder()
+    await waitFor(() => yielded.length >= 2)
+    await sleep(10)
+    expect(yielded.length).toBeLessThan(4)
+    const first = await reader.read()
+    expect(decoder.decode(first.value)).toBe("data: 0\n\n")
+    const chunks: string[] = []
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      chunks.push(decoder.decode(chunk.value))
+    }
+    expect(chunks.join("")).toBe("data: 1\n\ndata: 2\n\ndata: 3\n\n")
+    expect(returned).toBe(0)
+  })
+
+  test("async iterable cancellation calls iterator.return", async () => {
+    let returned = 0
+    const source: AsyncIterable<{ data: string }> = {
+      [Symbol.asyncIterator]() {
+        let i = 0
+        return {
+          async next(): Promise<IteratorResult<{ data: string }>> {
+            return { done: false, value: { data: String(i++) } }
+          },
+          async return(): Promise<IteratorResult<{ data: string }>> {
+            returned++
+            return { done: true, value: undefined }
+          },
+        }
+      },
+    }
+    const app = createApp().get("/events", sse(source))
+    const res = await app.request("/events")
+    const reader = res.body!.getReader()
+    const first = await reader.read()
+    expect(new TextDecoder().decode(first.value)).toBe("data: 0\n\n")
+    await reader.cancel()
+    await waitFor(() => returned === 1)
+    expect(returned).toBe(1)
+  })
+
+  test("producer returning an async iterable frames its events", async () => {
+    const app = createApp()
+      .get(
+        "/sync",
+        sse(() =>
+          (async function* () {
+            yield { event: "tick", data: "one" }
+            yield "two"
+          })(),
+        ),
+      )
+      .get(
+        "/async",
+        sse(async (stream) => {
+          stream.write({ data: "before" })
+          return (async function* () {
+            yield { data: "after" }
+          })()
+        }),
+      )
+    const syncRes = await app.request("/sync")
+    expect(await syncRes.text()).toBe(
+      "event: tick\ndata: one\n\ndata: two\n\n",
+    )
+    const asyncRes = await app.request("/async")
+    expect(await asyncRes.text()).toBe("data: before\n\ndata: after\n\n")
+  })
 })

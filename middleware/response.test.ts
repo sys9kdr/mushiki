@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { html, json, stream, text } from "../index.ts"
+import { createApp, html, json, stream, text, textStream } from "../index.ts"
+import { testContext } from "../test/helpers.ts"
 
 const NULL_BODY_STATUSES = [101, 204, 205, 304] as const
 
@@ -134,5 +135,342 @@ describe("typed response helpers", () => {
     expect(response.body).toBeNull()
     await Promise.resolve()
     expect(cancelled).toBe(true)
+  })
+})
+
+describe("stream async iterables and textStream", () => {
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
+
+  test("stream converts async iterables of strings and bytes to byte chunks", async () => {
+    const response = stream(
+      (async function* () {
+        yield "hello "
+        yield encoder.encode("world")
+        yield "!"
+      })(),
+      { headers: { "content-type": "text/plain" } },
+    )
+    expect(response.body).toBeInstanceOf(ReadableStream)
+    const reader = response.body!.getReader()
+    const first = await reader.read()
+    expect(first.value).toBeInstanceOf(Uint8Array)
+    expect(decoder.decode(first.value)).toBe("hello ")
+    let rest = ""
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      expect(chunk.value).toBeInstanceOf(Uint8Array)
+      rest += decoder.decode(chunk.value)
+    }
+    expect(rest).toBe("world!")
+  })
+
+  test("stream accepts ReadableStream<string> sources", async () => {
+    const source = new ReadableStream<string>({
+      start(controller) {
+        controller.enqueue("a")
+        controller.enqueue("b")
+        controller.close()
+      },
+    })
+    const response = stream(source)
+    expect(await response.text()).toBe("ab")
+  })
+
+  test("stream async iterables pull with backpressure", async () => {
+    let pulled = 0
+    const source = {
+      async *[Symbol.asyncIterator]() {
+        for (let i = 0; i < 20; i++) {
+          pulled++
+          yield `chunk-${i}`
+        }
+      },
+    }
+    const response = stream(source)
+    const reader = response.body!.getReader()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(pulled).toBeLessThan(20)
+    const first = await reader.read()
+    expect(decoder.decode(first.value)).toBe("chunk-0")
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(pulled).toBeLessThan(20)
+    await reader.cancel()
+  })
+
+  test("stream cancel calls iterator.return once and cleanup", async () => {
+    let returned = 0
+    let index = 0
+    const source: AsyncIterable<string> = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            return { done: false, value: `chunk-${index++}` }
+          },
+          async return() {
+            returned++
+            return { done: true, value: undefined }
+          },
+        }
+      },
+    }
+    const response = stream(source)
+    const reader = response.body!.getReader()
+    expect(decoder.decode((await reader.read()).value)).toBe("chunk-0")
+    await reader.cancel("stop")
+    expect(returned).toBe(1)
+    await reader.cancel()
+    expect(returned).toBe(1)
+  })
+
+  test("stream iterator errors and rejections propagate and cleanup", async () => {
+    let returned = 0
+    const failing: AsyncIterable<string> = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            throw new Error("iterable boom")
+          },
+          async return() {
+            returned++
+            return { done: true, value: undefined }
+          },
+        }
+      },
+    }
+    await expect(stream(failing).text()).rejects.toThrow("iterable boom")
+    expect(returned).toBe(1)
+
+    const syncFail = {
+      [Symbol.asyncIterator]() {
+        throw new Error("sync boom")
+      },
+    } as unknown as AsyncIterable<Uint8Array>
+    await expect(stream(syncFail).text()).rejects.toThrow("sync boom")
+  })
+
+  test("stream ctx abort returns the iterator and errors the body", async () => {
+    let returned = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let index = 0
+    const source: AsyncIterable<string> = {
+      [Symbol.asyncIterator]() {
+        return {
+          next() {
+            if (index++ === 0) return Promise.resolve({ done: false, value: "one" })
+            return gate.then(() => ({ done: false, value: "two" }))
+          },
+          async return() {
+            returned++
+            return { done: true, value: undefined }
+          },
+        }
+      },
+    }
+    const ac = new AbortController()
+    const ctx = testContext({ signal: ac.signal })
+    const response = stream(ctx, source)
+    const reader = response.body!.getReader()
+    expect(decoder.decode((await reader.read()).value)).toBe("one")
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    ac.abort(new Error("stop"))
+    await expect(reader.read()).rejects.toThrow("stop")
+    release()
+    expect(returned).toBe(1)
+  })
+
+  test("stream binds request abort and init signal", async () => {
+    for (const kind of ["request", "init"] as const) {
+      let returned = 0
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let index = 0
+      const source: AsyncIterable<string> = {
+        [Symbol.asyncIterator]() {
+          return {
+            next() {
+              if (index++ === 0) return Promise.resolve({ done: false, value: "one" })
+              return gate.then(() => ({ done: false, value: "two" }))
+            },
+            async return() {
+              returned++
+              return { done: true, value: undefined }
+            },
+          }
+        },
+      }
+      const ac = new AbortController()
+      const response =
+        kind === "request"
+          ? stream(
+              testContext({ req: new Request("http://test.local/", { signal: ac.signal }) }),
+              source,
+            )
+          : stream(source, { signal: ac.signal })
+      const reader = response.body!.getReader()
+      expect(decoder.decode((await reader.read()).value)).toBe("one")
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      ac.abort()
+      await expect(reader.read()).rejects.toBeDefined()
+      release()
+      expect(returned).toBe(1)
+    }
+  })
+
+  test("stream already-aborted signal does not pull and disposes the source", async () => {
+    const ac = new AbortController()
+    ac.abort("stop")
+    let nextCalls = 0
+    let returned = 0
+    const source: AsyncIterable<string> = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            nextCalls++
+            return { done: false, value: "x" }
+          },
+          async return() {
+            returned++
+            return { done: true, value: undefined }
+          },
+        }
+      },
+    }
+    const response = stream(source, { signal: ac.signal })
+    expect(response.status).toBe(200)
+    const error = await response.text().then(
+      () => undefined,
+      (reason) => reason,
+    )
+    expect(error).toBe("stop")
+    expect(nextCalls).toBe(0)
+    expect(returned).toBe(1)
+
+    let cancelled = false
+    const byteSource = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true
+      },
+    })
+    const abortedResponse = stream(byteSource, { signal: ac.signal })
+    await expect(abortedResponse.text()).rejects.toBe("stop")
+    expect(cancelled).toBe(true)
+  })
+
+  test("stream null-body statuses dispose async iterable sources", async () => {
+    for (const status of NULL_BODY_STATUSES) {
+      let returned = 0
+      const source: AsyncIterable<string> = {
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              return { done: false, value: "ignored" }
+            },
+            async return() {
+              returned++
+              return { done: true, value: undefined }
+            },
+          }
+        },
+      }
+      const response = stream(source, { status, headers: { "x-keep": "1" } })
+      expect(response.status).toBe(status)
+      expect(response.body).toBeNull()
+      expect(response.headers.get("x-keep")).toBe("1")
+      await Promise.resolve()
+      expect(returned).toBe(1)
+    }
+  })
+
+  test("textStream defaults headers and preserves overrides", async () => {
+    const response = textStream(
+      (async function* () {
+        yield "hello"
+        yield " "
+        yield "world"
+      })(),
+    )
+    expect(response.headers.get("content-type")).toBe("text/plain; charset=utf-8")
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(await response.text()).toBe("hello world")
+
+    const custom = textStream(
+      new ReadableStream<string>({
+        start(controller) {
+          controller.enqueue("a,b")
+          controller.close()
+        },
+      }),
+      {
+        headers: {
+          "content-type": "text/csv",
+          "x-content-type-options": "none",
+          "x-keep": "1",
+        },
+      },
+    )
+    expect(custom.headers.get("content-type")).toBe("text/csv")
+    expect(custom.headers.get("x-content-type-options")).toBe("none")
+    expect(custom.headers.get("x-keep")).toBe("1")
+    const customChunk = await custom.body!.getReader().read()
+    expect(customChunk.value).toBeInstanceOf(Uint8Array)
+    expect(new TextDecoder().decode(customChunk.value)).toBe("a,b")
+  })
+
+  test("textStream supports ctx binding, app routes, and null-body statuses", async () => {
+    const ac = new AbortController()
+    const ctx = testContext({ signal: ac.signal })
+    const ctxResponse = textStream(
+      ctx,
+      (async function* () {
+        yield "one"
+        yield "two"
+      })(),
+    )
+    expect(await ctxResponse.text()).toBe("onetwo")
+
+    const app = createApp().get("/gen", (c) =>
+      textStream(
+        c,
+        (async function* () {
+          yield "streamed"
+        })(),
+      ),
+    )
+    const routed = await app.request("/gen")
+    expect(routed.headers.get("content-type")).toBe("text/plain; charset=utf-8")
+    expect(routed.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(await routed.text()).toBe("streamed")
+
+    let returned = 0
+    const empty = textStream(
+      {
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              return { done: false, value: "ignored" }
+            },
+            async return() {
+              returned++
+              return { done: true, value: undefined }
+            },
+          }
+        },
+      },
+      { status: 204, headers: { "x-keep": "1" } },
+    )
+    expect(empty.status).toBe(204)
+    expect(empty.body).toBeNull()
+    expect(empty.headers.get("content-type")).toBe("text/plain; charset=utf-8")
+    expect(empty.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(empty.headers.get("x-keep")).toBe("1")
+    await Promise.resolve()
+    expect(returned).toBe(1)
   })
 })

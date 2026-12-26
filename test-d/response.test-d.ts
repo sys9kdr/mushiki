@@ -8,7 +8,12 @@ import {
   json,
   stream,
   text,
+  textStream,
+  type Context,
   type HandlerResponseBody,
+  type StreamChunk,
+  type StreamInit,
+  type StreamSource,
   type TypedResponse,
 } from "../index.ts"
 import { createClient } from "../middleware/client.ts"
@@ -17,6 +22,7 @@ import {
   json as jsonDirect,
   stream as streamDirect,
   text as textDirect,
+  textStream as textStreamDirect,
   type TypedResponse as TypedResponseDirect,
 } from "../middleware/response.ts"
 
@@ -39,11 +45,63 @@ const streamResponse = stream(source)
 type _StreamResponse = Expect<
   Equal<typeof streamResponse, TypedResponse<ReadableStream<Uint8Array>>>
 >
+const stringSource = new ReadableStream<string>()
+const asyncStrings: AsyncIterable<string> = (async function* () {
+  yield "a"
+})()
+const asyncChunks: AsyncIterable<StreamChunk> = (async function* () {
+  yield "a"
+  yield new Uint8Array([1])
+})()
+const stringStreamResponse = stream(stringSource)
+type _StringStreamResponse = Expect<
+  Equal<typeof stringStreamResponse, TypedResponse<ReadableStream<Uint8Array>>>
+>
+const asyncStreamResponse = stream(asyncStrings)
+type _AsyncStreamResponse = Expect<
+  Equal<typeof asyncStreamResponse, TypedResponse<ReadableStream<Uint8Array>>>
+>
+const asyncChunksResponse = stream(asyncChunks)
+type _AsyncChunksResponse = Expect<
+  Equal<typeof asyncChunksResponse, TypedResponse<ReadableStream<Uint8Array>>>
+>
+const streamInit: StreamInit = {
+  status: 200,
+  headers: { "content-type": "text/plain" },
+  signal: new AbortController().signal,
+}
+const streamSource: StreamSource = asyncChunks
+const ctx = null as unknown as Context<{}>
+const ctxStreamResponse = stream(ctx, asyncChunks, streamInit)
+type _CtxStreamResponse = Expect<
+  Equal<typeof ctxStreamResponse, TypedResponse<ReadableStream<Uint8Array>>>
+>
+const textStreamResponse = textStream(asyncStrings)
+type _TextStreamResponse = Expect<
+  Equal<typeof textStreamResponse, TypedResponse<ReadableStream<Uint8Array>>>
+>
+const textStringStreamResponse = textStream(stringSource)
+type _TextStringStreamResponse = Expect<
+  Equal<typeof textStringStreamResponse, TypedResponse<ReadableStream<Uint8Array>>>
+>
+const ctxTextStreamResponse = textStream(ctx, asyncStrings, streamInit)
+type _CtxTextStreamResponse = Expect<
+  Equal<typeof ctxTextStreamResponse, TypedResponse<ReadableStream<Uint8Array>>>
+>
+void streamInit
+void streamSource
 
 const assignableJson: Response = jsonResponse
 const assignableText: Response = textResponse
 const assignableHtml: Response = htmlResponse
 const assignableStream: Response = streamResponse
+void stringStreamResponse
+void asyncStreamResponse
+void asyncChunksResponse
+void ctxStreamResponse
+void textStreamResponse
+void textStringStreamResponse
+void ctxTextStreamResponse
 void assignableJson
 void assignableText
 void assignableHtml
@@ -53,6 +111,9 @@ const directJson: TypedResponseDirect<{ ok: boolean }> = jsonDirect({ ok: true }
 const directText: TypedResponseDirect<string> = textDirect("ok")
 const directHtml: TypedResponseDirect<string> = htmlDirect("<p>ok</p>")
 const directStream: TypedResponseDirect<ReadableStream<Uint8Array>> = streamDirect(source)
+const directTextStream: TypedResponseDirect<ReadableStream<Uint8Array>> =
+  textStreamDirect(asyncStrings)
+void directTextStream
 void directJson
 void directText
 void directHtml
@@ -66,6 +127,9 @@ const app = createApp()
   .get("/text", () => text("ok"))
   .get("/html", () => html("<p>ok</p>"))
   .get("/stream", () => stream(new ReadableStream<Uint8Array>()))
+  .get("/async-stream", () => stream(asyncStrings))
+  .get("/ctx-stream", (ctx) => stream(ctx, asyncChunks))
+  .get("/text-stream", () => textStream(asyncStrings))
 
 const client = createClient<typeof app>({ baseUrl: "https://api.test" })
 const jsonBody: { id: string; ok: boolean } = await client.get("/json", { parse: "json" })

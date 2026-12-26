@@ -82,10 +82,12 @@ const ENTRIES: Entry[] = [
 
 // Budgets are in bytes. The tiny entry targets <= 15 KiB minified / <= 5 KiB
 // gzip, below Hono's minimal app (~19.8 KiB min / ~8.1 KiB gzip).
+// `response` and `sse` include async-iterable streaming conversion, abort
+// cleanup, and `textStream`; the `root-all` gzip budget follows that growth.
 const BUDGETS: Record<string, Budget> = {
   tiny: { min: 15 * 1024, gzip: 5200 },
   "root-minimal": { min: 64 * 1024, gzip: 20 * 1024 },
-  "root-all": { min: 230 * 1024, gzip: 69 * 1024 },
+  "root-all": { min: 230 * 1024, gzip: 71 * 1024 },
   accepts: { min: 3200, gzip: 1400 },
   combine: { min: 1700, gzip: 850 },
   cors: { min: 3500, gzip: 1600 },
@@ -99,11 +101,11 @@ const BUDGETS: Record<string, Budget> = {
   session: { min: 11000, gzip: 4300 },
   cache: { min: 13000, gzip: 4600 },
   "rate-limit": { min: 8200, gzip: 3300 },
-  response: { min: 1600, gzip: 800 },
+  response: { min: 2800, gzip: 1150 },
   csrf: { min: 14500, gzip: 5100 },
   proxy: { min: 18000, gzip: 6500 },
   static: { min: 14000, gzip: 5200 },
-  sse: { min: 3800, gzip: 1600 },
+  sse: { min: 4200, gzip: 1750 },
   timeout: { min: 5500, gzip: 2400 },
   health: { min: 1300, gzip: 700 },
   etag: { min: 7300, gzip: 2900 },
