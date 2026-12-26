@@ -148,6 +148,89 @@ app.all("/anything", anyMethod)
 
 `all()` registers a handler for every HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`).
 
+## Route groups, mounts, and base paths
+
+Group routes and scoped middleware under a prefix with `group()`. Groups nest, and the prefix is flattened into concrete paths at definition time, so Bun's native `routes` table receives full paths with no runtime dispatch layer:
+
+```ts
+app.group("/api", (api) => {
+  api.use(auth)
+  api.get("/users", listUsers)
+  api.post("/users", createUser)
+
+  api.group("/admin", (admin) => {
+    admin.use(requireAdmin)
+    admin.get("/stats", adminStats)
+  })
+})
+```
+
+`group()` callbacks run synchronously; returning a promise throws. Inside a group, unscoped `group.use(mw)` is scoped to the group prefix (and any `basePath`), while `group.use("/sub", mw)` adds a nested scope. Route-level middleware, automatic `HEAD`/`OPTIONS`, `405`/`Allow`, and `notFound()` keep working through the flattened paths. Plugins registered inside the callback also inherit the active prefix.
+
+Mount another `App` with `route(prefix, subApp)` or its alias `mount(prefix, subApp)`:
+
+```ts
+const users = createApp()
+users.use(rateLimit())
+users.get("/:id", getUser)
+
+app.route("/api/users", users) // GET /api/users/:id
+```
+
+Mounting copies the sub-app's routes, scoped middleware, route-level middleware, and response finalizers under the prefix (sub-app middleware/finalizers are re-scoped to the mount prefix; sub-app `basePath`/`group` prefixes are preserved). The parent app's global middleware, `notFound()`, `onError()`, and trailing-slash mode apply to mounted routes; the parent `notFound`/`onError` are used rather than the sub-app's. Registration is a snapshot: routes added to the sub-app after mounting are not copied. An app cannot mount itself.
+
+`basePath(prefix)` prefixes subsequently registered routes, scopes, groups, and mounts:
+
+```ts
+const app = createApp().basePath("/v1")
+app.get("/users", listUsers) // GET /v1/users
+app.use("/admin", requireAdmin) // scope /v1/admin
+```
+
+`basePath` can also be passed as `createApp({ basePath: "/v1" })`. Prefixes for `group()`, `route()`/`mount()`, and `basePath()` are normalized: they must start with `/`, repeated slashes collapse, a trailing slash is removed, and `/` means root (or clears `basePath`). Route paths retain their existing exact semantics (including distinct trailing slashes in strict mode). Type-level route maps/prefix inference is not implemented yet; prefixing is enforced at runtime in the generated route table.
+
+## Optional parameters
+
+An optional whole-segment parameter ends with `?` and is expanded at registration into the concrete Bun routes (Hono/Elysia style):
+
+```ts
+app.get("/users/:id?", ({ params }) => Response.json(params))
+// registers GET /users and GET /users/:id
+// /users -> {}, /users/42 -> { id: "42" }
+```
+
+Optional segments may appear anywhere (`/a/:x?/b` registers `/a/b` and `/a/:x/b`), and multiple optionals expand to every combination. When an ambiguous request could fill different optional names (for example `/multi/:x?/:y?` with `/multi/42`), the earlier optional wins (`x: "42"`). At most four optional segments per route are supported; more throws a `TypeError` at registration. Invalid optional names (`:?`, `:id??`) also throw `TypeError`. Automatic `HEAD`/`OPTIONS` and `405`/`Allow` apply to every expanded route.
+
+Regex parameters such as `:id{[0-9]+}` are rejected with a clear `TypeError` at registration: Bun's native router has no regex-param syntax, and Mushiki intentionally keeps matching in Bun's route table rather than adding a JavaScript dispatch fallback. Validate constrained params in middleware/handlers or use static segments, `:param`, and trailing `/*` wildcards.
+
+## Trailing slash
+
+Trailing-slash matching defaults to `"strict"`, preserving Bun's native distinction between `/x` and `/x/`. Opt into matching both forms with:
+
+```ts
+const app = createApp({ trailingSlash: "ignore" })
+// or: createApp({ strict: false })
+// or: createApp({ count: 0 }, { trailingSlash: "ignore" })
+```
+
+In `"ignore"` mode, each registered path also registers its slash/non-slash counterpart at compile time (for example `/users` and `/users/`, `/users/:id` and `/users/:id/`, and both forms of optional expansions). The expansion applies to `Bun.serve()` routes and `app.request()` alike, including `HEAD`/`OPTIONS`, `405`/`Allow`, scoped middleware, groups, and mounted routes. Root `/` is unchanged; trailing `/*` wildcards keep their existing "at least one segment" behavior (so `/files/*` still does not match `/files`). Passing conflicting `trailingSlash` and `strict` options throws `TypeError`.
+
+## Duplicate route diagnostics
+
+Registering the same method and concrete path twice keeps the existing last-registration-wins behavior, but Mushiki detects collisions caused by direct duplicates, optional expansion, trailing-slash normalization, groups, and mounts. By default it logs a warning with both declarations:
+
+```ts
+const app = createApp({
+  duplicateRoutes: "warn", // default; "ignore" is silent, "error" throws TypeError
+  // or a callback: (diagnostic) => { ... }
+})
+app.get("/users/:id?", optionalHandler)
+app.get("/users", exactHandler) // warns: /users is overwritten
+app.diagnostics() // snapshot of detected DuplicateRouteDiagnostic entries
+```
+
+`duplicateRoutes` (or the `onDuplicateRoute` alias) accepts `"warn"`, `"ignore"`, `"error"`, or a callback. The diagnostic includes the concrete `path`, conflicting `methods`, the new `declaredPath`, `previousDeclaredPaths`, and a formatted `message`. Same-shape dynamic routes with different param names (for example `/u/:a` and `/u/:b`) continue to use Bun's later-registration rule and are not flagged as exact-path duplicates.
+
 Handlers receive a small context:
 
 ```ts

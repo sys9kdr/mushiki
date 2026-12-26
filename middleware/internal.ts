@@ -71,3 +71,155 @@ export function forkContext<State>(
   if (patch !== undefined) Object.assign(copy, patch)
   return copy
 }
+
+// --- Route definition helpers shared by index.ts and tiny.ts ---------------
+
+/** Maximum optional segments expanded into Bun routes per registration. */
+export const MAX_OPTIONAL_ROUTE_SEGMENTS = 4
+
+/**
+ * Normalize a route-group / mount / base-path prefix: must start with "/",
+ * repeated slashes collapse, and a trailing slash is removed ("/" becomes "").
+ */
+export function normalizeRoutePrefix(prefix: unknown, who: string): string {
+  if (typeof prefix !== "string" || !prefix.startsWith("/")) {
+    throw new TypeError(`${who} must start with "/": ${JSON.stringify(prefix)}`)
+  }
+  let normalized = prefix.replace(/\/{2,}/g, "/")
+  while (normalized.length > 1 && normalized.endsWith("/")) {
+    normalized = normalized.slice(0, -1)
+  }
+  return normalized === "/" ? "" : normalized
+}
+
+/** Combine two normalized prefixes ("" means root). */
+export function combineRoutePrefixes(a: string, b: string): string {
+  if (a === "") return b
+  if (b === "") return a
+  return a + b
+}
+
+/** Join a normalized prefix with a route path that starts with "/". */
+export function joinRoutePath(prefix: string, path: string): string {
+  if (prefix === "") return path
+  if (path === "/") return prefix
+  return prefix + path
+}
+
+/** Join a normalized prefix with a normalized middleware scope ("/" is root). */
+export function joinScopePrefix(prefix: string, scope: string): string {
+  if (prefix === "") return scope
+  if (scope === "/") return prefix
+  return prefix + scope
+}
+
+function isOptionalSegment(segment: string): boolean {
+  return segment.startsWith(":") && segment.endsWith("?")
+}
+
+/**
+ * Expand a route path at definition time:
+ * - rejects regex params (`:id{[0-9]+}`) unsupported by Bun's native router
+ * - expands optional whole-segment params (`:id?`) into all concrete patterns
+ *   (at most MAX_OPTIONAL_ROUTE_SEGMENTS, otherwise a clear TypeError)
+ * - when `trailingSlash` is "ignore", registers both slash and non-slash forms
+ *
+ * Optional masks are emitted from the most inclusive to the least inclusive
+ * combination so that an earlier optional parameter wins on an ambiguous
+ * request (e.g. `/a/:x?/:y?` matching `/a/42` captures `x=42`, not `y=42`),
+ * matching Bun's later-registration-wins rule for identical shapes.
+ */
+export function expandRoutePaths(
+  path: string,
+  trailingSlash: "strict" | "ignore" = "strict",
+): string[] {
+  if (
+    trailingSlash === "strict" &&
+    !path.includes("?") &&
+    !path.includes("{") &&
+    !path.includes("}")
+  ) {
+    return [path]
+  }
+  const rawSegments = path.split("/")
+  let optionalCount = 0
+  for (let i = 0; i < rawSegments.length; i++) {
+    const segment = rawSegments[i]!
+    if (segment.startsWith(":") && /[{}]/.test(segment)) {
+      throw new TypeError(
+        `regex route parameters are not supported by Bun's native router: ${JSON.stringify(segment)} in route ${JSON.stringify(path)}; use a static segment, :param, or a trailing /* wildcard`,
+      )
+    }
+    if (isOptionalSegment(segment)) {
+      const name = segment.slice(1, -1)
+      if (name === "" || name.includes("?")) {
+        throw new TypeError(
+          `invalid optional route parameter ${JSON.stringify(segment)} in route ${JSON.stringify(path)}`,
+        )
+      }
+      optionalCount++
+    }
+  }
+  if (optionalCount > MAX_OPTIONAL_ROUTE_SEGMENTS) {
+    throw new TypeError(
+      `route ${JSON.stringify(path)} has ${optionalCount} optional parameters; at most ${MAX_OPTIONAL_ROUTE_SEGMENTS} optional parameters are supported`,
+    )
+  }
+
+  let expanded: string[]
+  if (optionalCount === 0) {
+    expanded = [path]
+  } else {
+    const out: string[] = []
+    const seen = new Set<string>()
+    const total = 1 << optionalCount
+    for (let mask = total - 1; mask >= 0; mask--) {
+      const segments: string[] = []
+      let optionalIndex = 0
+      for (let i = 0; i < rawSegments.length; i++) {
+        const segment = rawSegments[i]!
+        if (isOptionalSegment(segment)) {
+          if ((mask & (1 << optionalIndex)) !== 0) {
+            segments.push(segment.slice(0, -1))
+          }
+          optionalIndex++
+        } else {
+          segments.push(segment)
+        }
+      }
+      let candidate = segments.join("/")
+      if (candidate === "") candidate = "/"
+      if (!seen.has(candidate)) {
+        seen.add(candidate)
+        out.push(candidate)
+      }
+    }
+    expanded = out
+  }
+
+  if (trailingSlash !== "ignore") return expanded
+
+  const withSlashVariants: string[] = []
+  const seenVariants = new Set<string>()
+  for (let i = 0; i < expanded.length; i++) {
+    const candidate = expanded[i]!
+    const variants: string[] = []
+    if (candidate !== "/" && !candidate.endsWith("/*")) {
+      if (candidate.endsWith("/")) {
+        variants.push(candidate.replace(/\/+$/, "") || "/")
+        variants.push(candidate)
+      } else {
+        variants.push(candidate)
+        variants.push(candidate + "/")
+      }
+    } else {
+      variants.push(candidate)
+    }
+    for (const variant of variants) {
+      if (seenVariants.has(variant)) continue
+      seenVariants.add(variant)
+      withSlashVariants.push(variant)
+    }
+  }
+  return withSlashVariants
+}
