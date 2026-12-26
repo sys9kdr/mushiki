@@ -1,6 +1,6 @@
 # Mushiki handoff
 
-State as of `7564308` on `main` (working tree clean).
+State as of `159b36e` on `main` (working tree clean).
 
 ## Recent additions (2026-12-26)
 
@@ -10,36 +10,41 @@ State as of `7564308` on `main` (working tree clean).
 - Performance: prototype/symbol-backed lazy context fields, bare/middleware
   route specialization, compiled request matcher, fast body/static/session/
   logger/observe/responseHeaders paths, SSE async backpressure.
-- Features: `mushiki/tiny` (10.9KB min / 3.8KB gzip), expanded `validate`
-  (params/headers/cookie/stateKey), `validateResponse`, `derive`,
-  route groups/mount/basePath/optional params/trailing-slash/diagnostics,
-  typed WebSocket endpoints, route metadata/OpenAPI 3.1/MCP/llms.txt,
-  RPC client (`mushiki/client`) + `mushiki/testing` test client.
-- Tooling: fair cross-framework benchmarks, `scripts/size.ts` budget gate,
-  parallel tests/coverage (`bunfig.toml` minimal defaults), coverage gate
-  pass (98.3% lines / 98.8% funcs), 42 subpaths.
-- Still open (parallelizable workstreams):
-  - **meta-polish**: clear the 2 `aot:explain` route-meta warnings; attach
-    `validateResponse()` metadata so OpenAPI/MCP/inspect automatically see
-    response validation without duplicate `responseSchema` declarations.
-  - **plugin-dedupe**: explicit plugin identity (`definePlugin(id, fn)` or
-    `plugin.id`) with duplicate registration policy (skip/error) and
-    dependency metadata; avoid Elysia's checksum/`fn.toString()` approach.
-  - **routemap-types**: phantom route map on `App` / `describe()` meta
-    inference / `PathParams` + `ResponseOfRouteMeta` connection into
-    `mushiki/client`, with type stress tests and compile-budget checks.
-  - **tiny-core**: extract shared core between `tiny.ts` and `index.ts` so
-    route/context/middleware logic is not duplicated while keeping
-    `tiny` <= 15KB min / 5KB gzip and zero runtime deps.
-  - **bench-baseline**: refresh `bench/baseline.json` after confirming no
-    regression; investigate `--gate-frameworks` in-process direct/routed
-    gaps vs Elysia codegen (real HTTP is already ahead/tied); keep the
-    legacy `--gate` meaningful and document any fairness adjustments.
+- Features: `mushiki/tiny` (~14.9KB min / ~5.1KB gzip), expanded `validate`
+  (params/headers/cookie/stateKey), `validateResponse` (runtime + metadata),
+  `derive`, route groups/mount/basePath/optional params/trailing-slash/
+  diagnostics, typed WebSocket endpoints, route metadata/OpenAPI 3.1/MCP/
+  llms.txt, RPC client (`mushiki/client`) + `mushiki/testing` test client,
+  explicit-ID plugin dedupe/dependencies (`mushiki/plugin`), typed App route
+  map + client inference, shared tiny/root core (`middleware/core.ts`).
+- Tooling: fair cross-framework benchmarks + updated baseline/gates,
+  `scripts/size.ts` budget gate, parallel tests/coverage (`bunfig.toml`
+  minimal defaults), coverage gate pass (98.1% lines / 98.6% funcs),
+  43 subpaths, soak pass, aot:contract pass.
+- Still open:
+  - **aot warning**: 1 `aot:explain` warning remains in
+    `middleware/internal.ts` optional-route path building (aot:contract has
+    0 errors).
+  - **plugin polish**: `dependsOn` validation is root-only (tiny keeps
+    dedupe/duplicate policy/atomicity); typed `plugin()` route-map inference
+    only works for expression-returning plugins/`defineRoutes`.
+  - **route-map limits**: block-style `group` callbacks and void plugins do
+    not widen the route map; `basePath` is not baked into route-map keys;
+    `wsRoute`/websocket not represented in the route map; route middleware
+    overloads remain max 3.
+  - **validateResponse polish**: Standard Schema only (JSON Schema fallback
+    is `{}`); `describe({ responses })` status-class keys are case-sensitive
+    (`"2xx"` vs `"2XX"`).
   - **perf leftovers**: sync `Bun.peek` fast path for buffered HEAD, lazy
-    cookie parsing, and other small allocation reductions (measure first).
-  - **borrow backlog**: HonoRequest-style shared lazy body cache, typed
-    response helpers, Suspense/out-of-order JSX streaming, accepts/combine
-    helpers, optional regex params tradeoff.
+    cookie parsing, HonoRequest-style shared lazy body cache, typed response
+    helpers.
+  - **borrow backlog**: Suspense/out-of-order JSX streaming, accepts/combine
+    helpers, regex params tradeoff.
+  - **tiny size**: gzip budget is 5200B (currently ~5143B) — near limit;
+    verify before adding anything to tiny/shared core.
+  - **benchmark**: in-process direct/routed gaps vs Elysia codegen remain
+    (real HTTP is ahead/tied); baseline is machine-specific, refresh only
+    after standalone runs.
 
 ## Current status
 
