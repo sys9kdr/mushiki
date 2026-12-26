@@ -1,3 +1,5 @@
+> Historical design brainstorm (originally drafted under the working names "deeHono"/"Funa"/"Guard"). This file records early ideas and comparisons, not current Mushiki API documentation; see `README.md` and `docs/middleware-status.md` for implemented behavior and intentional exclusions. Some ideas here (for example Fastify-style plugin encapsulation or runtime JSON Schema validation) are deliberately not adopted.
+
 In realistic development, the things that are "absolutely necessary" are the foundation that every framework needs to build an application capable of surviving production.  
 Here, we list representative middleware/plugins from **Hono**, **Express**, and **Fastify**, grouped by required feature.
 

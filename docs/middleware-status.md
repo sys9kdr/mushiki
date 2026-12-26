@@ -2,12 +2,12 @@
 
 - [x] **Security headers** (Helmet equivalent) — explicitly stated as "publishing without this is almost unthinkable"
 - [x] **CORS**
-- [x] **Structured logging** (JSON, including correlation ID/Request ID)
-- [x] **Body parsing** (JSON / URL-encoded / text / multipart, including size limits, streaming cutoff, `raw` retention and `verify`, and gzip/deflate/br decompression limits)
+- [x] **Structured logging** (JSON, including correlation ID/Request ID; sampling and opt-in request-scoped child logger via `logger({ child: true })`)
+- [x] **Body parsing** (JSON / URL-encoded / text / multipart, including size limits, streaming cutoff, `raw` retention and `verify`, gzip/deflate/br decompression limits, and custom `body({ parsers })`)
 - [x] **Error handling** (global handler) + **404 handler**
 - [x] **Authentication** / **Authorization**
-- [x] **Validation** (schema-driven, tied to type inference, "nearly mandatory")
-- [x] **Context extension** (mechanism for flowing user/requestId/logger with types)
+- [x] **Validation** (schema-driven, tied to type inference, "nearly mandatory"; Standard Schema V1 `validate()`, `validateRequest()`, `validateResponse()`, and `withJsonSchema()` metadata)
+- [x] **Context extension** (mechanism for flowing user/requestId/logger with types, including `derive()` and opt-in `logger({ child: true })`)
 - [x] **Middleware scope** (3-level composition: global / router / route)
 - [x] **CSRF protection** (`csrf()`: Origin / Sec-Fetch-Site / Referer checks, plus optional Bun.CSRF token/both modes with `csrfToken()` helper)
 - [x] **Sessions** (`session()`: signed cookie + store interface, secret rotation / regenerate / destroy)
@@ -16,7 +16,7 @@
 
 ## SHOULD (strongly recommended, but conditional / can be added later)
 
-- [x] **Cookie support** (`cookie()` for parsing, `setCookie()` for writing. Web-standard compliant)
+- [x] **Cookie support** (`cookie()` for parsing, `setCookie()`/`clearCookie()` for writing/expiry, `getCookie()` extraction. Web-standard compliant)
 - [x] **Compression** (`compress()`. Streaming compression via `CompressionStream`; passes through by default when over 1MB, and for SSE, HEAD, 204/304. *Unnecessary if already covered by the CDN/proxy layer)
 - [x] **Rate limiting** (`rateLimit()`. Swappable via the `store` interface; default is an in-memory store. For multiple instances, plug in a Redis store implementation)
 - [x] **Timeout / Request size limit** (`timeout()` exposes 408 + AbortSignal; body size limits, multipart, and decompression limits are built into `body()`)
@@ -30,10 +30,11 @@
 
 - [ ] Method override (explicitly noted as not mandatory; still not included)
 - [x] Content negotiation (`accepts()` / `parseAccept()` helpers)
-- [x] Static file serving (`serveStatic()` and Bun-native `staticDir()`)
+- [x] Static file serving (`serveStatic()`, `file()`, and Bun-native `staticDir()`)
 - [x] WebSocket (global `websocket()`/`ws()` plus typed `wsRoute()` endpoints)
 - [x] SSE (`sse()` with async backpressure and cleanup)
-- [x] Automatic OpenAPI generation (`generateOpenApi()` + route/validation metadata)
+- [x] Automatic OpenAPI generation (`generateOpenApi()` + route/validation metadata) and docs UI plugin (`openApiDocs()`)
+- [x] MCP runtime endpoint (`mcpEndpoint()` / `createMcpHandler()` from route metadata)
 - [x] Hono RPC-like type-safe client generation (`mushiki/client` and `mushiki/testing`)
 
 ## (+α) Things that must explicitly NOT be included.
