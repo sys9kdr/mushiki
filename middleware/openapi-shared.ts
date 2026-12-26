@@ -1,12 +1,14 @@
-import type {
-  JsonSchema,
-  RouteOperationMeta,
-  RouteRequestBodyMeta,
-  RouteResponseMeta,
-  RouteResponseValidation,
-  RouteValidation,
+import {
+  appInspectionRevision,
+  canonicalResponseStatusKey,
+  type JsonSchema,
+  type RouteOperationMeta,
+  type RouteRequestBodyMeta,
+  type RouteResponseMeta,
+  type RouteResponseValidation,
+  type RouteValidation,
 } from "./route-meta.ts"
-import type { StandardSchemaV1 } from "./validate.ts"
+import { getAttachedJsonSchema, type StandardSchemaV1 } from "./validate.ts"
 
 export const FALLBACK_OBJECT_SCHEMA: JsonSchema = { type: "object" }
 export const FALLBACK_RESPONSE_SCHEMA: JsonSchema = {}
@@ -26,9 +28,21 @@ export function toJsonSchema(
   value: StandardSchemaV1 | JsonSchema | undefined,
   fallback: JsonSchema,
 ): JsonSchema {
-  return value === undefined || isStandardSchema(value) || !isJsonSchema(value)
-    ? fallback
-    : value
+  if (value === undefined) return fallback
+  const attached = getAttachedJsonSchema(value)
+  if (attached !== undefined && isJsonSchema(attached)) return attached
+  return isStandardSchema(value) || !isJsonSchema(value) ? fallback : value
+}
+
+/** Resolve a validation's JSON Schema, preferring explicit metadata over attached metadata. */
+export function validationJsonSchema(
+  validation: RouteValidation,
+  fallback: JsonSchema,
+): JsonSchema {
+  if (validation.jsonSchema !== undefined && isJsonSchema(validation.jsonSchema)) {
+    return validation.jsonSchema
+  }
+  return toJsonSchema(validation.schema, fallback)
 }
 
 export type SchemaProperties = {
@@ -37,6 +51,15 @@ export type SchemaProperties = {
 }
 
 const SCHEMA_PROPERTIES_CACHE = new WeakMap<object, SchemaProperties>()
+
+function defineOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
 
 export function schemaProperties(schema: JsonSchema): SchemaProperties {
   if (typeof schema !== "object" || !schema) {
@@ -49,7 +72,7 @@ export function schemaProperties(schema: JsonSchema): SchemaProperties {
   const raw = schema.properties
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     for (const [name, value] of Object.entries(raw)) {
-      if (isJsonSchema(value)) properties[name] = value
+      if (isJsonSchema(value)) defineOwn(properties, name, value)
     }
   }
   if (Array.isArray(schema.required)) {
@@ -62,19 +85,35 @@ export function schemaProperties(schema: JsonSchema): SchemaProperties {
   return result
 }
 
-export function pathParamNames(path: string): string[] {
-  const names: string[] = []
+export type PathParamInfo = {
+  name: string
+  optional: boolean
+}
+
+export function pathParamDetails(path: string): PathParamInfo[] {
+  const params: PathParamInfo[] = []
   const segments = path.split("/")
   for (const [i, segment] of segments.entries()) {
-    const name =
-      segment[0] === ":"
-        ? segment.slice(1)
-        : segment === "*" && i === segments.length - 1
-          ? "wildcard"
-          : ""
-    if (name && !names.includes(name)) names.push(name)
+    let name = ""
+    let optional = false
+    if (segment[0] === ":") {
+      name = segment.slice(1)
+      if (name.endsWith("?")) {
+        name = name.slice(0, -1)
+        optional = true
+      }
+    } else if (segment === "*" && i === segments.length - 1) {
+      name = "wildcard"
+    }
+    if (name && !params.some((param) => param.name === name)) {
+      params.push({ name, optional })
+    }
   }
-  return names
+  return params
+}
+
+export function pathParamNames(path: string): string[] {
+  return pathParamDetails(path).map((param) => param.name)
 }
 
 export function pathTemplate(path: string): string {
@@ -82,7 +121,8 @@ export function pathTemplate(path: string): string {
     .split("/")
     .map((segment, index, segments) => {
       if (segment.startsWith(":") && segment.length > 1) {
-        return `{${segment.slice(1)}}`
+        const name = segment.slice(1)
+        return `{${name.endsWith("?") ? name.slice(0, -1) : name}}`
       }
       if (segment === "*" && index === segments.length - 1) {
         return "{wildcard}"
@@ -103,12 +143,14 @@ export function operationIdFor(method: string, path: string): string {
   let name = method.toLowerCase()
   if (!segments.length) return `${name}Root`
   for (const segment of segments) {
-    name +=
-      segment === "*"
-        ? "Wildcard"
-        : segment[0] === ":" && segment.length > 1
-          ? `By${capitalize(segment.slice(1))}`
-          : capitalize(segment)
+    if (segment === "*") {
+      name += "Wildcard"
+    } else if (segment[0] === ":" && segment.length > 1) {
+      const raw = segment.slice(1)
+      name += `By${capitalize(raw.endsWith("?") ? raw.slice(0, -1) : raw)}`
+    } else {
+      name += capitalize(segment)
+    }
   }
   return name
 }
@@ -126,8 +168,12 @@ export function mergeValidationProperties(
   const properties: Record<string, JsonSchema> = {}
   const required: string[] = []
   for (const validation of validations) {
-    const extracted = schemaProperties(validation.jsonSchema ?? FALLBACK_OBJECT_SCHEMA)
-    Object.assign(properties, extracted.properties)
+    const extracted = schemaProperties(
+      validationJsonSchema(validation, FALLBACK_OBJECT_SCHEMA),
+    )
+    for (const [name, value] of Object.entries(extracted.properties)) {
+      defineOwn(properties, name, value)
+    }
     for (const name of extracted.required) {
       if (!required.includes(name)) required.push(name)
     }
@@ -156,19 +202,25 @@ export function indexValidations(validations: readonly RouteValidation[]): Valid
   return buckets
 }
 
+export { appInspectionRevision }
+
 const INSPECTION_REVISION = Symbol.for("mushiki.r")
 
-/** Read the inspection revision token stamped by `inspectRoutes()`. */
+/** Read the inspection revision token from inspections or a cheap app token. */
 export function inspectionRevision(inspections: unknown): string | undefined {
+  if (!inspections || typeof inspections !== "object") return undefined
   const revision = (inspections as Record<PropertyKey, unknown>)[INSPECTION_REVISION]
-  return typeof revision === "string" ? revision : undefined
+  if (typeof revision === "string") return revision
+  return appInspectionRevision(inspections)
 }
 
 const JSON_SCHEMA_KEYWORDS =
   /^(?:type|properties|items|prefixItems|anyOf|oneOf|allOf|not|enum|const|\$ref|\$defs|additionalProperties)$/
 
 function hasJsonSchemaKeyword(value: Record<string, unknown>): boolean {
-  for (const key in value) if (JSON_SCHEMA_KEYWORDS.test(key)) return true
+  for (const key of Object.keys(value)) {
+    if (JSON_SCHEMA_KEYWORDS.test(key)) return true
+  }
   return false
 }
 
@@ -177,7 +229,7 @@ export function isRequestBodyMeta(value: unknown): value is RouteRequestBodyMeta
     return false
   }
   const record = value as Record<string, unknown>
-  if ("schema" in record || "contentType" in record) return true
+  if (Object.hasOwn(record, "schema") || Object.hasOwn(record, "contentType")) return true
   if (hasJsonSchemaKeyword(record)) return false
   return (
     typeof record.required === "boolean" ||
@@ -191,9 +243,9 @@ export function isResponseMeta(value: unknown): value is RouteResponseMeta {
   }
   const record = value as Record<string, unknown>
   return (
-    "schema" in record ||
-    "content" in record ||
-    "headers" in record ||
+    Object.hasOwn(record, "schema") ||
+    Object.hasOwn(record, "content") ||
+    Object.hasOwn(record, "headers") ||
     (typeof record.description === "string" && !hasJsonSchemaKeyword(record))
   )
 }
@@ -232,7 +284,10 @@ export function resolveRequestBody(
       schema = toJsonSchema(requestBody, FALLBACK_OBJECT_SCHEMA)
     }
   }
-  schema ??= body?.jsonSchema ?? FALLBACK_OBJECT_SCHEMA
+  if (schema === undefined && body !== undefined) {
+    schema = validationJsonSchema(body, FALLBACK_OBJECT_SCHEMA)
+  }
+  schema ??= FALLBACK_OBJECT_SCHEMA
   const resolved: ResolvedRequestBody = {
     required: required ?? true,
     contentType: contentType ?? "application/json",
@@ -291,10 +346,7 @@ export function resolveResponseSchema(
 }
 
 /** Canonical OpenAPI response key: exact status, `1XX`-`5XX`, or `default`. */
-export function openApiResponseStatusKey(status: string): string {
-  const lower = status.toLowerCase()
-  return lower === "default" ? lower : /^[1-5]xx$/.test(lower) ? lower.toUpperCase() : status
-}
+export const openApiResponseStatusKey = canonicalResponseStatusKey
 
 export type ResponseValidationSchemaEntry = {
   schema: StandardSchemaV1
@@ -306,13 +358,30 @@ export type ResponseValidationSchemaEntry = {
  * Merge `validateResponse()` metadata into canonical OpenAPI response keys.
  * Later middleware entries override earlier ones for the same canonical key.
  */
+function responseJsonSchema(
+  map: Readonly<Record<string, JsonSchema>> | undefined,
+  status: string,
+): JsonSchema | undefined {
+  if (!map) return undefined
+  if (Object.hasOwn(map, status)) return map[status]
+  const canonical = canonicalResponseStatusKey(status)
+  for (const [key, value] of Object.entries(map)) {
+    if (canonicalResponseStatusKey(key) === canonical) return value
+  }
+  return undefined
+}
+
 export function collectResponseValidationSchemas(
   validations: readonly RouteResponseValidation[],
 ): Map<string, ResponseValidationSchemaEntry> {
   const derived = new Map<string, ResponseValidationSchemaEntry>()
   for (const validation of validations) {
     for (const [status, schema] of Object.entries(validation.responses)) {
-      const jsonSchema = validation.jsonSchema?.[status]
+      let jsonSchema = responseJsonSchema(validation.jsonSchema, status)
+      if (jsonSchema === undefined) {
+        const attached = getAttachedJsonSchema(schema)
+        if (attached !== undefined && isJsonSchema(attached)) jsonSchema = attached
+      }
       const entry: ResponseValidationSchemaEntry = { schema, parse: validation.parse }
       if (jsonSchema !== undefined) entry.jsonSchema = jsonSchema
       derived.set(openApiResponseStatusKey(status), entry)

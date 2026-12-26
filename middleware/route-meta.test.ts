@@ -8,6 +8,7 @@ import {
 } from "../index.ts"
 import { createApp as createTinyApp } from "../tiny.ts"
 import {
+  appInspectionRevision,
   getMiddlewareMeta,
   getResponseValidationMeta,
   getRouteMeta,
@@ -24,6 +25,7 @@ import {
   type RouteRequestBodyMeta,
   type RouteResponseMeta,
 } from "./route-meta.ts"
+import { inspectionRevision, schemaProperties } from "./openapi-shared.ts"
 
 const bodySchema: StandardSchemaV1<unknown, { name: string }> = {
   "~standard": {
@@ -825,6 +827,96 @@ describe("route metadata", () => {
     expect(routes[0]!.middlewares.some((m) => m.origin === "route")).toBe(true)
     expect(routes[1]!.validations).toHaveLength(2)
     expect(routes[1]!.validations.every((v) => v.origin !== "scoped" || v.scope === "/")).toBe(true)
+  })
+
+  test("walkMeta ignores inherited keys and safely preserves own __proto__ keys", () => {
+    const app = {}
+    const inherited = Object.create({
+      inherited: "nope",
+      type: "string",
+      summary: "from prototype",
+    })
+    inherited.description = "own"
+    setRouteMeta(app, "/inherited", inherited)
+    const clone = getRouteMeta(app, "/inherited")!
+    expect(clone.description).toBe("own")
+    expect(Object.hasOwn(clone, "inherited")).toBe(false)
+    expect(Object.hasOwn(clone, "summary")).toBe(false)
+    expect(clone.summary).toBeUndefined()
+
+    const parsed = JSON.parse(
+      '{"summary":"safe","extensions":{"x-safe":{"__proto__":{"polluted":true},"own":1}},"responses":{"__proto__":{"description":"weird"},"2xx":{"description":"ok"}}}',
+    )
+    setRouteMeta(app, "/proto", parsed)
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+    const stored = getRouteMetaMap(app)!.get("/proto")!
+    const extension = stored.extensions!["x-safe"] as Record<string, unknown>
+    expect(Object.getPrototypeOf(extension)).toBe(Object.prototype)
+    expect(Object.hasOwn(extension, "__proto__")).toBe(true)
+    expect(extension["__proto__"]).toEqual({ polluted: true })
+    expect(extension.own).toBe(1)
+    const responses = stored.responses as Record<string, unknown>
+    expect(Object.getPrototypeOf(responses)).toBe(Object.prototype)
+    expect(Object.hasOwn(responses, "__proto__")).toBe(true)
+    expect(responses["2XX"]).toEqual({ description: "ok" })
+
+    const mutable = getRouteMeta(app, "/proto")!
+    const mutableExtension = mutable.extensions!["x-safe"] as Record<string, unknown>
+    expect(Object.hasOwn(mutableExtension, "__proto__")).toBe(true)
+    expect(Object.getPrototypeOf(mutableExtension)).toBe(Object.prototype)
+
+    const standardProto = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (value: unknown) => ({ value }),
+      },
+    }
+    const inheritedStandard = Object.create(standardProto)
+    setRouteMeta(app, "/inherited-standard", {
+      responses: { "200": { schema: inheritedStandard } },
+    })
+    const storedStandard = getRouteMetaMap(app)!.get("/inherited-standard")!
+    expect((storedStandard.responses!["200"] as RouteResponseMeta).schema).toBe(
+      inheritedStandard,
+    )
+  })
+
+  test("app inspection revision token is cheap and matches inspect()", () => {
+    const app = createApp().get("/a", () => new Response("a"))
+    const inspectedRevision = () => inspectionRevision(app.inspect())!
+    expect(app.inspectRevision()).toBe(inspectedRevision())
+    expect(inspectionRevision(app)).toBe(app.inspectRevision())
+    expect(appInspectionRevision(app)).toBe(app.inspectRevision())
+    expect(appInspectionRevision({})).toBeUndefined()
+
+    const initial = app.inspectRevision()
+    app.describe("/a", { summary: "A" })
+    const described = app.inspectRevision()
+    expect(described).not.toBe(initial)
+    expect(described).toBe(inspectedRevision())
+
+    app.use(validate(bodySchema, { source: "body" }))
+    const middleware = app.inspectRevision()
+    expect(middleware).not.toBe(described)
+    expect(middleware).toBe(inspectedRevision())
+
+    app.get("/b", () => new Response("b"))
+    const route = app.inspectRevision()
+    expect(route).not.toBe(middleware)
+    expect(route).toBe(inspectedRevision())
+  })
+
+  test("schemaProperties safely preserves own __proto__ property names", () => {
+    const raw = JSON.parse(
+      '{"type":"object","properties":{"__proto__":{"type":"string"},"ok":{"type":"boolean"}}}',
+    )
+    const extracted = schemaProperties(raw)
+    expect(Object.getPrototypeOf(extracted.properties)).toBe(Object.prototype)
+    expect(Object.hasOwn(extracted.properties, "__proto__")).toBe(true)
+    expect(extracted.properties["__proto__"]).toEqual({ type: "string" })
+    expect(extracted.properties.ok).toEqual({ type: "boolean" })
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
   })
 
   test("validate rejects invalid documentation schemas without changing runtime behavior", async () => {

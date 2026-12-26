@@ -2,7 +2,11 @@ import type { Handler } from "./core.ts"
 import type { OpenApiDocument, OpenApiOptions } from "./openapi.ts"
 import { generateOpenApi } from "./openapi.ts"
 import { inspectionRevision } from "./openapi-shared.ts"
-import { combineRoutePrefixes, joinRoutePath } from "./internal.ts"
+import {
+  combineRoutePrefixes,
+  expandRoutePaths,
+  joinRoutePath,
+} from "./internal.ts"
 import type { RouteInspection, RouteMeta } from "./route-meta.ts"
 
 /** App surface required by the OpenAPI docs plugin (root and tiny apps). */
@@ -335,22 +339,80 @@ export function openApiDocsResponse(
   return htmlResponse(renderOpenApiDocs(document, options), prepared)
 }
 
-function findCollision(inspections: readonly RouteInspection[], path: string): boolean {
-  return inspections.some((inspection) => inspection.path === path)
-}
-
-type PrefixInternals = {
+type AppInternals = {
   basePathPrefix?: unknown
   groupPrefix?: unknown
+  trailingSlashMode?: unknown
+  routes?: Array<{ path?: unknown; expanded?: Array<{ path?: unknown }> }>
+  rs?: unknown[]
+  routeMethodIndex?: Map<string, Map<string, unknown>>
+  requestPlan?: unknown
+}
+
+function trailingSlashMode(app: OpenApiDocsApp): "strict" | "ignore" {
+  const mode = (app as AppInternals).trailingSlashMode
+  return mode === "ignore" || mode === "redirect" ? "ignore" : "strict"
+}
+
+function expandedPaths(
+  app: OpenApiDocsApp,
+  inspections: readonly RouteInspection[],
+): Set<string> {
+  const paths = new Set<string>()
+  const mode = trailingSlashMode(app)
+  for (const inspection of inspections) {
+    for (const path of expandRoutePaths(inspection.path, mode)) paths.add(path)
+  }
+  return paths
 }
 
 function plannedRoutePath(app: OpenApiDocsApp, path: string): string {
-  const internals = app as OpenApiDocsApp & PrefixInternals
+  const internals = app as OpenApiDocsApp & AppInternals
   const basePath =
     typeof internals.basePathPrefix === "string" ? internals.basePathPrefix : ""
   const groupPath =
     typeof internals.groupPrefix === "string" ? internals.groupPrefix : ""
   return joinRoutePath(combineRoutePrefixes(basePath, groupPath), path)
+}
+
+function routeCount(app: OpenApiDocsApp): number | undefined {
+  const internals = app as AppInternals
+  if (Array.isArray(internals.routes)) return internals.routes.length
+  if (Array.isArray(internals.rs)) return internals.rs.length
+  return undefined
+}
+
+function rollbackRoutes(app: OpenApiDocsApp, count: number | undefined): void {
+  if (count === undefined) return
+  const internals = app as AppInternals
+  if (Array.isArray(internals.routes)) {
+    while (internals.routes.length > count) {
+      const route = internals.routes.pop()
+      const index = internals.routeMethodIndex
+      if (
+        !route ||
+        typeof route.path !== "string" ||
+        !(index instanceof Map) ||
+        !Array.isArray(route.expanded)
+      ) {
+        continue
+      }
+      for (const entry of route.expanded) {
+        if (typeof entry.path !== "string") continue
+        const methods = index.get(entry.path)
+        if (!methods) continue
+        for (const [method, declared] of methods) {
+          if (declared === route.path) methods.delete(method)
+        }
+        if (methods.size === 0) index.delete(entry.path)
+      }
+    }
+    internals.requestPlan = undefined
+    return
+  }
+  if (Array.isArray(internals.rs)) {
+    while (internals.rs.length > count) internals.rs.pop()
+  }
 }
 
 function collision(name: "path" | "jsonPath", value: string): TypeError {
@@ -426,22 +488,21 @@ export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin
 
   return (app) => {
     const existing = app.inspect()
+    const existingPaths = expandedPaths(app, existing)
     const plannedPath = plannedRoutePath(app, path)
     const plannedJsonPath = plannedRoutePath(app, jsonPath)
-    if (findCollision(existing, path) || findCollision(existing, plannedPath)) {
-      throw collision("path", path)
-    }
-    if (findCollision(existing, jsonPath) || findCollision(existing, plannedJsonPath)) {
-      throw collision("jsonPath", jsonPath)
-    }
+    if (existingPaths.has(plannedPath)) throw collision("path", path)
+    if (existingPaths.has(plannedJsonPath)) throw collision("jsonPath", jsonPath)
 
     let resolvedPath = path
     let resolvedJsonPath = jsonPath
     let cache: [string, OpenApiDocument, string?, string?] | undefined
 
     const load = (): [string, OpenApiDocument, string?, string?] => {
+      const appRevision = inspectionRevision(app)
+      if (cache && appRevision !== undefined && cache[0] === appRevision) return cache
       const inspections = app.inspect()
-      const key = inspectionRevision(inspections) ?? ""
+      const key = inspectionRevision(inspections) ?? appRevision ?? ""
       if (cache?.[0] === key) return cache
       const document = generateOpenApi({ inspect: () => inspections }, openApiOptions)
       return key ? (cache = [key, document]) : [key, document]
@@ -482,36 +543,43 @@ export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin
       )
     }
 
-    const beforeJson = existing.length
-    app.get(jsonPath, jsonHandler)
-    const afterJson = app.inspect()
-    const jsonInspection = afterJson[beforeJson]
-    if (jsonInspection === undefined) {
-      throw new TypeError("openApiDocs failed to register the OpenAPI JSON route")
-    }
-    resolvedJsonPath = jsonInspection.path
-    if (findCollision(existing, resolvedJsonPath)) throw collision("jsonPath", jsonPath)
-
-    const prefix = inferPrefix(resolvedJsonPath, jsonPath)
-    const expectedPath = prefix === undefined ? undefined : joinPrefixPath(prefix, path)
-    if (expectedPath !== undefined && findCollision(afterJson, expectedPath)) {
-      throw collision("path", path)
-    }
-    const beforeDocs = afterJson.length
-    app.get(path, docsHandler)
-    if (expectedPath !== undefined) {
-      resolvedPath = expectedPath
-    } else {
-      const afterDocs = app.inspect()
-      const docsInspection = afterDocs[beforeDocs]
-      if (docsInspection === undefined) {
-        throw new TypeError("openApiDocs failed to register the docs route")
+    const snapshot = routeCount(app)
+    try {
+      const beforeJson = existing.length
+      app.get(jsonPath, jsonHandler)
+      const afterJson = app.inspect()
+      const jsonInspection = afterJson[beforeJson]
+      if (jsonInspection === undefined) {
+        throw new TypeError("openApiDocs failed to register the OpenAPI JSON route")
       }
-      resolvedPath = docsInspection.path
-      if (findCollision(afterJson, resolvedPath)) throw collision("path", path)
-    }
+      resolvedJsonPath = jsonInspection.path
+      if (existingPaths.has(resolvedJsonPath)) throw collision("jsonPath", jsonPath)
 
-    app.describe(resolvedJsonPath, { hidden: true })
-    app.describe(resolvedPath, { hidden: true })
+      const prefix = inferPrefix(resolvedJsonPath, jsonPath)
+      const expectedPath = prefix === undefined ? undefined : joinPrefixPath(prefix, path)
+      const afterJsonPaths = expandedPaths(app, afterJson)
+      if (expectedPath !== undefined && afterJsonPaths.has(expectedPath)) {
+        throw collision("path", path)
+      }
+      const beforeDocs = afterJson.length
+      app.get(path, docsHandler)
+      if (expectedPath !== undefined) {
+        resolvedPath = expectedPath
+      } else {
+        const afterDocs = app.inspect()
+        const docsInspection = afterDocs[beforeDocs]
+        if (docsInspection === undefined) {
+          throw new TypeError("openApiDocs failed to register the docs route")
+        }
+        resolvedPath = docsInspection.path
+        if (afterJsonPaths.has(resolvedPath)) throw collision("path", path)
+      }
+
+      app.describe(resolvedJsonPath, { hidden: true })
+      app.describe(resolvedPath, { hidden: true })
+    } catch (error) {
+      rollbackRoutes(app, snapshot)
+      throw error
+    }
   }
 }

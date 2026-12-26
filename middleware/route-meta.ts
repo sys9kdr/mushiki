@@ -185,6 +185,20 @@ const APP_ROUTE_META = new WeakMap<object, Map<string, RouteMeta>>()
 let middlewareMetaVersion = 0
 let metaRevision = 0
 
+/** Build the revision token shared by `inspectRoutes()` and app caches. */
+export function currentInspectionRevision(routeCount: number, middlewareCount: number): string {
+  return `${routeCount}:${middlewareCount}:${metaRevision}:${middlewareMetaVersion}`
+}
+
+/** Read a cheap app revision token without running `app.inspect()`. */
+export function appInspectionRevision(app: unknown): string | undefined {
+  if (!app || typeof app !== "object") return undefined
+  const method = (app as { inspectRevision?: unknown }).inspectRevision
+  if (typeof method !== "function") return undefined
+  const revision = method.call(app)
+  return typeof revision === "string" ? revision : undefined
+}
+
 export function setMiddlewareMeta<T extends Middleware<any>>(
   middleware: T,
   meta: MiddlewareMetadata,
@@ -238,6 +252,40 @@ export function getResponseValidationMeta(
   return getMiddlewareMeta(middleware)?.responseValidation
 }
 
+const SCHEMA_KEYS = [
+  "type",
+  "properties",
+  "items",
+  "prefixItems",
+  "anyOf",
+  "oneOf",
+  "allOf",
+  "not",
+  "enum",
+  "const",
+  "$ref",
+  "$defs",
+  "additionalProperties",
+] as const
+
+function isSchemaValue(value: object): boolean {
+  const standard = (value as { "~standard"?: { validate?: unknown } })["~standard"]
+  if (standard && typeof standard === "object" && typeof standard.validate === "function") {
+    return true
+  }
+  for (const key of SCHEMA_KEYS) if (Object.hasOwn(value, key)) return true
+  return false
+}
+
+function defineMetaValue(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 function walkMeta(
   value: unknown,
   freeze: boolean,
@@ -246,13 +294,13 @@ function walkMeta(
   responseMap = false,
 ): unknown {
   if (!value || typeof value !== "object") return value
-  if (schemaAware && ("~standard" in value || "type" in value || "properties" in value || "items" in value || "prefixItems" in value || "anyOf" in value || "oneOf" in value || "allOf" in value || "not" in value || "enum" in value || "const" in value || "$ref" in value || "$defs" in value || "additionalProperties" in value)) return value
+  if (schemaAware && isSchemaValue(value)) return value
   const copy: Record<string, unknown> | unknown[] | null = freeze
     ? null
     : Array.isArray(value)
       ? []
       : {}
-  for (const key in value) {
+  for (const key of Object.keys(value)) {
     const child = walkMeta(
       (value as Record<string, unknown>)[key],
       freeze,
@@ -261,15 +309,7 @@ function walkMeta(
       canonical && schemaAware && key === "responses",
     )
     if (copy) {
-      ;(copy as Record<string, unknown>)[
-        responseMap
-          ? key.toLowerCase() === "default"
-            ? "default"
-            : /^[1-5]xx$/i.test(key)
-              ? key.toUpperCase()
-              : key
-          : key
-      ] = child
+      defineMetaValue(copy, responseMap ? canonicalResponseStatusKey(key) : key, child)
     }
   }
   return freeze ? Object.freeze(value) : copy
@@ -312,10 +352,14 @@ function mergeMeta(base: RouteMeta, patch: RouteMeta): RouteMeta {
     }
     for (const [method, operation] of Object.entries(patch.operations ?? {})) {
       if (!operation) continue
-      const previous = operations[method as Method]
-      operations[method as Method] = previous
-        ? mergeOperationFields(previous, operation)
-        : operation
+      const previous = Object.hasOwn(operations, method)
+        ? operations[method as Method]
+        : undefined
+      defineMetaValue(
+        operations,
+        method,
+        previous ? mergeOperationFields(previous, operation) : operation,
+      )
     }
     merged.operations = operations
   }

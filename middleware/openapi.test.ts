@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, validate, validateResponse, type StandardSchemaV1 } from "../index.ts"
+import {
+  createApp,
+  validate,
+  validateResponse,
+  withJsonSchema,
+  type StandardSchemaV1,
+} from "../index.ts"
 import { createApp as createTinyApp } from "../tiny.ts"
 import { generateOpenApi } from "./openapi.ts"
 import { generateLlmsTxt as openapiLlmsTxt } from "./openapi.ts"
@@ -576,6 +582,130 @@ describe("generateOpenApi", () => {
     })
     expect(partial.responses["201"]!.content).toEqual({
       "application/json": { schema: {} },
+    })
+  })
+
+  test("strips optional markers from OpenAPI paths and marks optional path params", () => {
+    const app = createApp()
+      .get(
+        "/users/:id?",
+        validate(schema, {
+          source: "params",
+          jsonSchema: {
+            type: "object",
+            properties: { id: { type: "string" } },
+            required: ["id"],
+          },
+        }),
+        () => new Response("ok"),
+      )
+      .get("/teams/:teamId/members/:memberId?", () => new Response("ok"))
+
+    const doc = generateOpenApi(app)
+    const optional = doc.paths["/users/{id}"]?.get
+    expect(doc.paths["/users/{id?}"]).toBeUndefined()
+    expect(optional?.operationId).toBe("getUsersById")
+    expect(optional?.parameters).toEqual([
+      {
+        name: "id",
+        in: "path",
+        required: false,
+        schema: { type: "string" },
+      },
+    ])
+
+    const middle = doc.paths["/teams/{teamId}/members/{memberId}"]?.get
+    expect(middle?.parameters).toEqual([
+      {
+        name: "teamId",
+        in: "path",
+        required: true,
+        schema: { type: "string" },
+      },
+      {
+        name: "memberId",
+        in: "path",
+        required: false,
+        schema: { type: "string" },
+      },
+    ])
+  })
+
+  test("uses JSON Schema attached with withJsonSchema before falling back", () => {
+    const queryJson = {
+      type: "object",
+      properties: { page: { type: "integer" } },
+      required: ["page"],
+    }
+    const bodyJson = {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+    }
+    const responseJson = {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    }
+    const explicitJson = { type: "string" }
+    const attachedQuery = withJsonSchema(schema, queryJson)
+    const attachedBody = withJsonSchema(schema, bodyJson)
+    const attachedResponse = withJsonSchema(schema, responseJson)
+    const app = createApp()
+      .get(
+        "/attached",
+        validate(attachedQuery, { source: "query", stateKey: "query" }),
+        validate(attachedBody, { source: "body" }),
+        validateResponse(attachedResponse),
+        () => new Response("ok"),
+      )
+      .get(
+        "/attached-response-option",
+        validate(schema, { responseSchema: attachedResponse }),
+        () => new Response("ok"),
+      )
+      .get(
+        "/explicit-wins",
+        validate(withJsonSchema(schema, bodyJson), {
+          source: "query",
+          stateKey: "query",
+          jsonSchema: explicitJson,
+        }),
+        () => new Response("ok"),
+      )
+      .describe("/meta", {
+        requestBody: { schema: withJsonSchema(schema, bodyJson) },
+        responses: { "200": { schema: withJsonSchema(schema, responseJson) } },
+      })
+      .post("/meta", () => new Response("ok"))
+
+    const doc = generateOpenApi(app)
+    const attached = doc.paths["/attached"]!.get!
+    expect(attached.parameters).toEqual([
+      { name: "page", in: "query", required: true, schema: { type: "integer" } },
+    ])
+    expect(attached.requestBody).toEqual({
+      required: true,
+      content: { "application/json": { schema: bodyJson } },
+    })
+    expect(attached.responses["200"]).toEqual({
+      description: "OK",
+      content: { "application/json": { schema: responseJson } },
+    })
+
+    expect(
+      doc.paths["/attached-response-option"]!.get!.responses["200"]!.content,
+    ).toEqual({ "application/json": { schema: responseJson } })
+    expect(doc.paths["/explicit-wins"]!.get!.parameters).toEqual([
+      { name: "query", in: "query", schema: explicitJson, style: "deepObject", explode: true },
+    ])
+    expect(doc.paths["/meta"]!.post!.requestBody).toEqual({
+      required: true,
+      content: { "application/json": { schema: bodyJson } },
+    })
+    expect(doc.paths["/meta"]!.post!.responses["200"]).toEqual({
+      description: "OK",
+      content: { "application/json": { schema: responseJson } },
     })
   })
 

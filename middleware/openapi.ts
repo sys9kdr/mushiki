@@ -6,6 +6,7 @@ import type {
 import { resolveOperationMeta } from "./route-meta.ts"
 import type { StandardSchemaV1 } from "./validate.ts"
 import type {
+  PathParamInfo,
   ResponseValidationSchemaEntry,
   SchemaProperties,
   ValidationBuckets,
@@ -18,13 +19,14 @@ import {
   normalizeResponseMeta,
   openApiResponseStatusKey,
   operationIdFor,
-  pathParamNames,
+  pathParamDetails,
   pathTemplate,
   resolveRequestBody,
   resolveResponseSchema,
   FALLBACK_OBJECT_SCHEMA,
   schemaProperties,
   toJsonSchema,
+  validationJsonSchema,
 } from "./openapi-shared.ts"
 
 export type InspectableApp = {
@@ -151,7 +153,7 @@ export function generateOpenApi(
       options.pathPrefix,
       pathTemplate(inspection.path),
     )
-    const pathParams = pathParamNames(inspection.path)
+    const pathParams = pathParamDetails(inspection.path)
     const indexed = indexValidations(inspection.validations)
     const paramProperties = mergeValidationProperties(indexed.params)
     const derivedResponses = collectResponseValidationSchemas(
@@ -207,7 +209,7 @@ function buildOperation(
   inspection: RouteInspection,
   method: string,
   meta: RouteOperationMeta,
-  pathParams: readonly string[],
+  pathParams: readonly PathParamInfo[],
   indexed: ValidationBuckets,
   paramProperties: SchemaProperties,
   derivedResponses: ReadonlyMap<string, ResponseValidationSchemaEntry>,
@@ -216,19 +218,19 @@ function buildOperation(
   const parameters: OpenApiParameter[] = []
   const seen = new Set<string>()
 
-  for (const name of pathParams) {
+  for (const param of pathParams) {
     parameters.push({
-      name,
+      name: param.name,
       in: "path",
-      required: true,
-      schema: paramProperties.properties[name] ?? { type: "string" },
+      required: !param.optional,
+      schema: paramProperties.properties[param.name] ?? { type: "string" },
     })
-    seen.add(`path:${name}`)
+    seen.add(`path:${param.name}`)
   }
 
   for (const { source, location } of PARAMETER_LOCATIONS) {
     for (const validation of indexed[source]) {
-      const schema = validation.jsonSchema ?? FALLBACK_OBJECT_SCHEMA
+      const schema = validationJsonSchema(validation, FALLBACK_OBJECT_SCHEMA)
       const extracted = schemaProperties(schema)
       const names = Object.keys(extracted.properties)
       if (names.length === 0) {
@@ -314,6 +316,19 @@ function responseDescription(status: string): string {
   }
 }
 
+function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
+function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined
+}
+
 function buildResponses(
   inspection: RouteInspection,
   meta: RouteOperationMeta,
@@ -323,26 +338,31 @@ function buildResponses(
   const responses: Record<string, OpenApiResponse> = {}
   if (meta.responses !== undefined) {
     for (const [status, value] of Object.entries(meta.responses)) {
-      responses[openApiResponseStatusKey(status)] = normalizeResponseMeta(value)
+      setOwn(responses, openApiResponseStatusKey(status), normalizeResponseMeta(value))
     }
   }
 
   for (const [key, entry] of derived) {
-    const existing = responses[key]
+    const existing = getOwn(responses, key)
     if (existing?.content !== undefined) continue
     const content = {
       [entry.parse === "text" ? "text/plain" : "application/json"]: {
         schema: entry.jsonSchema ?? toJsonSchema(entry.schema, {}),
       },
     }
-    responses[key] = existing
-      ? { ...existing, content }
-      : { description: responseDescription(key), content }
+    setOwn(
+      responses,
+      key,
+      existing
+        ? { ...existing, content }
+        : { description: responseDescription(key), content },
+    )
   }
 
   const hasSuccess = Object.keys(responses).some(
     (status) => /^2\d\d$/.test(status) || status.toUpperCase() === "2XX",
   )
+  const existing200 = getOwn(responses, "200")
   if (!hasSuccess) {
     const response: OpenApiResponse = { description: "OK" }
     if (responseSchema !== undefined) {
@@ -352,29 +372,29 @@ function buildResponses(
         },
       }
     }
-    responses["200"] = response
-  } else if (responseSchema !== undefined && responses["200"] !== undefined && responses["200"]!.content === undefined) {
-    responses["200"] = {
-      ...responses["200"]!,
+    setOwn(responses, "200", response)
+  } else if (responseSchema !== undefined && existing200 !== undefined && existing200.content === undefined) {
+    setOwn(responses, "200", {
+      ...existing200,
       content: {
         "application/json": {
           schema: toJsonSchema(responseSchema, {}),
         },
       },
-    }
+    })
   }
 
   if (
     inspection.validations.length > 0 &&
-    responses["400"] === undefined &&
-    responses["422"] === undefined
+    getOwn(responses, "400") === undefined &&
+    getOwn(responses, "422") === undefined
   ) {
-    responses["400"] = {
+    setOwn(responses, "400", {
       description: "Validation failed",
       content: {
         "application/json": { schema: ERROR_ENVELOPE_SCHEMA },
       },
-    }
+    })
   }
   return responses
 }
