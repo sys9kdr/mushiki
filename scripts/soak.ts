@@ -229,9 +229,9 @@ async function gracefulScenario(): Promise<void> {
       ok = false
       detail = `health during shutdown was ${healthDuring.status}`
     }
-    if ((await fetch(`${base}/live`)).status !== 200) {
+    if ((await fetch(`${base}/live`)).status !== 503) {
       ok = false
-      detail = "server stopped before shutdown hook completed"
+      detail = "new requests were not rejected with 503 during shutdown hooks"
     }
     gate.resolve()
     await Promise.all([stop1, stop2])
