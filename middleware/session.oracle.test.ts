@@ -394,6 +394,43 @@ describe("session oracle", () => {
     expect(after.session.data.user).toBeUndefined()
   })
 
+  test("custom store records are isolated from handler mutation and save clones", async () => {
+    const issuer = session({ secret: SECRET, cookie: { secure: false } })
+    const first = await run(issuer, undefined, (s) => {
+      s.data.list = ["a"]
+    })
+    const cookie = pair(first.setCookie!)
+    const sharedData = { list: ["a"] }
+    let saved: SessionRecord | undefined
+    const store: SessionStore = {
+      get: () => ({ data: sharedData, expiresAt: Date.now() + 60_000 }),
+      set: (_id, record) => {
+        saved = record
+      },
+      destroy: () => {},
+    }
+    const mw = session({ secret: SECRET, store, cookie: { secure: false } })
+    const result = await run(mw, cookie, (s) => {
+      s.data.list.push("b")
+    })
+    expect(result.session.data.list).toEqual(["a", "b"])
+    expect(sharedData.list).toEqual(["a"])
+    expect(saved?.data).toEqual({ list: ["a", "b"] })
+    expect(saved?.data).not.toBe(result.session.data)
+  })
+
+  test("memory store isolates stored data from retained handler references", async () => {
+    const mw = session({ secret: SECRET, cookie: { secure: false } })
+    let retained: any
+    const first = await run(mw, undefined, (s) => {
+      retained = s.data
+      s.data.list = ["a"]
+    })
+    retained.list.push("b")
+    const second = await run(mw, pair(first.setCookie!))
+    expect(second.session.data.list).toEqual(["a"])
+  })
+
   test("cyclic session data survives reload; non-cloneable data errors clearly", async () => {
     const mw = session({ secret: SECRET, cookie: { secure: false } })
     const first = await run(mw, undefined, (s) => { s.data.self = s.data; s.data.x = 1 })

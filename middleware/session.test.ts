@@ -34,6 +34,16 @@ function cookiePair(res: Response): string {
   return header.split(";")[0]!
 }
 
+function makeCtx(cookie?: string): any {
+  return {
+    req: new Request("https://example.com/", {
+      headers: cookie ? { cookie } : undefined,
+    }),
+    params: {},
+    state: {},
+  }
+}
+
 describe("session", () => {
   test("login sets a signed cookie and the next request reads the data back", async () => {
     await withApp(sessionApp(), async (base) => {
@@ -90,6 +100,50 @@ describe("session", () => {
       const me = await fetch(base + "/me", { headers: { cookie } })
       expect(await me.json()).toEqual({ userId: null })
     })
+  })
+
+  test("sync store and sync handler return a Response without a Promise", async () => {
+    const mw = session<Data>({ secret: SECRET, cookie: { secure: false } })
+    const login = mw(makeCtx(), (ctx) => {
+      ctx!.state.session!.data.userId = "u1"
+      return new Response("ok")
+    })
+    expect(login).toBeInstanceOf(Response)
+    const cookie = cookiePair(login as Response)
+
+    const read = mw(makeCtx(cookie), (ctx) => {
+      return new Response(String(ctx!.state.session!.data.userId))
+    })
+    expect(read).toBeInstanceOf(Response)
+    expect(await (read as Response).text()).toBe("u1")
+
+    const pending = mw(makeCtx(cookie), async (ctx) => {
+      return new Response(String(ctx!.state.session!.data.userId))
+    })
+    expect(pending).toBeInstanceOf(Promise)
+    expect(await (await pending).text()).toBe("u1")
+  })
+
+  test("destroy applies synchronously for sync stores without await", async () => {
+    const mw = session<Data>({ secret: SECRET, cookie: { secure: false } })
+    const login = mw(makeCtx(), (ctx) => {
+      ctx!.state.session!.data.userId = "u1"
+      return new Response("ok")
+    })
+    const cookie = cookiePair(login as Response)
+
+    const logout = mw(makeCtx(cookie), (ctx) => {
+      void ctx!.state.session!.destroy()
+      return new Response("ok")
+    })
+    expect(logout).toBeInstanceOf(Response)
+    expect((logout as Response).headers.getSetCookie()[0]).toContain("Max-Age=0")
+
+    const read = mw(makeCtx(cookie), (ctx) => {
+      return new Response(String(ctx!.state.session!.data.userId ?? "none"))
+    })
+    expect(read).toBeInstanceOf(Response)
+    expect(await (read as Response).text()).toBe("none")
   })
 
   test("works together with csrf for cookie-authenticated POSTs", async () => {

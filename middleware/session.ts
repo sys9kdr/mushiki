@@ -1,4 +1,4 @@
-import type { Middleware } from "../index.ts"
+import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 import { getCookie, setCookie, type SetCookieOptions } from "./cookie.ts"
 
@@ -27,6 +27,16 @@ export type MemorySessionStoreOptions = {
   maxEntries?: number
 }
 
+// Internal capability for the default store: session() may read the stored
+// record without cloning (it clones the handler copy itself and compares
+// against the untouched stored record) and may hand its handler copy to set()
+// because set() clones synchronously before retaining it. Public get()/set()
+// still clone, so direct store users keep value semantics.
+type MemorySessionStoreInternals = {
+  peek: (id: string) => SessionRecord | undefined
+}
+const memoryStoreInternals = new WeakMap<SessionStore, MemorySessionStoreInternals>()
+
 export function memorySessionStore(options: MemorySessionStoreOptions = {}): SessionStore {
   if (options === null || typeof options !== "object") {
     throw new TypeError("memorySessionStore options must be an object")
@@ -45,17 +55,26 @@ export function memorySessionStore(options: MemorySessionStoreOptions = {}): Ses
     }
   }
 
-  return {
+  const peek = (id: string): SessionRecord | undefined => {
+    const record = records.get(id)
+    if (!record) return undefined
+    if (record.expiresAt <= Date.now()) {
+      records.delete(id)
+      return undefined
+    }
+    return record
+  }
+
+  const store: SessionStore = {
     get(id) {
-      const record = records.get(id)
+      const record = peek(id)
       if (!record) return undefined
-      if (record.expiresAt <= Date.now()) {
-        records.delete(id)
-        return undefined
-      }
       return { data: structuredClone(record.data), expiresAt: record.expiresAt }
     },
     set(id, record) {
+      // Clone before mutating the map so a non-cloneable value cannot trigger
+      // sweep/eviction side effects before failing.
+      const data = cloneSessionData(record.data)
       const now = Date.now()
       // Bound memory: abandoned sessions (ids are server-generated, but a
       // client can mint fresh ones at will) must not accumulate forever.
@@ -73,12 +92,14 @@ export function memorySessionStore(options: MemorySessionStoreOptions = {}): Ses
           for (const [oldId] of oldest) records.delete(oldId)
         }
       }
-      records.set(id, { data: structuredClone(record.data), expiresAt: record.expiresAt })
+      records.set(id, { data, expiresAt: record.expiresAt })
     },
     destroy(id) {
       records.delete(id)
     },
   }
+  memoryStoreInternals.set(store, { peek })
+  return store
 }
 
 export type Session<Data extends SessionData = SessionData> = {
@@ -206,6 +227,7 @@ export function session<Data extends SessionData = SessionData>(
   ) {
     throw new TypeError("session store must have get, set, and destroy functions")
   }
+  const memoryInternals = memoryStoreInternals.get(store)
 
   const cookieOptions: SetCookieOptions = {
     secure: options.cookie?.secure ?? true,
@@ -287,121 +309,245 @@ export function session<Data extends SessionData = SessionData>(
     return true
   }
 
-  return markSingleNext(async (ctx, next) => {
-    const now = Date.now()
-    // Mint a fresh id only when no valid cookie session is adopted (or
-    // regenerate() is called), avoiding random+encode on every verified hit.
-    let id = ""
-    let data = {} as Data
-    let isNew = true
-    let expiresAt = now + maxAge * 1000
-    let verifiedUnderOldSecret = false
+  type RequestState = {
+    now: number
+    id: string
+    data: Data
+    snapshot: Data
+    isNew: boolean
+    expiresAt: number
+    verifiedUnderOldSecret: boolean
+    destroyed: boolean
+    mustSave: boolean
+    regenerated: boolean
+  }
 
-    const cookieHeader = ctx.req.headers.get("cookie")
-    // Duplicate occurrences of the session cookie (e.g. a sibling
-    // subdomain tossing a Domain=parent cookie ahead of the host-only
-    // one) are ambiguous: adopt neither, start fresh. This blocks
-    // session fixation/hijack via cookie tossing at the cost of a
-    // fresh anonymous session while the duplicate persists.
-    const cookieValue = getCookie(cookieHeader, name)
-    if (cookieValue) {
-      const verified = verify(cookieValue)
-      if (verified && isTombstoned(verified.id)) {
-        await store.destroy(verified.id)
-      } else if (verified) {
-        const record = await store.get(verified.id)
-        if (record && record.expiresAt > now && isPlainRecord(record.data)) {
-          id = verified.id
-          data = structuredClone(record.data) as Data
-          expiresAt = record.expiresAt
-          isNew = false
-          verifiedUnderOldSecret = verified.secretIndex > 0
-        } else if (record) {
-          // Expired (or malformed) record: clean it up, start fresh.
-          await store.destroy(verified.id)
-        }
-      }
-    }
-    if (id === "") id = newSessionId()
+  const finishSaved = (st: RequestState, response: Response): Response => {
+    const issueCookie = st.isNew || st.regenerated || rolling || st.verifiedUnderOldSecret
+    if (!issueCookie) return response
+    return appendCookie(response, name, sign(st.id), {
+      ...cookieOptions,
+      maxAge: Math.max(0, Math.ceil((st.expiresAt - Date.now()) / 1000)),
+    })
+  }
 
-    const snapshot = cloneSessionData(data)
-    let destroyed = false
-    let mustSave = false
-    let regenerated = false
-
-    const sessionObject: Session<Data> = {
-      get id() {
-        return id
-      },
-      get isNew() {
-        return isNew
-      },
-      get data() {
-        return data
-      },
-      set data(value: Data) {
-        if (!isPlainRecord(value)) {
-          throw new TypeError("session data must be a plain object")
-        }
-        data = value
-      },
-      async regenerate() {
-        tombstone(id)
-        await store.destroy(id)
-        id = newSessionId()
-        isNew = true
-        destroyed = false
-        regenerated = true
-        mustSave = true
-        expiresAt = Date.now() + maxAge * 1000
-      },
-      async destroy() {
-        tombstone(id)
-        await store.destroy(id)
-        destroyed = true
-        mustSave = false
-        for (const key of Object.keys(data)) delete data[key]
-      },
-    }
-    ctx.state.session = sessionObject
-
-    const response = await next(ctx)
+  const finish = (st: RequestState, response: unknown): Response | Promise<Response> => {
     if (!(response instanceof Response)) {
       throw new TypeError("session downstream must return a Response")
     }
 
-    if (destroyed) {
+    if (st.destroyed) {
       return appendCookie(response, name, "", { ...cookieOptions, maxAge: 0 })
     }
 
-    const dirty = !deepEqual(data, snapshot)
     const shouldSave =
-      mustSave || dirty || (isNew ? saveUninitialized : rolling)
+      st.mustSave ||
+      (st.isNew ? saveUninitialized : rolling) ||
+      !deepEqual(st.data, st.snapshot)
     if (!shouldSave) {
       // Still migrate a cookie signed under a rotated-out secret.
-      if (verifiedUnderOldSecret) {
-        return appendCookie(response, name, sign(id), {
+      if (st.verifiedUnderOldSecret) {
+        return appendCookie(response, name, sign(st.id), {
           ...cookieOptions,
-          maxAge: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
+          maxAge: Math.max(0, Math.ceil((st.expiresAt - Date.now()) / 1000)),
         })
       }
       return response
     }
 
-    if (isTombstoned(id)) {
+    if (isTombstoned(st.id)) {
       // Invalidated by a concurrent regenerate()/destroy() while this
       // request was in flight: do not resurrect the id, clear the cookie.
       return appendCookie(response, name, "", { ...cookieOptions, maxAge: 0 })
     }
-    if (rolling && !isNew) expiresAt = Date.now() + maxAge * 1000
-    await store.set(id, { data: cloneSessionData(data), expiresAt })
+    if (rolling && !st.isNew) st.expiresAt = Date.now() + maxAge * 1000
+    const setResult = store.set(
+      st.id,
+      memoryInternals
+        ? { data: st.data, expiresAt: st.expiresAt }
+        : { data: cloneSessionData(st.data), expiresAt: st.expiresAt },
+    )
+    if (isThenable(setResult)) {
+      return Promise.resolve(setResult).then(() => finishSaved(st, response))
+    }
+    return finishSaved(st, response)
+  }
 
-    const issueCookie = isNew || regenerated || rolling || verifiedUnderOldSecret
-    if (!issueCookie) return response
-    return appendCookie(response, name, sign(id), {
-      ...cookieOptions,
-      maxAge: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
-    })
+  const proceed = (
+    st: RequestState,
+    ctx: Context<SessionState<Data>>,
+    next: Next<SessionState<Data>>,
+    snapshot: Data,
+  ): Response | Promise<Response> => {
+    st.snapshot = snapshot
+    const sessionObject: Session<Data> = {
+      get id() {
+        return st.id
+      },
+      get isNew() {
+        return st.isNew
+      },
+      get data() {
+        return st.data
+      },
+      set data(value: Data) {
+        if (!isPlainRecord(value)) {
+          throw new TypeError("session data must be a plain object")
+        }
+        st.data = value
+      },
+      regenerate() {
+        tombstone(st.id)
+        try {
+          const result = store.destroy(st.id)
+          if (isThenable(result)) {
+            return Promise.resolve(result).then(() => {
+              st.id = newSessionId()
+              st.isNew = true
+              st.destroyed = false
+              st.regenerated = true
+              st.mustSave = true
+              st.expiresAt = Date.now() + maxAge * 1000
+            })
+          }
+          st.id = newSessionId()
+          st.isNew = true
+          st.destroyed = false
+          st.regenerated = true
+          st.mustSave = true
+          st.expiresAt = Date.now() + maxAge * 1000
+          return Promise.resolve()
+        } catch (error) {
+          return Promise.reject(error)
+        }
+      },
+      destroy() {
+        tombstone(st.id)
+        try {
+          const result = store.destroy(st.id)
+          if (isThenable(result)) {
+            return Promise.resolve(result).then(() => {
+              st.destroyed = true
+              st.mustSave = false
+              for (const key of Object.keys(st.data)) delete st.data[key]
+            })
+          }
+          st.destroyed = true
+          st.mustSave = false
+          for (const key of Object.keys(st.data)) delete st.data[key]
+          return Promise.resolve()
+        } catch (error) {
+          return Promise.reject(error)
+        }
+      },
+    }
+    ctx.state.session = sessionObject
+    const response = next(ctx)
+    if (response instanceof Response) return finish(st, response)
+    if (isThenable(response)) return Promise.resolve(response).then((r) => finish(st, r))
+    return finish(st, response)
+  }
+
+  const finishFresh = (
+    st: RequestState,
+    ctx: Context<SessionState<Data>>,
+    next: Next<SessionState<Data>>,
+  ): Response | Promise<Response> => {
+    // Mint a fresh id only when no valid cookie session is adopted (or
+    // regenerate() is called), avoiding random+encode on every verified hit.
+    if (st.id === "") st.id = newSessionId()
+    return proceed(st, ctx, next, {} as Data)
+  }
+
+  const handleRecord = (
+    st: RequestState,
+    ctx: Context<SessionState<Data>>,
+    next: Next<SessionState<Data>>,
+    verifiedId: string,
+    secretIndex: number,
+    record: SessionRecord | undefined,
+  ): Response | Promise<Response> => {
+    if (record && record.expiresAt > st.now && isPlainRecord(record.data)) {
+      st.id = verifiedId
+      st.data = cloneSessionData(record.data) as Data
+      st.expiresAt = record.expiresAt
+      st.isNew = false
+      st.verifiedUnderOldSecret = secretIndex > 0
+      // The default store's internal record is untouched by the handler
+      // (which gets a clone), so it doubles as the dirty-check snapshot and
+      // saves one clone. Custom stores keep the defensive snapshot clone.
+      return proceed(
+        st,
+        ctx,
+        next,
+        memoryInternals ? (record.data as Data) : cloneSessionData(st.data),
+      )
+    }
+    if (record) {
+      // Expired (or malformed) record: clean it up, start fresh.
+      const result = store.destroy(verifiedId)
+      if (isThenable(result)) {
+        return Promise.resolve(result).then(() => finishFresh(st, ctx, next))
+      }
+    }
+    return finishFresh(st, ctx, next)
+  }
+
+  return markSingleNext((ctx, next) => {
+    const now = Date.now()
+    const st: RequestState = {
+      now,
+      id: "",
+      data: {} as Data,
+      snapshot: {} as Data,
+      isNew: true,
+      expiresAt: now + maxAge * 1000,
+      verifiedUnderOldSecret: false,
+      destroyed: false,
+      mustSave: false,
+      regenerated: false,
+    }
+    try {
+      const cookieHeader = ctx.req.headers.get("cookie")
+      // Duplicate occurrences of the session cookie (e.g. a sibling
+      // subdomain tossing a Domain=parent cookie ahead of the host-only
+      // one) are ambiguous: adopt neither, start fresh. This blocks
+      // session fixation/hijack via cookie tossing at the cost of a
+      // fresh anonymous session while the duplicate persists.
+      const cookieValue = getCookie(cookieHeader, name)
+      if (cookieValue) {
+        const verified = verify(cookieValue)
+        if (verified && isTombstoned(verified.id)) {
+          const result = store.destroy(verified.id)
+          if (isThenable(result)) {
+            return Promise.resolve(result).then(() => finishFresh(st, ctx, next))
+          }
+          return finishFresh(st, ctx, next)
+        }
+        if (verified) {
+          if (memoryInternals) {
+            return handleRecord(
+              st,
+              ctx,
+              next,
+              verified.id,
+              verified.secretIndex,
+              memoryInternals.peek(verified.id),
+            )
+          }
+          const record = store.get(verified.id)
+          if (isThenable(record)) {
+            return Promise.resolve(record).then((r) =>
+              handleRecord(st, ctx, next, verified.id, verified.secretIndex, r),
+            )
+          }
+          return handleRecord(st, ctx, next, verified.id, verified.secretIndex, record)
+        }
+      }
+      return finishFresh(st, ctx, next)
+    } catch (error) {
+      return Promise.reject(error)
+    }
   })
 }
 
@@ -477,6 +623,14 @@ function cloneSessionData<T>(data: T): T {
       "session data must be structured-cloneable (plain JSON-like values, no functions/class instances)",
     )
   }
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  )
 }
 
 function isPlainRecord(value: unknown): value is SessionData {
