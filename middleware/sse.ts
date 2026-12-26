@@ -29,10 +29,21 @@ export type SSEOptions = {
 export type SSEStream = {
   /** True once the stream has closed, disconnected, or failed. */
   readonly closed: boolean
-  /** Write one framed event. Returns false when the stream is no longer writable. */
+  /**
+   * Write one framed event immediately, without waiting for the consumer.
+   * Returns false when the stream is no longer writable.
+   */
   write: (event: SSEEvent | string) => boolean
+  /**
+   * Write one framed event and wait for the consumer to make room when the
+   * stream is backpressured. Resolves false when the stream closes or is
+   * aborted before the frame can be written.
+   */
+  writeAsync: (event: SSEEvent | string) => Promise<boolean>
   /** Write a comment frame (`: text`). Returns false when the stream is closed. */
   comment: (text: string) => boolean
+  /** Async variant of `comment()` that waits for backpressure to clear. */
+  commentAsync: (text: string) => Promise<boolean>
   /** End the stream and run cleanup once. Idempotent. */
   close: () => void
   /** Register a cleanup callback; runs exactly once, or immediately if already closed. */
@@ -98,6 +109,21 @@ export function sse<State = any>(
     let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
     const closeCallbacks = new Set<() => void>()
     if (options.onClose) closeCallbacks.add(options.onClose)
+    const pendingWrites: Array<{
+      bytes: Uint8Array
+      resolve: (written: boolean) => void
+    }> = []
+
+    const hasCapacity = () => {
+      const desired = controller.desiredSize
+      return desired !== null && desired > 0
+    }
+
+    const resolvePending = (written: boolean) => {
+      while (pendingWrites.length > 0) {
+        pendingWrites.shift()!.resolve(written)
+      }
+    }
 
     const runCallbacks = () => {
       if (closeCallbacks.size === 0) return
@@ -128,10 +154,42 @@ export function sse<State = any>(
           // Already closed/cancelled (e.g. a concurrent write failure).
         }
       }
+      resolvePending(false)
       runCallbacks()
     }
 
     const onAbort = () => terminate(true)
+
+    const encodeFrame = (event: SSEEvent | string): Uint8Array | null => {
+      const payload = typeof event === "string" ? { data: event } : event
+      try {
+        return encoder.encode(formatFrame(payload))
+      } catch {
+        return null
+      }
+    }
+
+    const enqueueFrame = (bytes: Uint8Array): boolean => {
+      try {
+        controller.enqueue(bytes)
+      } catch {
+        terminate(false)
+        return false
+      }
+      scheduleHeartbeat()
+      return true
+    }
+
+    const flushPending = () => {
+      while (!closed && pendingWrites.length > 0 && hasCapacity()) {
+        const pending = pendingWrites.shift()!
+        if (!enqueueFrame(pending.bytes)) {
+          pending.resolve(false)
+          return
+        }
+        pending.resolve(true)
+      }
+    }
 
     const stream: SSEStream = {
       get closed() {
@@ -139,24 +197,27 @@ export function sse<State = any>(
       },
       write(event) {
         if (closed) return false
-        const payload = typeof event === "string" ? { data: event } : event
-        let text: string
-        try {
-          text = formatFrame(payload)
-        } catch {
-          return false
+        const bytes = encodeFrame(event)
+        if (bytes === null) return false
+        return enqueueFrame(bytes)
+      },
+      async writeAsync(event) {
+        if (closed) return false
+        const bytes = encodeFrame(event)
+        if (bytes === null) return false
+        if (pendingWrites.length === 0 && hasCapacity()) {
+          return enqueueFrame(bytes)
         }
-        try {
-          controller.enqueue(encoder.encode(text))
-        } catch {
-          terminate(false)
-          return false
-        }
-        scheduleHeartbeat()
-        return true
+        return new Promise<boolean>((resolve) => {
+          pendingWrites.push({ bytes, resolve })
+          flushPending()
+        })
       },
       comment(text) {
         return stream.write({ comment: text })
+      },
+      commentAsync(text) {
+        return stream.writeAsync({ comment: text })
       },
       close() {
         terminate(true)
@@ -186,7 +247,13 @@ export function sse<State = any>(
       heartbeatTimer = setTimeout(() => {
         heartbeatTimer = undefined
         if (finished) return
-        stream.write({ comment: heartbeatComment })
+        // Skip heartbeats while the consumer is behind so a stalled client
+        // cannot grow the queue unboundedly; keep the timer armed instead.
+        if (hasCapacity()) {
+          stream.write({ comment: heartbeatComment })
+        } else {
+          scheduleHeartbeat()
+        }
       }, heartbeatMs)
       ;(heartbeatTimer as unknown as { unref?: () => void }).unref?.()
     }
@@ -194,6 +261,9 @@ export function sse<State = any>(
     const readable = new ReadableStream<Uint8Array>({
       start(streamController) {
         controller = streamController
+      },
+      pull() {
+        flushPending()
       },
       cancel() {
         terminate(false)
