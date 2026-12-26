@@ -75,21 +75,11 @@ type ValidateRequestStateMap = {
   body: "body"
 }
 
-type BodySchemaOf<S> = S extends StandardSchemaV1<any, any>
-  ? S
-  : S extends { readonly schema: infer Inner }
-    ? Inner extends StandardSchemaV1<any, any>
-      ? Inner
-      : never
-    : never
-
 type SourceSchemaOf<O, K extends keyof ValidateRequestStateMap> =
   K extends keyof O
-    ? K extends "body"
-      ? BodySchemaOf<NonNullable<O[K]>>
-      : NonNullable<O[K]> extends StandardSchemaV1<any, any>
-        ? NonNullable<O[K]>
-        : never
+    ? NonNullable<O[K]> extends StandardSchemaV1<any, any>
+      ? NonNullable<O[K]>
+      : never
     : never
 
 type ValidateRequestSourcesState<O> = {
@@ -100,14 +90,20 @@ type ValidateRequestSourcesState<O> = {
     : ValidateRequestStateMap[K]]?: OutputOf<SourceSchemaOf<O, K>>
 }
 
-type HasRawBody<O> = O extends { raw: true }
-  ? true
-  : O extends { body: { readonly raw: true } }
+type HasRawBody<O> = "raw" extends keyof O
+  ? [true] extends [O["raw"]]
     ? true
     : false
+  : false
 
 type WithRawBody<State, O> = HasRawBody<O> extends true
-  ? State & { rawBody?: Uint8Array }
+  ? {
+      [K in keyof State | "rawBody"]?: K extends "rawBody"
+        ? Uint8Array
+        : K extends keyof State
+          ? State[K]
+          : never
+    }
   : State
 
 /** Typed middleware state contributed by `validateRequest()` (provided sources only). */
