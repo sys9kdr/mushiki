@@ -16,7 +16,8 @@ which belongs to an unrelated project.
   consumers resolve the sibling `.d.ts` files. `dist/` is gitignored.
 - **Exports are explicit.** `package.json#exports` enumerates the root `.`,
   `./tiny` (minimal core), `./package.json`, each public middleware subpath
-  (`./cors`, `./helmet`, `./rate-limit`, ...), and the JSX/SSR runtime (`./jsx`,
+  (`./cors`, `./helmet`, `./rate-limit`, `./jwt`, ... — 52 explicit subpaths
+  plus the root), and the JSX/SSR runtime (`./jsx`,
   `./jsx/jsx-runtime`, `./jsx/jsx-dev-runtime`). `./tiny` maps `types` to
   `dist/tiny.d.ts` and `bun`/`default` to `tiny.ts`; each middleware subpath
   maps `types` to `dist/middleware/<name>.d.ts` and `bun`/`default` to
@@ -49,8 +50,8 @@ temporary project it:
 2. installs the tarball with `npm install` and fails on peer-dependency warnings
    or if `typescript` is installed;
 3. typechecks a fixture under TypeScript `nodenext` importing the root, the
-   tiny entry, every middleware subpath, the JSX runtime subpaths, and
-   `mushiki/package.json`;
+   tiny entry, every middleware subpath (including `mushiki/jwt`), the JSX
+   runtime subpaths, and `mushiki/package.json`;
 4. runs hello-world and JSX transform smoke tests under Bun;
 5. confirms an unlisted subpath (e.g. `mushiki/internal`) fails to
    resolve in both TypeScript and Bun.
