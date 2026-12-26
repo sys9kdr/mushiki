@@ -339,6 +339,28 @@ describe("mushiki/client", () => {
     expect(calls[2]!.url).toBe("https://api.test/health")
   })
 
+  test("brands defineClientRoutes maps for runtime discrimination", async () => {
+    const input = { baseUrl: { get: {} } } as any
+    const routes = defineClientRoutes(input)
+    expect(routes).toBe(input)
+    expect(Object.keys(routes)).toEqual(["baseUrl"])
+    const symbols = Object.getOwnPropertySymbols(routes)
+    expect(symbols.length).toBe(1)
+    expect(Object.getOwnPropertyDescriptor(routes, symbols[0]!)?.enumerable).toBe(false)
+    expect(defineClientRoutes(routes)).toBe(routes)
+    expect(Object.getOwnPropertySymbols(routes).length).toBe(1)
+
+    const { calls, fetchImpl } = captureFetch()
+    const direct = createClient(routes)
+    expect(typeof direct.get).toBe("function")
+    const positional = createClient(routes, {
+      baseUrl: "https://api.test",
+      fetch: fetchImpl,
+    })
+    await positional.get("/health")
+    expect(calls[0]!.url).toBe("https://api.test/health")
+  })
+
   test("rejects invalid options and request option values", () => {
     expect(() => createClient(null as any)).toThrow(TypeError)
     expect(() => createClient({ baseUrl: 1 as any })).toThrow(/baseUrl must be a string/)

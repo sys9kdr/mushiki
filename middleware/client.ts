@@ -208,10 +208,17 @@ export type HandlerResponseBody<H> = H extends (...args: any[]) => infer R
     ? T
     : never
 
-/** Identity helper for declaring a phantom client route map. */
-export function defineClientRoutes<const Routes extends ClientRoutes>(
+const CLIENT_ROUTES_BRAND = Symbol.for("mushiki.routes")
+
+/**
+ * Identity helper for declaring a phantom client route map. The returned map
+ * is the same object and type, tagged with a non-enumerable symbol brand so
+ * runtime route-map/options discrimination is unambiguous.
+ */
+export const defineClientRoutes = <const Routes extends ClientRoutes>(
   routes: Routes,
-): Routes {
+): Routes => {
+  Object.defineProperty(routes, CLIENT_ROUTES_BRAND, { value: true })
   return routes
 }
 
@@ -598,14 +605,21 @@ function fail(message: string): never {
   throw new TypeError(message)
 }
 
-const CLIENT_OPTION_KEYS = new Set([
+const CLIENT_OPTION_KEYS = [
   "baseUrl",
   "fetch",
   "headers",
   "credentials",
   "throwOnError",
   "routes",
-])
+] as const satisfies readonly (keyof ClientOptions)[]
+
+type _ExpectTrue<T extends true> = T
+type _ClientOptionKeysCovered = _ExpectTrue<
+  Exclude<keyof ClientOptions, (typeof CLIENT_OPTION_KEYS)[number]> extends never
+    ? true
+    : false
+>
 
 export function createClient<Source extends ClientRouteSource = {}>(
   options?: Omit<ClientOptions, "routes"> & { routes?: Source },
@@ -621,32 +635,78 @@ export function createClient(
   let options: ClientOptions
   if (maybeOptions !== undefined) {
     if (!isObj(optionsOrRoutes)) fail("createClient routes must be an object")
+    if (!isObj(maybeOptions)) fail("client options must be an object")
     options = maybeOptions
   } else if (optionsOrRoutes === undefined) {
     options = {}
   } else if (isObj(optionsOrRoutes)) {
-    const candidate = optionsOrRoutes as ClientOptions
-    options = Object.keys(candidate).some((key) => CLIENT_OPTION_KEYS.has(key))
-      ? candidate
-      : {}
+    options = (optionsOrRoutes as any)[CLIENT_ROUTES_BRAND]
+      ? {}
+      : Object.keys(optionsOrRoutes).some((key) =>
+            (CLIENT_OPTION_KEYS as readonly string[]).includes(key),
+          )
+        ? (optionsOrRoutes as ClientOptions)
+        : {}
   } else {
     fail("createClient options must be an object")
   }
   return buildClient(options)
 }
 
+const REQUEST_INIT_KEYS = [
+  "signal",
+  "mode",
+  "redirect",
+  "cache",
+  "referrer",
+  "referrerPolicy",
+  "integrity",
+  "keepalive",
+] as const satisfies readonly (keyof ClientRequestOptions)[]
+
+const RESPONSE_PARSE_MODES = [
+  "json",
+  "text",
+  "blob",
+  "arrayBuffer",
+] as const satisfies readonly Exclude<ParseMode, "raw">[]
+
 function buildClient(options: ClientOptions): Client<any> {
-  if (!isObj(options)) fail("client options must be an object")
-  const baseUrl = options.baseUrl ?? "http://localhost"
-  if (typeof baseUrl !== "string") {
+  const rawBaseUrl = options.baseUrl ?? "http://localhost"
+  if (typeof rawBaseUrl !== "string") {
     fail("client baseUrl must be a string")
+  }
+  const baseUrl = rawBaseUrl.trim()
+  let basePrefix = ""
+  let baseQuery = ""
+  let baseHash = ""
+  if (baseUrl !== "") {
+    if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(baseUrl)) {
+      const url = new URL(baseUrl)
+      const basePath = url.pathname === "/" ? "" : url.pathname.replace(/\/+$/, "")
+      const auth =
+        url.username || url.password
+          ? `${url.username}${url.password ? `:${url.password}` : ""}@`
+          : ""
+      basePrefix = `${url.protocol}//${auth}${url.host}${basePath}`
+      baseQuery = url.search.slice(1)
+      baseHash = url.hash
+    } else {
+      const hashIndex = baseUrl.indexOf("#")
+      baseHash = hashIndex === -1 ? "" : baseUrl.slice(hashIndex)
+      const [basePathPart, query = ""] = (
+        hashIndex === -1 ? baseUrl : baseUrl.slice(0, hashIndex)
+      ).split("?", 2)
+      basePrefix = basePathPart === "/" ? "" : basePathPart!.replace(/\/+$/, "")
+      baseQuery = query
+    }
   }
   if (options.fetch !== undefined && typeof options.fetch !== "function") {
     fail("client fetch must be a function")
   }
   const fetchImpl: FetchLike =
     options.fetch ?? ((input, init) => fetch(input, init))
-  const defaultHeaders = options.headers
+  const defaultHeaders = new Headers(options.headers)
   const defaultThrowOnError = options.throwOnError ?? true
   if (typeof defaultThrowOnError !== "boolean") {
     fail("client throwOnError must be a boolean")
@@ -662,7 +722,8 @@ function buildClient(options: ClientOptions): Client<any> {
         `client path must not contain a hash`,
       )
     }
-    for (const segment of path.split("/")) {
+    const segments = path.split("/")
+    for (const segment of segments) {
       if (segment.includes("?") && !/^:[^/?]+\?$/.test(segment)) {
         fail(
           `client path must not contain a query`,
@@ -675,9 +736,10 @@ function buildClient(options: ClientOptions): Client<any> {
     const opts = (requestOptions ?? {}) as ClientRequestOptions<any, any, any, any> & {
       lastEventId?: unknown
     }
-    const urlPath = substitutePath(path, opts.params)
+    const urlPath = substitutePath(segments, opts.params)
     const query = buildQuery(opts.query)
-    const url = joinBaseUrl(baseUrl, urlPath, query)
+    const fullQuery = baseQuery && query ? `${baseQuery}&${query}` : baseQuery || query
+    const url = `${basePrefix}${urlPath}${fullQuery ? `?${fullQuery}` : ""}${baseHash}`
     const headers = mergeHeaders(defaultHeaders, opts.headers)
     let body: Bun.BodyInit | undefined
     if (opts.body !== undefined) {
@@ -690,16 +752,7 @@ function buildClient(options: ClientOptions): Client<any> {
     if (body !== undefined) init.body = body
     const resolvedCredentials = opts.credentials ?? credentials
     if (resolvedCredentials !== undefined) init.credentials = resolvedCredentials
-    for (const key of [
-      "signal",
-      "mode",
-      "redirect",
-      "cache",
-      "referrer",
-      "referrerPolicy",
-      "integrity",
-      "keepalive",
-    ] as const) {
+    for (const key of REQUEST_INIT_KEYS) {
       if (opts[key] !== undefined) (init as any)[key] = opts[key]
     }
     return { url, init, opts }
@@ -761,7 +814,7 @@ function buildClient(options: ClientOptions): Client<any> {
   const client: Record<string, any> = {
     call(method: string, path: string, ...rest: unknown[]) {
       const normalized = typeof method === "string" ? method.toUpperCase() : ""
-      if (!METHODS.includes(normalized)) {
+      if (!(METHODS as readonly string[]).includes(normalized)) {
         fail(
           `client method must be one of ${METHODS.join(", ")}`,
         )
@@ -782,14 +835,25 @@ function buildClient(options: ClientOptions): Client<any> {
   return client as unknown as Client<any>
 }
 
-const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+const METHODS = [
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS",
+] as const satisfies readonly Uppercase<ClientMethod>[]
 
-function substitutePath(path: string, params: unknown): string {
-  if (params !== undefined && params !== null && !isObj(params)) {
+type _MethodsCovered = _ExpectTrue<
+  Exclude<Uppercase<ClientMethod>, (typeof METHODS)[number]> extends never ? true : false
+>
+
+function substitutePath(segments: readonly string[], params: unknown): string {
+  if (params != null && !isObj(params)) {
     fail("client path params must be an object")
   }
   const values = (params ?? {}) as Record<string, unknown>
-  const segments = path.split("/")
   const output: string[] = []
   const names = new Set<string>()
   for (const segment of segments) {
@@ -808,7 +872,7 @@ function substitutePath(path: string, params: unknown): string {
     }
     names.add(name)
     const value = Object.hasOwn(values, name) ? values[name] : undefined
-    if (value === undefined || value === null) {
+    if (value == null) {
       if (optional) continue
       fail(`missing path parameter "${name}"`)
     }
@@ -828,12 +892,11 @@ function substitutePath(path: string, params: unknown): string {
       fail(`unexpected path parameter "${key}"`)
     }
   }
-  const result = output.join("/")
-  return result === "" ? "/" : result
+  return output.join("/") || "/"
 }
 
 function buildQuery(query: unknown): string {
-  if (query === undefined || query === null) return ""
+  if (query == null) return ""
   if (query instanceof URLSearchParams) return query.toString()
   if (typeof query === "string") {
     return query.startsWith("?") ? query.slice(1) : query
@@ -844,7 +907,7 @@ function buildQuery(query: unknown): string {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query as Record<string, unknown>)) {
     for (const item of Array.isArray(value) ? value : [value]) {
-      if (item !== undefined && item !== null) {
+      if (item != null) {
         params.append(key, serializeQueryValue(item))
       }
     }
@@ -865,35 +928,9 @@ function serializeQueryValue(value: unknown): string {
   fail("unsupported query value")
 }
 
-function joinBaseUrl(baseUrl: string, path: string, query: string): string {
-  const base = baseUrl.trim()
-  if (base === "") return query ? `${path}?${query}` : path
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(base)) {
-    const url = new URL(base)
-    const basePath = url.pathname === "/" ? "" : url.pathname.replace(/\/+$/, "")
-    const baseQuery = url.search.slice(1)
-    const fullQuery = baseQuery && query ? `${baseQuery}&${query}` : baseQuery || query
-    const auth =
-      url.username || url.password
-        ? `${url.username}${url.password ? `:${url.password}` : ""}@`
-        : ""
-    return `${url.protocol}//${auth}${url.host}${basePath}${path}${
-      fullQuery ? `?${fullQuery}` : ""
-    }${url.hash}`
-  }
-  const hashIndex = base.indexOf("#")
-  const hash = hashIndex === -1 ? "" : base.slice(hashIndex)
-  const [basePathPart, baseQuery = ""] = (
-    hashIndex === -1 ? base : base.slice(0, hashIndex)
-  ).split("?", 2)
-  const normalizedBase = basePathPart === "/" ? "" : basePathPart!.replace(/\/+$/, "")
-  const fullQuery = baseQuery && query ? `${baseQuery}&${query}` : baseQuery || query
-  return `${normalizedBase}${path}${fullQuery ? `?${fullQuery}` : ""}${hash}`
-}
-
-function mergeHeaders(base: Bun.HeadersInit | undefined, extra: unknown): Headers {
+function mergeHeaders(base: Headers, extra: unknown): Headers {
   const headers = new Headers(base)
-  if (extra === undefined || extra === null) return headers
+  if (extra == null) return headers
   if (extra instanceof Headers) {
     extra.forEach((value, key) => headers.set(key, value))
     return headers
@@ -908,10 +945,10 @@ function mergeHeaders(base: Bun.HeadersInit | undefined, extra: unknown): Header
   }
   if (!isObj(extra)) fail("client headers must be HeadersInit or an object")
   for (const [key, value] of Object.entries(extra)) {
-    if (value === undefined || value === null) continue
+    if (value == null) continue
     headers.delete(key)
     for (const item of Array.isArray(value) ? value : [value]) {
-      if (item !== undefined && item !== null) headers.append(key, String(item))
+      if (item != null) headers.append(key, String(item))
     }
   }
   return headers
@@ -1089,7 +1126,7 @@ export async function parseResponse(
   mode: ParseMode,
 ): Promise<unknown> {
   if (mode === "raw") return response
-  if (!["json", "text", "blob", "arrayBuffer"].includes(mode)) {
+  if (!(RESPONSE_PARSE_MODES as readonly string[]).includes(mode)) {
     fail("unsupported client parse mode")
   }
   return (response as any)[mode]()

@@ -74,15 +74,38 @@ export function Suspense(props: SuspenseProps): Renderable {
 
 export type StyleObject = Record<string, string | number | boolean | null | undefined>
 
-export interface HTMLAttributes {
-  children?: Renderable
+interface BaseHTMLAttributes {
   class?: string
   className?: string
   style?: string | StyleObject
-  dangerouslySetInnerHTML?: { __html: string }
   key?: Key | null
   [attribute: string]: unknown
 }
+
+export interface HTMLAttributes extends BaseHTMLAttributes {
+  children?: Renderable
+  dangerouslySetInnerHTML?: { __html: string }
+}
+
+export interface VoidHTMLAttributes extends BaseHTMLAttributes {
+  children?: never
+  dangerouslySetInnerHTML?: never
+}
+
+/**
+ * Known non-void HTML elements: either normal children or
+ * `dangerouslySetInnerHTML`, never both. Custom elements and unknown tags fall
+ * back to the permissive `HTMLAttributes` index signature.
+ */
+type IntrinsicHTMLAttributes =
+  | (BaseHTMLAttributes & {
+      children?: Renderable
+      dangerouslySetInnerHTML?: never
+    })
+  | (BaseHTMLAttributes & {
+      children?: never
+      dangerouslySetInnerHTML: { __html: string }
+    })
 
 export namespace JSX {
   export type Element = JsxElement
@@ -94,6 +117,120 @@ export namespace JSX {
     key?: Key | null
   }
   export interface IntrinsicElements {
+    a: IntrinsicHTMLAttributes
+    abbr: IntrinsicHTMLAttributes
+    address: IntrinsicHTMLAttributes
+    area: VoidHTMLAttributes
+    article: IntrinsicHTMLAttributes
+    aside: IntrinsicHTMLAttributes
+    audio: IntrinsicHTMLAttributes
+    b: IntrinsicHTMLAttributes
+    base: VoidHTMLAttributes
+    bdi: IntrinsicHTMLAttributes
+    bdo: IntrinsicHTMLAttributes
+    blockquote: IntrinsicHTMLAttributes
+    body: IntrinsicHTMLAttributes
+    br: VoidHTMLAttributes
+    button: IntrinsicHTMLAttributes
+    canvas: IntrinsicHTMLAttributes
+    caption: IntrinsicHTMLAttributes
+    cite: IntrinsicHTMLAttributes
+    code: IntrinsicHTMLAttributes
+    col: VoidHTMLAttributes
+    colgroup: IntrinsicHTMLAttributes
+    data: IntrinsicHTMLAttributes
+    datalist: IntrinsicHTMLAttributes
+    dd: IntrinsicHTMLAttributes
+    del: IntrinsicHTMLAttributes
+    details: IntrinsicHTMLAttributes
+    dfn: IntrinsicHTMLAttributes
+    dialog: IntrinsicHTMLAttributes
+    div: IntrinsicHTMLAttributes
+    dl: IntrinsicHTMLAttributes
+    dt: IntrinsicHTMLAttributes
+    em: IntrinsicHTMLAttributes
+    embed: VoidHTMLAttributes
+    fieldset: IntrinsicHTMLAttributes
+    figcaption: IntrinsicHTMLAttributes
+    figure: IntrinsicHTMLAttributes
+    footer: IntrinsicHTMLAttributes
+    form: IntrinsicHTMLAttributes
+    h1: IntrinsicHTMLAttributes
+    h2: IntrinsicHTMLAttributes
+    h3: IntrinsicHTMLAttributes
+    h4: IntrinsicHTMLAttributes
+    h5: IntrinsicHTMLAttributes
+    h6: IntrinsicHTMLAttributes
+    head: IntrinsicHTMLAttributes
+    header: IntrinsicHTMLAttributes
+    hgroup: IntrinsicHTMLAttributes
+    hr: VoidHTMLAttributes
+    html: IntrinsicHTMLAttributes
+    i: IntrinsicHTMLAttributes
+    iframe: IntrinsicHTMLAttributes
+    img: VoidHTMLAttributes
+    input: VoidHTMLAttributes
+    ins: IntrinsicHTMLAttributes
+    kbd: IntrinsicHTMLAttributes
+    keygen: VoidHTMLAttributes
+    label: IntrinsicHTMLAttributes
+    legend: IntrinsicHTMLAttributes
+    li: IntrinsicHTMLAttributes
+    link: VoidHTMLAttributes
+    main: IntrinsicHTMLAttributes
+    map: IntrinsicHTMLAttributes
+    mark: IntrinsicHTMLAttributes
+    menu: IntrinsicHTMLAttributes
+    meta: VoidHTMLAttributes
+    meter: IntrinsicHTMLAttributes
+    nav: IntrinsicHTMLAttributes
+    noscript: IntrinsicHTMLAttributes
+    object: IntrinsicHTMLAttributes
+    ol: IntrinsicHTMLAttributes
+    optgroup: IntrinsicHTMLAttributes
+    option: IntrinsicHTMLAttributes
+    output: IntrinsicHTMLAttributes
+    p: IntrinsicHTMLAttributes
+    param: VoidHTMLAttributes
+    picture: IntrinsicHTMLAttributes
+    pre: IntrinsicHTMLAttributes
+    progress: IntrinsicHTMLAttributes
+    q: IntrinsicHTMLAttributes
+    rp: IntrinsicHTMLAttributes
+    rt: IntrinsicHTMLAttributes
+    ruby: IntrinsicHTMLAttributes
+    s: IntrinsicHTMLAttributes
+    samp: IntrinsicHTMLAttributes
+    script: IntrinsicHTMLAttributes
+    search: IntrinsicHTMLAttributes
+    section: IntrinsicHTMLAttributes
+    select: IntrinsicHTMLAttributes
+    slot: IntrinsicHTMLAttributes
+    small: IntrinsicHTMLAttributes
+    source: VoidHTMLAttributes
+    span: IntrinsicHTMLAttributes
+    strong: IntrinsicHTMLAttributes
+    style: IntrinsicHTMLAttributes
+    sub: IntrinsicHTMLAttributes
+    summary: IntrinsicHTMLAttributes
+    sup: IntrinsicHTMLAttributes
+    table: IntrinsicHTMLAttributes
+    tbody: IntrinsicHTMLAttributes
+    td: IntrinsicHTMLAttributes
+    template: IntrinsicHTMLAttributes
+    textarea: IntrinsicHTMLAttributes
+    tfoot: IntrinsicHTMLAttributes
+    th: IntrinsicHTMLAttributes
+    thead: IntrinsicHTMLAttributes
+    time: IntrinsicHTMLAttributes
+    title: IntrinsicHTMLAttributes
+    tr: IntrinsicHTMLAttributes
+    track: VoidHTMLAttributes
+    u: IntrinsicHTMLAttributes
+    ul: IntrinsicHTMLAttributes
+    var: IntrinsicHTMLAttributes
+    video: IntrinsicHTMLAttributes
+    wbr: VoidHTMLAttributes
     [tagName: string]: HTMLAttributes
   }
 }
