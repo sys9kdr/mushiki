@@ -49,6 +49,18 @@ export type TestClientOptions = Omit<ClientOptions, "fetch" | "routes"> & {
   followRedirects?: boolean | number | FollowRedirectsOptions
 }
 
+/** Test client returned by `createTestClient()`/`testClient()`. */
+export type TestClient<
+  Routes extends ClientRoutes = {},
+  Cookies extends TestClientOptions["cookies"] = boolean | CookieJar | undefined,
+> = Client<Routes> & TestClientCookieAccess<Cookies>
+
+type TestClientCookieAccess<Cookies> = [Cookies] extends [false]
+  ? { readonly cookies?: undefined; readonly jar?: undefined }
+  : [Cookies] extends [true | CookieJar | undefined]
+    ? { readonly cookies: CookieJar; readonly jar: CookieJar }
+    : { readonly cookies?: CookieJar; readonly jar?: CookieJar }
+
 type StoredCookie = {
   name: string
   value: string
@@ -254,7 +266,7 @@ export class CookieJar {
     const url = safeUrl(options.url ?? "http://localhost/")
     const domain = (options.domain ?? url.hostname).replace(/^\./, "").toLowerCase()
     const hostOnly = options.domain === undefined
-    const path = options.path ?? "/"
+    const path = options.path ?? defaultCookiePath(url.pathname)
     const expiresAt =
       options.maxAge !== undefined
         ? options.maxAge <= 0
@@ -426,22 +438,59 @@ function wrapTestFetch(
   }
 }
 
+type CookieOptionOf<Options> = "cookies" extends keyof Options
+  ? Options extends { cookies?: infer Cookies }
+    ? Cookies
+    : TestClientOptions["cookies"]
+  : undefined
+
 export function createTestClient<
   AppLike extends TestableApp,
   Routes extends ClientRoutes = never,
+  Options extends TestClientOptions = {},
 >(
   app: AppLike,
-  options?: TestClientOptions & { routes?: Routes },
-): Client<[Routes] extends [never] ? RoutesOf<AppLike> : Routes>
+  options?: Options & { routes?: Routes },
+): TestClient<
+  [Routes] extends [never] ? RoutesOf<AppLike> : Routes,
+  CookieOptionOf<Options>
+>
+export function createTestClient<Routes extends ClientRoutes = {}>(
+  app: TestableApp,
+  options: TestClientOptions & { cookies: false; routes?: Routes },
+): TestClient<Routes, false>
+export function createTestClient<Routes extends ClientRoutes = {}>(
+  app: TestableApp,
+  options: TestClientOptions & { cookies: CookieJar; routes?: Routes },
+): TestClient<Routes, CookieJar>
+export function createTestClient<Routes extends ClientRoutes = {}>(
+  app: TestableApp,
+  options?: TestClientOptions & { cookies?: true | undefined; routes?: Routes },
+): TestClient<Routes, true>
 export function createTestClient<Routes extends ClientRoutes = {}>(
   app: TestableApp,
   options?: TestClientOptions & { routes?: Routes },
-): Client<Routes>
+): TestClient<Routes, boolean | CookieJar | undefined>
+export function createTestClient<Routes extends ClientRoutes>(
+  app: TestableApp,
+  routes: Routes,
+  options: TestClientOptions & { cookies: false },
+): TestClient<Routes, false>
+export function createTestClient<Routes extends ClientRoutes>(
+  app: TestableApp,
+  routes: Routes,
+  options: TestClientOptions & { cookies: CookieJar },
+): TestClient<Routes, CookieJar>
+export function createTestClient<Routes extends ClientRoutes>(
+  app: TestableApp,
+  routes: Routes,
+  options?: TestClientOptions & { cookies?: true | undefined },
+): TestClient<Routes, true>
 export function createTestClient<Routes extends ClientRoutes>(
   app: TestableApp,
   routes: Routes,
   options?: TestClientOptions,
-): Client<Routes>
+): TestClient<Routes, boolean | CookieJar | undefined>
 export function createTestClient(
   app: TestableApp,
   optionsOrRoutes?: (TestClientOptions & { routes?: ClientRoutes }) | ClientRoutes,
@@ -470,6 +519,7 @@ export function createTestClient(
     ) {
       throw new TypeError("createTestClient options must be an object")
     }
+    validateTestClientOptions(maybeOptions)
     options = maybeOptions
   } else if (optionsOrRoutes === undefined || optionsOrRoutes === null) {
     options = {}
@@ -478,6 +528,7 @@ export function createTestClient(
   } else if (hasClientRoutesBrand(optionsOrRoutes) || looksLikeRoutes(optionsOrRoutes)) {
     options = {}
   } else {
+    validateTestClientOptions(optionsOrRoutes)
     options = optionsOrRoutes as TestClientOptions
   }
   const jar = resolveJar(options.cookies)
@@ -489,8 +540,14 @@ export function createTestClient(
     jar !== undefined || maxHops > 0
       ? wrapTestFetch(baseFetch, jar, maxHops)
       : baseFetch
+  const {
+    cookies: _cookies,
+    followRedirects: _followRedirects,
+    fetch: _fetch,
+    ...baseOptions
+  } = options
   const clientOptions: ClientOptions = {
-    ...options,
+    ...baseOptions,
     fetch: fetchImpl,
   }
   if (optionsOrRoutes !== undefined && maybeOptions !== undefined) {
@@ -507,19 +564,50 @@ export function createTestClient(
 export function testClient<
   AppLike extends TestableApp,
   Routes extends ClientRoutes = never,
+  Options extends TestClientOptions = {},
 >(
   app: AppLike,
-  options?: TestClientOptions & { routes?: Routes },
-): Client<[Routes] extends [never] ? RoutesOf<AppLike> : Routes>
+  options?: Options & { routes?: Routes },
+): TestClient<
+  [Routes] extends [never] ? RoutesOf<AppLike> : Routes,
+  CookieOptionOf<Options>
+>
+export function testClient<Routes extends ClientRoutes = {}>(
+  app: TestableApp,
+  options: TestClientOptions & { cookies: false; routes?: Routes },
+): TestClient<Routes, false>
+export function testClient<Routes extends ClientRoutes = {}>(
+  app: TestableApp,
+  options: TestClientOptions & { cookies: CookieJar; routes?: Routes },
+): TestClient<Routes, CookieJar>
+export function testClient<Routes extends ClientRoutes = {}>(
+  app: TestableApp,
+  options?: TestClientOptions & { cookies?: true | undefined; routes?: Routes },
+): TestClient<Routes, true>
 export function testClient<Routes extends ClientRoutes = {}>(
   app: TestableApp,
   options?: TestClientOptions & { routes?: Routes },
-): Client<Routes>
+): TestClient<Routes, boolean | CookieJar | undefined>
+export function testClient<Routes extends ClientRoutes>(
+  app: TestableApp,
+  routes: Routes,
+  options: TestClientOptions & { cookies: false },
+): TestClient<Routes, false>
+export function testClient<Routes extends ClientRoutes>(
+  app: TestableApp,
+  routes: Routes,
+  options: TestClientOptions & { cookies: CookieJar },
+): TestClient<Routes, CookieJar>
+export function testClient<Routes extends ClientRoutes>(
+  app: TestableApp,
+  routes: Routes,
+  options?: TestClientOptions & { cookies?: true | undefined },
+): TestClient<Routes, true>
 export function testClient<Routes extends ClientRoutes>(
   app: TestableApp,
   routes: Routes,
   options?: TestClientOptions,
-): Client<Routes>
+): TestClient<Routes, boolean | CookieJar | undefined>
 export function testClient(
   app: TestableApp,
   optionsOrRoutes?: (TestClientOptions & { routes?: ClientRoutes }) | ClientRoutes,
@@ -535,4 +623,30 @@ function looksLikeRoutes(value: object): boolean {
   const keys = Object.keys(value)
   if (keys.length === 0) return false
   return keys.every((key) => key.startsWith("/"))
+}
+
+const TEST_CLIENT_OPTION_KEYS = [
+  "baseUrl",
+  "fetch",
+  "headers",
+  "credentials",
+  "throwOnError",
+  "routes",
+  "cookies",
+  "followRedirects",
+] as const satisfies readonly (keyof TestClientOptions | "routes")[]
+
+type _ExpectTrue<T extends true> = T
+type _TestClientOptionKeysCovered = _ExpectTrue<
+  Exclude<keyof TestClientOptions | "routes", (typeof TEST_CLIENT_OPTION_KEYS)[number]> extends never
+    ? true
+    : false
+>
+
+function validateTestClientOptions(value: object): void {
+  for (const key of Object.keys(value)) {
+    if (!(TEST_CLIENT_OPTION_KEYS as readonly string[]).includes(key)) {
+      throw new TypeError(`unknown createTestClient option "${key}"`)
+    }
+  }
 }

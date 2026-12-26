@@ -621,6 +621,20 @@ type _ClientOptionKeysCovered = _ExpectTrue<
     : false
 >
 
+function looksLikeRouteMap(value: Record<string, any>): boolean {
+  const keys = Object.keys(value)
+  return keys.length > 0 && keys.every((key) => key.startsWith("/"))
+}
+
+function parseClientOptions(value: Record<string, any>): ClientOptions {
+  for (const key of Object.keys(value)) {
+    if (!(CLIENT_OPTION_KEYS as readonly string[]).includes(key)) {
+      fail(`unknown client option "${key}"`)
+    }
+  }
+  return value as ClientOptions
+}
+
 export function createClient<Source extends ClientRouteSource = {}>(
   options?: Omit<ClientOptions, "routes"> & { routes?: Source },
 ): Client<RoutesOf<Source>>
@@ -636,17 +650,15 @@ export function createClient(
   if (maybeOptions !== undefined) {
     if (!isObj(optionsOrRoutes)) fail("createClient routes must be an object")
     if (!isObj(maybeOptions)) fail("client options must be an object")
-    options = maybeOptions
+    options = parseClientOptions(maybeOptions)
   } else if (optionsOrRoutes === undefined) {
     options = {}
   } else if (isObj(optionsOrRoutes)) {
     options = (optionsOrRoutes as any)[CLIENT_ROUTES_BRAND]
       ? {}
-      : Object.keys(optionsOrRoutes).some((key) =>
-            (CLIENT_OPTION_KEYS as readonly string[]).includes(key),
-          )
-        ? (optionsOrRoutes as ClientOptions)
-        : {}
+      : looksLikeRouteMap(optionsOrRoutes)
+        ? {}
+        : parseClientOptions(optionsOrRoutes)
   } else {
     fail("createClient options must be an object")
   }
@@ -936,9 +948,16 @@ function mergeHeaders(base: Headers, extra: unknown): Headers {
     return headers
   }
   if (Array.isArray(extra)) {
+    const seen = new Set<string>()
     for (const pair of extra) {
       if (Array.isArray(pair) && pair.length > 1) {
-        headers.append(String(pair[0]), String(pair[1]))
+        const key = String(pair[0])
+        const normalized = key.toLowerCase()
+        if (!seen.has(normalized)) {
+          seen.add(normalized)
+          headers.delete(key)
+        }
+        headers.append(key, String(pair[1]))
       }
     }
     return headers

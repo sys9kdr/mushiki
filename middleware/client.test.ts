@@ -144,6 +144,31 @@ describe("mushiki/client", () => {
     expect(calls[0]!.headers.get("x-count")).toBe("3")
   })
 
+  test("replaces default headers for Headers and pair-array inputs", async () => {
+    const { calls, fetchImpl } = captureFetch()
+    const client = createClient({
+      baseUrl: "https://api.test",
+      fetch: fetchImpl,
+      headers: { "x-default": "1", "x-override": "old", "x-multi": "old" },
+    })
+    await client.get("/array", {
+      headers: [
+        ["X-Override", "new"],
+        ["x-multi", "a"],
+        ["X-Multi", "b"],
+      ],
+    })
+    await client.get("/headers", {
+      headers: new Headers({ "X-Override": "from-headers" }),
+    })
+    expect(calls[0]!.headers.get("x-default")).toBe("1")
+    expect(calls[0]!.headers.get("x-override")).toBe("new")
+    expect(calls[0]!.headers.get("x-multi")).toBe("a, b")
+    expect(calls[1]!.headers.get("x-default")).toBe("1")
+    expect(calls[1]!.headers.get("x-override")).toBe("from-headers")
+    expect(calls[1]!.headers.get("x-multi")).toBe("old")
+  })
+
   test("prepares JSON, text, form, blob, and binary bodies with content-type defaults", async () => {
     const { calls, fetchImpl } = captureFetch()
     const client = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
@@ -374,6 +399,34 @@ describe("mushiki/client", () => {
     expect(() => client.get("/x", { query: { bad: {} as any } })).toThrow(
       /unsupported query value/,
     )
+  })
+
+  test("rejects unknown option keys without breaking route-map fallbacks", async () => {
+    expect(() => createClient({ baseURL: "https://api.test" } as any)).toThrow(
+      /unknown client option "baseURL"/,
+    )
+    expect(() =>
+      createClient({ baseUrl: "https://api.test", typo: true } as any),
+    ).toThrow(/unknown client option "typo"/)
+    const routes = { "/health": { get: {} } } as const
+    expect(() =>
+      createClient(routes, { baseUrl: "https://api.test", typo: true } as any),
+    ).toThrow(/unknown client option "typo"/)
+    expect(() =>
+      createClient({ "/health": { get: {} }, baseUrl: "https://api.test" } as any),
+    ).toThrow(/unknown client option "\/health"/)
+
+    const plain = createClient(routes)
+    expect(typeof plain.get).toBe("function")
+    const empty = createClient({})
+    expect(typeof empty.get).toBe("function")
+    const { calls, fetchImpl } = captureFetch()
+    const branded = createClient(
+      defineClientRoutes({ baseURL: { get: {} } } as any),
+      { baseUrl: "https://api.test", fetch: fetchImpl },
+    )
+    await branded.get("/health")
+    expect(calls[0]!.url).toBe("https://api.test/health")
   })
 
   test("works end-to-end against an in-process app through a custom fetch", async () => {
