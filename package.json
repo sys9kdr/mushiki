@@ -53,6 +53,11 @@
       "bun": "./middleware/cache-policy.ts",
       "default": "./middleware/cache-policy.ts"
     },
+    "./client": {
+      "types": "./dist/middleware/client.d.ts",
+      "bun": "./middleware/client.ts",
+      "default": "./middleware/client.ts"
+    },
     "./client-ip": {
       "types": "./dist/middleware/client-ip.d.ts",
       "bun": "./middleware/client-ip.ts",
@@ -192,6 +197,11 @@
       "types": "./dist/middleware/static-dir.d.ts",
       "bun": "./middleware/static-dir.ts",
       "default": "./middleware/static-dir.ts"
+    },
+    "./testing": {
+      "types": "./dist/middleware/testing.d.ts",
+      "bun": "./middleware/testing.ts",
+      "default": "./middleware/testing.ts"
     },
     "./timeout": {
       "types": "./dist/middleware/timeout.d.ts",

@@ -61,6 +61,8 @@ const MIDDLEWARE = [
   "openapi",
   "mcp",
   "llms",
+  "client",
+  "testing",
 ] as const
 
 const ENTRIES: Entry[] = [
@@ -113,6 +115,8 @@ const BUDGETS: Record<string, Budget> = {
   openapi: { min: 8500, gzip: 3200 },
   mcp: { min: 5000, gzip: 2100 },
   llms: { min: 1500, gzip: 800 },
+  client: { min: 9000, gzip: 3400 },
+  testing: { min: 9500, gzip: 3500 },
 }
 
 type Measurement = {

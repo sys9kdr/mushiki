@@ -42,7 +42,7 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus the `withHeaders` helper at `mushiki/headers`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/mcp`, and `mushiki/llms`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus the `withHeaders` helper at `mushiki/headers`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/mcp`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ## Minimal bundle: `mushiki/tiny`
 
@@ -756,6 +756,64 @@ app.onError((error, ctx) => {
 Built-in middleware failures use the same envelope and preserve their documented status codes and security headers: `authenticate`/`basicAuth`/`apiKey`/`jwt` (`401` with `WWW-Authenticate` where applicable, `403` from `authorize`), `body` (`400` invalid, `413` too large, `415` unsupported encoding), `csrf` (`403`), `rateLimit` (`429` with `Retry-After` and `x-ratelimit-*`), `validate` (`400` with `error.issues`), `timeout` (`408`), `createOverloadGuard` (`503` with `Retry-After`), `ipRestriction` (`403`), `proxy` (`502`/`504`/`499` and `403`/`404`), and `serveStatic` (`400`/`404`). Each middleware's custom hook (`unauthorized`, `onForbidden`, `onLimit`, `onTimeout`, `onDenied`, `onError`, `notFound`) still overrides the default response. `health()` is a readiness endpoint rather than an error handler and keeps its documented `{ "status": "ok" | "unavailable" }` payload with `503` and `Cache-Control: no-store`; native `staticDir()` routes keep Bun's own `404`, and the app's default unmatched-route fallback remains plain-text `Not Found`.
 
 `HttpError`, `isHttpError`, `errorResponse`, and their types are exported from `mushiki` and `mushiki/http-error`.
+
+---
+
+# RPC client and test client
+
+`mushiki/client` provides a small path-literal HTTP client. It has no runtime imports from the server entry (only type-only imports), so it does not pull the Mushiki server runtime into a client bundle.
+
+```ts
+import { createClient, defineClientRoutes } from "mushiki/client"
+
+const client = createClient({ baseUrl: "https://api.example.com/api/v1" })
+
+const res = await client.get("/users/:id", { params: { id: 42 } })
+const user = await res.json<{ id: number; name: string }>()
+
+const created = await client.post("/users", {
+  body: { name: "alice" },
+  parse: "json",
+})
+```
+
+Path literals use whole-segment `:name` parameters; values are URL-encoded and missing, extra, or dot-segment (`.` / `..`) parameter values are rejected before the request is sent. A trailing `?` on a whole-segment parameter (`/users/:id?`) marks it optional and omits the segment when its value is undefined. Wildcards (`/*`) contribute no path parameters. Paths must start with `/`; query parameters go through `query` (plain objects with string/number/boolean/Date/array values, `URLSearchParams`, or a raw string). `baseUrl` may include a path prefix and query, which are preserved when joining the request path.
+
+Methods `get`, `post`, `put`, `patch`, `delete`, `head`, and `options` accept `{ params?, query?, body?, headers?, signal?, parse?, throwOnError?, credentials?, mode?, redirect?, cache?, referrer?, referrerPolicy?, integrity?, keepalive? }`; `call(method, path, options)` is the generic form and accepts either method case. Request bodies support JSON objects/arrays/primitives (auto `application/json`), `FormData` (boundary left to fetch), `URLSearchParams`, strings (`text/plain`), `Blob`, `ArrayBuffer`/typed arrays (`application/octet-stream`), and streams. Default headers merge with per-request headers; `credentials` and other request init options are forwarded. GET/HEAD requests reject bodies.
+
+By default the client returns the real `Response` typed as `ClientResponse<T>` whose `json()` resolves to `T`; pass `parse: "json" | "text" | "blob" | "arrayBuffer" | "raw"` to receive the parsed value directly. Helpers `parseResponse(response, mode)`, `parseJson`, `parseText`, `parseBlob`, and `parseArrayBuffer` are also exported. For HTTP `4xx`/`5xx` responses, `throwOnError` (default `true`) reads Mushiki's unified error envelope and throws `ClientError` with `status`, `code`, `message`, `issues`, `body`, and the original `response`; pass `throwOnError: false` to inspect the response instead. `isClientError` is exported for narrowing.
+
+Route types are additive and opt-in. Declare a `ClientRoutes` map with Standard Schema V1 schemas for `query`/`body`/`headers` and an optional `response` schema (Standard Schema or JSON Schema, or route `meta` responses), then pass it as a type argument, in options, or as a phantom value:
+
+```ts
+import { createClient, defineClientRoutes } from "mushiki/client"
+import type { PathParams, ExtractParams, InputOf, ResponseOfSchema } from "mushiki"
+
+const routes = defineClientRoutes({
+  "/users/:id": {
+    get: { response: userSchema },
+    put: { body: updateUserSchema, response: userSchema },
+  },
+})
+
+const client = createClient<typeof routes>({ baseUrl: "https://api.example.com" })
+const user = await client.get("/users/:id", { params: { id: "42" }, parse: "json" })
+// user is typed from userSchema's Standard Schema output
+```
+
+`PathParams<"/users/:id">` (alias `ExtractParams`) infers `{ id: string }` from path literals; `PathParams<"/users/:id?">` makes `id` optional and wildcards produce `{}`. Request schema inputs use `~standard.types.input` (falling back to the schema output) and responses use `OutputOf<S>` / `ResponseOfSchema<S>`. `ResponseOfRouteMeta<M>` and `ResponseOfValidation<V>` extract response types from route metadata and validation metadata shapes. Type-level params reject missing and extra keys, and runtime substitution performs the same checks. Existing `App<State>` types are unchanged; future phantom route maps can plug into the same `ClientRoutes` contract. Validation remains Standard Schema V1 only (no Zod/Valibot/TypeBox dependency).
+
+`mushiki/testing` provides `createTestClient(app, options?)` (alias `testClient`) with the same path-literal API and parsing/error behavior, dispatching in-memory through `app.request()` with no server or socket:
+
+```ts
+import { createTestClient } from "mushiki/testing"
+
+const app = createApp().get("/users/:id", ({ params }) => Response.json({ id: params.id }))
+const client = createTestClient<typeof routes>(app)
+const user = await client.get("/users/:id", { params: { id: "1" }, parse: "json" })
+```
+
+It accepts the same `baseUrl`, `headers`, `throwOnError`, `routes`, and type-map options, plus an optional `fetch` override (defaults to `app.request`). `app.inspect()` remains available for asserting the registered route table alongside client calls.
 
 ---
 
