@@ -4886,8 +4886,8 @@ export type {
 } from "./middleware/validate-request.ts"
 export { derive } from "./middleware/derive.ts"
 export type { DeriveCallback } from "./middleware/derive.ts"
-export { accepts, parseAccept } from "./middleware/accepts.ts"
-export type { AcceptEntry, AcceptsSource } from "./middleware/accepts.ts"
+export { accepts, defineMediaTypes, mediaType, parseAccept } from "./middleware/accepts.ts"
+export type { AcceptEntry, AcceptsSource, MediaType } from "./middleware/accepts.ts"
 export { combine, except, unless, when } from "./middleware/combine.ts"
 export type {
   CombineInput,

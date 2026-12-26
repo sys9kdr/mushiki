@@ -24,6 +24,7 @@ import {
   cron,
   csrf,
   csrfToken,
+  defineMediaTypes,
   definePlugin,
   defineRoutes,
   derive,
@@ -35,6 +36,7 @@ import {
   ipRestriction,
   isHttpError,
   jwt,
+  mediaType,
   memoryCacheStore,
   parseAccept,
   parseCron,
@@ -98,6 +100,7 @@ import {
   type JsonSchema,
   type JwtClaims,
   type JwtVerifier,
+  type MediaType,
   type MemoryCacheStore,
   type MemoryCacheStoreOptions,
   type Middleware,
@@ -1831,20 +1834,76 @@ void badArrayCallback
 
 const accepted = accepts("text/html", ["application/json", "text/html"] as const)
 type _Accepted = Expect<Equal<typeof accepted, "application/json" | "text/html" | false>>
+const acceptedLiteral = accepts("text/html", ["application/json", "text/html"])
+type _AcceptedLiteral = Expect<
+  Equal<typeof acceptedLiteral, "application/json" | "text/html" | false>
+>
+const acceptedParams = accepts("text/html", ["text/html;charset=utf-8", "application/json"] as const)
+type _AcceptedParams = Expect<
+  Equal<typeof acceptedParams, "text/html;charset=utf-8" | "application/json" | false>
+>
+const acceptedWildcard = accepts("*/*", ["text/*", "*/*"] as const)
+type _AcceptedWildcard = Expect<Equal<typeof acceptedWildcard, "text/*" | "*/*" | false>>
 const acceptsFromRequest: "application/json" | false = accepts(
   new Request("http://test.local"),
   ["application/json"] as const,
 )
 const acceptsSource: AcceptsSource = "application/json"
 const parsedAccept: AcceptEntry[] = parseAccept("application/json;q=0.5")
+const mediaTypeLiteral: MediaType = "application/json"
+const mediaTypeWildcard: MediaType = "text/*"
+const mediaTypeFullWildcard: MediaType = "*/*"
+const mediaTypeParams: MediaType = "text/html;charset=utf-8"
+const mediaTypeValue = mediaType("application/json")
+type _MediaTypeValue = Expect<Equal<typeof mediaTypeValue, "application/json">>
+const dynamicTypes: string[] = ["application/json", "text/html"]
+const dynamicMedia: MediaType = mediaType(dynamicTypes[0]!)
+const acceptedDynamic = accepts("*/*", dynamicTypes)
+type _AcceptedDynamic = Expect<Equal<typeof acceptedDynamic, string | false>>
+const readonlyDynamicTypes: readonly string[] = dynamicTypes
+const acceptedReadonlyDynamic = accepts("*/*", readonlyDynamicTypes)
+type _AcceptedReadonlyDynamic = Expect<Equal<typeof acceptedReadonlyDynamic, string | false>>
+const acceptedFromHelper = accepts("text/html", [mediaType(dynamicTypes[0]!)])
+type _AcceptedFromHelper = Expect<Equal<typeof acceptedFromHelper, MediaType | false>>
+const definedTypes = defineMediaTypes(["application/json", "text/html"])
+type _DefinedTypes = Expect<
+  Equal<typeof definedTypes, readonly ["application/json", "text/html"]>
+>
+const acceptedDefined = accepts("text/html", definedTypes)
+type _AcceptedDefined = Expect<Equal<typeof acceptedDefined, "application/json" | "text/html" | false>>
+const definedDynamic = defineMediaTypes(dynamicTypes)
+type _DefinedDynamic = Expect<Equal<typeof definedDynamic, string[]>>
 void accepts({} as Context, ["text/html"] as const)
 void acceptsFromRequest
 void acceptsSource
 void parsedAccept
+void mediaTypeLiteral
+void mediaTypeWildcard
+void mediaTypeFullWildcard
+void mediaTypeParams
+void dynamicMedia
 // @ts-expect-error invalid accepts source
 accepts(123, ["application/json"])
 // @ts-expect-error accepts types must be strings
 accepts("*/*", [123])
+// @ts-expect-error media type literals must have a type/subtype
+accepts("*/*", ["json"])
+// @ts-expect-error mixed arrays reject invalid media type literals
+accepts("*/*", ["application/json", "json"])
+// @ts-expect-error wildcard type requires */* subtype
+accepts("*/*", ["*/json"])
+// @ts-expect-error media types need a non-empty subtype
+const invalidMediaTypeSubtype: MediaType = "text/"
+// @ts-expect-error media types need a type/subtype shape
+const invalidMediaType: MediaType = "json"
+// @ts-expect-error mediaType rejects invalid literals
+mediaType("json")
+// @ts-expect-error mediaType requires a string
+mediaType(123)
+// @ts-expect-error defineMediaTypes rejects invalid literals
+defineMediaTypes(["json"])
+// @ts-expect-error defineMediaTypes requires strings
+defineMediaTypes([123])
 
 const combineMwA: Middleware<{ a: number }> = (ctx, next) => next(ctx)
 const combineMwB: Middleware<{ b: string }> = (ctx, next) => next(ctx)

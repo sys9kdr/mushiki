@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { accepts, createApp, parseAccept } from "../index.ts"
+import {
+  accepts,
+  createApp,
+  defineMediaTypes,
+  mediaType,
+  parseAccept,
+  type MediaType,
+} from "../index.ts"
 import { testContext } from "../test/helpers.ts"
 
 const TYPES = ["application/json", "text/html"] as const
@@ -102,9 +109,27 @@ describe("accepts", () => {
 
   test("validates supported types and sources", () => {
     expect(accepts("*/*", [])).toBe(false)
-    expect(() => accepts("*/*", ["json"])).toThrow(TypeError)
+    expect(() => accepts("*/*", ["json"] as string[])).toThrow(TypeError)
     expect(() => accepts("*/*", [123 as any])).toThrow(TypeError)
     expect(() => accepts(123 as any, TYPES)).toThrow(TypeError)
+  })
+
+  test("mediaType and defineMediaTypes validate dynamic input and preserve values", () => {
+    const dynamic = "text/html;charset=utf-8"
+    expect(mediaType(dynamic)).toBe(dynamic)
+    expect(mediaType("application/json")).toBe("application/json")
+    expect(() => mediaType("json" as string)).toThrow(TypeError)
+    expect(() => mediaType(123 as any)).toThrow(TypeError)
+    const defined = ["application/json", "text/html"] as const
+    expect(defineMediaTypes(defined)).toBe(defined)
+    const dynamicTypes: string[] = ["application/json", "text/html"]
+    expect(defineMediaTypes(dynamicTypes)).toBe(dynamicTypes)
+    expect(() => defineMediaTypes(["json"] as string[])).toThrow(TypeError)
+    expect(() => defineMediaTypes(123 as any)).toThrow(TypeError)
+    const typed: readonly MediaType[] = defined
+    expect(accepts("text/html", typed)).toBe("text/html")
+    const fromDynamic = mediaType(dynamic)
+    expect(accepts("text/html", [fromDynamic])).toBe(fromDynamic)
   })
 
   test("negotiates inside a route with ctx", async () => {

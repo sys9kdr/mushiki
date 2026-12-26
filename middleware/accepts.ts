@@ -8,6 +8,30 @@
  */
 import type { Context } from "./core.ts"
 
+type LowercaseLetter =
+  | "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m"
+  | "n" | "o" | "p" | "q" | "r" | "s" | "t" | "u" | "v" | "w" | "x" | "y" | "z"
+
+type MediaTypeTokenStart =
+  | LowercaseLetter
+  | Uppercase<LowercaseLetter>
+  | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+  | "!" | "#" | "$" | "%" | "&" | "'" | "+" | "-" | "." | "^" | "_" | "`" | "|" | "~"
+
+type MediaTypeToken = `${MediaTypeTokenStart}${string}`
+
+/**
+ * A supported media type accepted by `accepts()`: `type/subtype`, a
+ * subtype wildcard, the full wildcard, or a concrete media type with
+ * parameters such as `"text/html;charset=utf-8"`.
+ */
+export type MediaType =
+  | "*/*"
+  | `${MediaTypeToken}/*`
+  | `${MediaTypeToken}/${MediaTypeToken}`
+  | `${MediaTypeToken}/*;${string}`
+  | `*/*;${string}`
+
 export type AcceptsSource =
   | string
   | Headers
@@ -167,6 +191,50 @@ function normalizeCandidate(type: string): ParsedMediaType | null {
   return parseMediaType(semi === -1 ? type : type.slice(0, semi))
 }
 
+function checkMediaType(type: unknown): MediaType {
+  if (!normalizeCandidate(type as string)) {
+    throw new TypeError(
+      `media type must be a media type like "application/json" (got ${JSON.stringify(type)})`,
+    )
+  }
+  return type as MediaType
+}
+
+/**
+ * Narrow a dynamic or erased string to a `MediaType`, validating it with the
+ * same runtime rules as `accepts()`. Valid literals preserve their literal
+ * type; invalid literals are compile-time errors and invalid runtime values
+ * throw `TypeError`.
+ */
+export function mediaType<T extends MediaType>(type: T): T
+export function mediaType<T extends string>(
+  type: T & (string extends T ? unknown : never),
+): MediaType
+export function mediaType(type: string): MediaType {
+  return checkMediaType(type)
+}
+
+/**
+ * Define a list of supported media types with the same compile-time and
+ * runtime validation as `accepts()`, preserving literal tuple types while
+ * accepting dynamic string arrays.
+ */
+export function defineMediaTypes<const T extends readonly string[]>(
+  types: T &
+    (string extends T[number]
+      ? unknown
+      : [T[number]] extends [MediaType]
+        ? unknown
+        : never),
+): T
+export function defineMediaTypes(types: readonly string[]): readonly string[] {
+  if (!Array.isArray(types)) {
+    throw new TypeError("defineMediaTypes types must be an array of media type strings")
+  }
+  for (let i = 0; i < types.length; i++) checkMediaType(types[i])
+  return types
+}
+
 /**
  * Return the best supported media type for an Accept header, or `false` when
  * none is acceptable. A missing or empty header accepts the first supported
@@ -175,10 +243,18 @@ function normalizeCandidate(type: string): ParsedMediaType | null {
  * a wildcard with a positive quality), and server order breaks equal-quality
  * ties.
  */
-export function accepts<T extends string>(
+export function accepts<T extends MediaType>(
   source: AcceptsSource,
   types: readonly T[],
-): T | false {
+): T | false
+export function accepts<T extends string>(
+  source: AcceptsSource,
+  types: readonly T[] & (string extends T ? unknown : never),
+): T | false
+export function accepts(
+  source: AcceptsSource,
+  types: readonly string[],
+): string | false {
   if (!Array.isArray(types)) {
     throw new TypeError("accepts types must be an array of media type strings")
   }
