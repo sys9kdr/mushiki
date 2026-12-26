@@ -2,7 +2,7 @@ import type { Context, FinalizeHandler } from "./core.ts"
 import { isThenable } from "./thenable.ts"
 
 export function finalizeFailure(error: unknown): Response {
-  console.error("response finalize failed", error)
+  console.error("finalize failed", error)
   return new Response("Internal Server Error", {
     status: 500,
     headers: { "cache-control": "no-store" },
@@ -21,6 +21,8 @@ export function runFinalizers(
   response: Response,
 ): Response | Promise<Response> {
   let current = response
+  const invalid = () =>
+    finalizeFailure(new TypeError("invalid finalize return"))
   const runFrom = (start: number): Response | Promise<Response> => {
     for (let i = start; i < handlers.length; i++) {
       let result: Response | void | Promise<Response | void>
@@ -43,16 +45,12 @@ export function runFinalizers(
               current = value
               return runFrom(index)
             }
-            return finalizeFailure(
-              new TypeError("finalize handler must return Response"),
-            )
+            return invalid()
           },
           (error) => finalizeFailure(error),
         )
       }
-      return finalizeFailure(
-        new TypeError("finalize handler must return Response"),
-      )
+      return invalid()
     }
     return current
   }
