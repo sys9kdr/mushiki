@@ -72,8 +72,35 @@ export type ProxyBaseOptions = {
    * Restrict upstream destinations. String entries are exact http(s)
    * origins, RegExp entries test `url.href`, and functions receive the
    * parsed URL. A non-matching target is rejected with `403`.
+   *
+   * Trust boundary: matching is URL-based only. Unless
+   * `blockPrivateAddresses` is enabled, hostnames are not resolved and
+   * DNS rebinding / private-IP SSRF is not prevented; combine with network
+   * egress controls for untrusted targets. Avoid untrusted RegExp patterns
+   * (catastrophic backtracking / ReDoS); prefer exact origin strings or
+   * predicates.
    */
   allowlist?: readonly ProxyAllowRule[]
+  /**
+   * Extra header names stripped when a followed redirect crosses origins,
+   * in addition to `authorization`, `proxy-authorization`, and `cookie`
+   * (matching Fetch credential-stripping behavior).
+   */
+  sensitiveHeaders?: readonly string[]
+  /**
+   * Resolve the target host before fetching and reject loopback, private,
+   * link-local, multicast, and reserved addresses with `403`. Also applies
+   * to every followed redirect hop. Default `false`: only URL origins are
+   * checked and DNS is not resolved. The check happens before `fetch`
+   * resolves the host again, so pair it with network-level egress controls
+   * for full DNS-rebinding protection.
+   */
+  blockPrivateAddresses?: boolean
+  /**
+   * Custom host resolver used with `blockPrivateAddresses` (defaults to
+   * `Bun.dns.lookup`). Returns IP address strings for a hostname.
+   */
+  lookupHost?: (hostname: string) => Promise<readonly string[]> | readonly string[]
   /** Custom upstream URL builder; validated by the allowlist and http(s) checks. */
   buildUrl?: (target: URL, request: Request, ctx?: Context<any>) => string | URL
   /** Custom fetch implementation (defaults to the global `fetch`). */
@@ -149,6 +176,9 @@ type NormalizedProxyOptions = {
   redirect: NonNullable<RequestInit["redirect"]>
   signal?: AbortSignal
   allowlist?: AllowRule[]
+  crossOriginStrip: string[]
+  blockPrivateAddresses: boolean
+  lookupHost?: (hostname: string) => Promise<readonly string[]> | readonly string[]
   buildUrl?: (target: URL, request: Request, ctx?: Context<any>) => string | URL
   fetchImpl: typeof fetch
   errorStatus: number
@@ -177,6 +207,8 @@ const HOP_BY_HOP = new Set([
 ])
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/
+
+const DEFAULT_CROSS_ORIGIN_STRIP = ["authorization", "proxy-authorization", "cookie"]
 
 /**
  * Proxy a request to an upstream URL with a Web `Response` that streams the
@@ -416,12 +448,25 @@ async function executeProxy(
     if (body instanceof ReadableStream) fetchInit.duplex = "half"
   }
 
-  const fetchOnce = (target: URL, init: RequestInit & { duplex?: "half" }): Promise<Response> => {
-    const fetchPromise = config.fetchImpl(target.href, init)
-    const races: Promise<Response>[] = [fetchPromise]
+  const raceOperation = <T>(promise: Promise<T>): Promise<T> => {
+    const races: Promise<T>[] = [promise]
     if (timeoutPromise !== undefined) races.push(timeoutPromise)
     if (abortPromise !== undefined) races.push(abortPromise)
-    return races.length === 1 ? fetchPromise : Promise.race(races)
+    return races.length === 1 ? promise : Promise.race(races)
+  }
+  const fetchOnce = (target: URL, init: RequestInit & { duplex?: "half" }): Promise<Response> =>
+    raceOperation(config.fetchImpl(target.href, init))
+  const isPrivateTarget = async (target: URL): Promise<boolean> => {
+    if (!config.blockPrivateAddresses) return false
+    const hostname = stripIpv6Brackets(target.hostname)
+    const addresses = isIpLiteral(hostname)
+      ? [hostname]
+      : await (config.lookupHost ?? defaultLookupHost)(hostname)
+    if (addresses.length === 0) return true
+    for (let i = 0; i < addresses.length; i++) {
+      if (isPrivateAddress(addresses[i]!)) return true
+    }
+    return false
   }
 
   try {
@@ -430,13 +475,21 @@ async function executeProxy(
     // Native fetch redirect:"follow" checks only the initial URL, which
     // would let an allowlisted upstream redirect to a disallowed host
     // (SSRF). Follow redirects manually and validate every Location.
-    if (config.redirect === "follow" && config.allowlist !== undefined) {
+    if (
+      config.redirect === "follow" &&
+      (config.allowlist !== undefined ||
+        config.blockPrivateAddresses ||
+        config.crossOriginStrip.length > DEFAULT_CROSS_ORIGIN_STRIP.length)
+    ) {
       const maxRedirects = 10
       let currentUrl = url
       let currentMethod = method
       let currentBody: RequestInit["body"] | null = body
       let currentHeaders: Headers = headers
       for (let redirects = 0; ; redirects++) {
+        if (await raceOperation(isPrivateTarget(currentUrl))) {
+          return errorResponse(403, "Forbidden")
+        }
         const hopInit: RequestInit & { duplex?: "half" } = {
           method: currentMethod,
           headers: currentHeaders,
@@ -462,6 +515,7 @@ async function executeProxy(
           break
         }
         if (redirects >= maxRedirects) {
+          upstream.body?.cancel().catch(() => {})
           return failureResponse(
             config,
             "error",
@@ -475,11 +529,18 @@ async function executeProxy(
         try {
           nextUrl = parseTargetUrl(new URL(location, currentUrl.href), "proxy redirect target")
         } catch (error) {
+          upstream.body?.cancel().catch(() => {})
           return failureResponse(config, "error", error, requestForBuild, currentUrl, ctx)
         }
-        if (!matchesAllowlist(config.allowlist, nextUrl)) {
+        if (config.allowlist !== undefined && !matchesAllowlist(config.allowlist, nextUrl)) {
           upstream.body?.cancel().catch(() => {})
           return errorResponse(403, "Forbidden")
+        }
+        if (nextUrl.origin !== currentUrl.origin) {
+          const nextHeaders = new Headers(currentHeaders)
+          for (const name of config.crossOriginStrip) nextHeaders.delete(name)
+          nextHeaders.delete("host")
+          currentHeaders = nextHeaders
         }
         if (
           upstream.status === 303 ||
@@ -491,12 +552,17 @@ async function executeProxy(
           nextHeaders.delete("content-length")
           nextHeaders.delete("content-type")
           nextHeaders.delete("content-encoding")
+          nextHeaders.delete("content-language")
+          nextHeaders.delete("content-location")
           currentHeaders = nextHeaders
         }
         upstream.body?.cancel().catch(() => {})
         currentUrl = nextUrl
       }
     } else {
+      if (await raceOperation(isPrivateTarget(url))) {
+        return errorResponse(403, "Forbidden")
+      }
       upstream = await fetchOnce(url, fetchInit)
       responseMethod = method
     }
@@ -562,6 +628,14 @@ function normalizeProxyOptions(
   const errorStatus = normalizeStatus(options.errorStatus ?? 502, `${who} errorStatus`)
   const timeoutStatus = normalizeStatus(options.timeoutStatus ?? 504, `${who} timeoutStatus`)
   const abortStatus = normalizeStatus(options.abortStatus ?? 499, `${who} abortStatus`)
+  const crossOriginStrip = normalizeSensitiveHeaders(options.sensitiveHeaders)
+  const blockPrivateAddresses = options.blockPrivateAddresses ?? false
+  if (typeof blockPrivateAddresses !== "boolean") {
+    throw new TypeError(`${who} blockPrivateAddresses must be a boolean`)
+  }
+  if (options.lookupHost !== undefined && typeof options.lookupHost !== "function") {
+    throw new TypeError(`${who} lookupHost must be a function`)
+  }
   return {
     headers,
     forwarded,
@@ -571,6 +645,9 @@ function normalizeProxyOptions(
     redirect,
     signal: options.signal,
     allowlist: normalizeAllowlist(options.allowlist),
+    crossOriginStrip,
+    blockPrivateAddresses,
+    lookupHost: options.lookupHost,
     buildUrl: options.buildUrl,
     fetchImpl: options.fetch ?? fetch,
     errorStatus,
@@ -697,6 +774,25 @@ function normalizeAllowlist(allowlist: unknown): AllowRule[] | undefined {
   })
 }
 
+function normalizeSensitiveHeaders(value: unknown): string[] {
+  if (value === undefined) return [...DEFAULT_CROSS_ORIGIN_STRIP]
+  if (!Array.isArray(value)) {
+    throw new TypeError("proxy sensitiveHeaders must be an array of header names")
+  }
+  const names = [...DEFAULT_CROSS_ORIGIN_STRIP]
+  for (const name of value) {
+    if (typeof name !== "string") {
+      throw new TypeError("proxy sensitiveHeaders entries must be header name strings")
+    }
+    const lower = name.toLowerCase()
+    if (!TOKEN.test(lower)) {
+      throw new TypeError("proxy sensitiveHeaders entries must be valid header names")
+    }
+    if (!names.includes(lower)) names.push(lower)
+  }
+  return names
+}
+
 function normalizePrefix(prefix: unknown): string {
   if (typeof prefix !== "string" || !prefix.startsWith("/")) {
     throw new TypeError('proxyMiddleware prefix must start with "/"')
@@ -724,6 +820,129 @@ function normalizeMethods(methods: unknown): Set<string> | undefined {
     result.add(method.toUpperCase())
   }
   return result
+}
+
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname
+}
+
+function isIpLiteral(host: string): boolean {
+  if (host.includes(":")) return true
+  return parseIpv4(host) !== null
+}
+
+function parseIpv4(address: string): number[] | null {
+  const parts = address.split(".")
+  if (parts.length !== 4) return null
+  const out: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null
+    const value = Number(part)
+    if (value > 255) return null
+    out.push(value)
+  }
+  return out
+}
+
+function isPrivateIpv4(octets: readonly number[]): boolean {
+  const a = octets[0]!
+  const b = octets[1]!
+  const c = octets[2]!
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
+  )
+}
+
+function parseIpv6(address: string): number[] | null {
+  let input = address.toLowerCase()
+  const zone = input.indexOf("%")
+  if (zone !== -1) input = input.slice(0, zone)
+  const lastColon = input.lastIndexOf(":")
+  if (lastColon !== -1 && input.includes(".")) {
+    const v4 = parseIpv4(input.slice(lastColon + 1))
+    if (v4 === null) return null
+    const hi = ((v4[0]! << 8) | v4[1]!).toString(16)
+    const lo = ((v4[2]! << 8) | v4[3]!).toString(16)
+    input = input.slice(0, lastColon + 1) + hi + ":" + lo
+  }
+  const halves = input.split("::")
+  if (halves.length > 2) return null
+  const parse = (part: string): number[] | null => {
+    if (part === "") return []
+    const pieces = part.split(":")
+    const out: number[] = []
+    for (const piece of pieces) {
+      if (!/^[0-9a-f]{1,4}$/.test(piece)) return null
+      out.push(parseInt(piece, 16))
+    }
+    return out
+  }
+  const head = parse(halves[0]!)
+  if (head === null) return null
+  if (halves.length === 1) return head.length === 8 ? head : null
+  const tail = parse(halves[1]!)
+  if (tail === null) return null
+  const missing = 8 - head.length - tail.length
+  if (missing < 1) return null
+  return [...head, ...new Array<number>(missing).fill(0), ...tail]
+}
+
+function isPrivateIpv6(groups: readonly number[]): boolean {
+  if (groups.length !== 8) return true
+  if (groups.every((group) => group === 0)) return true
+  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return true
+  const first = groups[0]!
+  if ((first & 0xfe00) === 0xfc00) return true
+  if ((first & 0xffc0) === 0xfe80) return true
+  if ((first & 0xffc0) === 0xfec0) return true
+  if ((first & 0xff00) === 0xff00) return true
+  const mapped =
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    (groups[5] === 0xffff || groups[5] === 0)
+  const nat64 =
+    groups[0] === 0x64 &&
+    groups[1] === 0xff9b &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0
+  if (mapped || nat64) {
+    return isPrivateIpv4([
+      groups[6]! >> 8,
+      groups[6]! & 0xff,
+      groups[7]! >> 8,
+      groups[7]! & 0xff,
+    ])
+  }
+  return false
+}
+
+function isPrivateAddress(address: string): boolean {
+  const v4 = parseIpv4(address)
+  if (v4 !== null) return isPrivateIpv4(v4)
+  const v6 = parseIpv6(stripIpv6Brackets(address))
+  if (v6 !== null) return isPrivateIpv6(v6)
+  return true
+}
+
+async function defaultLookupHost(hostname: string): Promise<readonly string[]> {
+  const records = await Bun.dns.lookup(hostname)
+  return records.map((record) => record.address)
 }
 
 function parseTargetUrl(value: unknown, who: string): URL {
