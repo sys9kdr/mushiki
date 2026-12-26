@@ -2015,9 +2015,26 @@ const parsedAccept: AcceptEntry[] = parseAccept("application/json;q=0.5")
 const mediaTypeLiteral: MediaType = "application/json"
 const mediaTypeWildcard: MediaType = "text/*"
 const mediaTypeFullWildcard: MediaType = "*/*"
+const mediaTypeShorthand: MediaType = "*"
 const mediaTypeParams: MediaType = "text/html;charset=utf-8"
+const mediaTypeWildcardParams: MediaType = "text/*;level=1"
+const mediaTypeConcreteParams: MediaType = 'application/json;profile="a,b;c"'
 const mediaTypeValue = mediaType("application/json")
 type _MediaTypeValue = Expect<Equal<typeof mediaTypeValue, "application/json">>
+const mediaTypeShorthandValue = mediaType("*")
+type _MediaTypeShorthandValue = Expect<Equal<typeof mediaTypeShorthandValue, "*">>
+const mediaTypeNormalized = mediaType("Text/HTML")
+type _MediaTypeNormalized = Expect<Equal<typeof mediaTypeNormalized, "text/html">>
+const mediaTypeNormalizedParams = mediaType("Text/HTML;Charset=UTF-8")
+type _MediaTypeNormalizedParams = Expect<
+  Equal<typeof mediaTypeNormalizedParams, "text/html;Charset=UTF-8">
+>
+const acceptedShorthand = accepts("*/*", ["*"] as const)
+type _AcceptedShorthand = Expect<Equal<typeof acceptedShorthand, "*" | false>>
+const acceptedShorthandDefault = accepts(null, ["*"] as const)
+type _AcceptedShorthandDefault = Expect<Equal<typeof acceptedShorthandDefault, "*" | false>>
+const definedShorthand = defineMediaTypes(["*"])
+type _DefinedShorthand = Expect<Equal<typeof definedShorthand, readonly ["*"]>>
 const dynamicTypes: string[] = ["application/json", "text/html"]
 const dynamicMedia: MediaType = mediaType(dynamicTypes[0]!)
 const acceptedDynamic = accepts("*/*", dynamicTypes)
@@ -2042,7 +2059,13 @@ void parsedAccept
 void mediaTypeLiteral
 void mediaTypeWildcard
 void mediaTypeFullWildcard
+void mediaTypeShorthand
 void mediaTypeParams
+void mediaTypeWildcardParams
+void mediaTypeConcreteParams
+void acceptedShorthand
+void acceptedShorthandDefault
+void definedShorthand
 void dynamicMedia
 // @ts-expect-error invalid accepts source
 accepts(123, ["application/json"])
@@ -2054,16 +2077,32 @@ accepts("*/*", ["json"])
 accepts("*/*", ["application/json", "json"])
 // @ts-expect-error wildcard type requires */* subtype
 accepts("*/*", ["*/json"])
+// @ts-expect-error accepts rejects extra slash in media type literals
+accepts("*/*", ["application/json/extra"])
+// @ts-expect-error accepts rejects whitespace in media type literals
+accepts("*/*", ["text/plain extra"])
+// @ts-expect-error accepts rejects multiple slashes in media type literals
+accepts("*/*", ["a/b/c/d"])
 // @ts-expect-error media types need a non-empty subtype
 const invalidMediaTypeSubtype: MediaType = "text/"
 // @ts-expect-error media types need a type/subtype shape
 const invalidMediaType: MediaType = "json"
 // @ts-expect-error mediaType rejects invalid literals
 mediaType("json")
+// @ts-expect-error mediaType rejects extra slash in media type literals
+mediaType("application/json/extra")
+// @ts-expect-error mediaType rejects whitespace in media type literals
+mediaType("text/plain extra")
+// @ts-expect-error mediaType rejects multiple slashes in media type literals
+mediaType("a/b/c/d")
 // @ts-expect-error mediaType requires a string
 mediaType(123)
 // @ts-expect-error defineMediaTypes rejects invalid literals
 defineMediaTypes(["json"])
+// @ts-expect-error defineMediaTypes rejects extra slash in media type literals
+defineMediaTypes(["application/json/extra"])
+// @ts-expect-error defineMediaTypes rejects whitespace in media type literals
+defineMediaTypes(["text/plain extra"])
 // @ts-expect-error defineMediaTypes requires strings
 defineMediaTypes([123])
 

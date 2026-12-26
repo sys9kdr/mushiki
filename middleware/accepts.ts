@@ -18,19 +18,68 @@ type MediaTypeTokenStart =
   | "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
   | "!" | "#" | "$" | "%" | "&" | "'" | "+" | "-" | "." | "^" | "_" | "`" | "|" | "~"
 
+type MediaTypeTokenChar = MediaTypeTokenStart | "*"
+
 type MediaTypeToken = `${MediaTypeTokenStart}${string}`
 
-/**
- * A supported media type accepted by `accepts()`: `type/subtype`, a
- * subtype wildcard, the full wildcard, or a concrete media type with
- * parameters such as `"text/html;charset=utf-8"`.
- */
-export type MediaType =
+type MediaTypeBase =
+  | "*"
   | "*/*"
   | `${MediaTypeToken}/*`
   | `${MediaTypeToken}/${MediaTypeToken}`
-  | `${MediaTypeToken}/*;${string}`
-  | `*/*;${string}`
+
+/**
+ * A supported media type accepted by `accepts()`: `type/subtype`, a
+ * subtype wildcard, the full wildcard, the `"*"` shorthand, or a
+ * parameterized media type such as `"text/html;charset=utf-8"`.
+ *
+ * Literal inputs are validated character-by-character by the exported
+ * helpers (`accepts`, `mediaType`, `defineMediaTypes`); dynamic strings can be
+ * narrowed with `mediaType()`/`defineMediaTypes()`, which validate at runtime.
+ */
+export type MediaType = MediaTypeBase | `${MediaTypeBase};${string}`
+
+type IsMediaTypeToken<S extends string> =
+  S extends "" ? false :
+  S extends `${MediaTypeTokenChar}${infer Rest}`
+    ? Rest extends "" ? true : IsMediaTypeToken<Rest>
+    : false
+
+type IsMediaTypeBase<S extends string> =
+  S extends "*" ? true :
+  S extends `${infer Type}/${infer Subtype}`
+    ? Subtype extends `${string}/${string}` ? false :
+      IsMediaTypeToken<Type> extends true
+        ? IsMediaTypeToken<Subtype> extends true
+          ? Type extends "*"
+            ? Subtype extends "*" ? true : false
+            : Type extends `*${string}`
+              ? false
+              : Subtype extends `*${string}`
+                ? Subtype extends "*" ? true : false
+                : true
+          : false
+        : false
+    : false
+
+type IsMediaType<S extends string> =
+  S extends `${infer Media};${infer _Params}`
+    ? IsMediaTypeBase<Media>
+    : IsMediaTypeBase<S>
+
+type NormalizeMediaType<S extends string> =
+  IsMediaType<S> extends true
+    ? S extends `${infer Media};${infer Params}`
+      ? `${Lowercase<Media>};${Params}`
+      : Lowercase<S>
+    : S
+
+type IsValidMediaType<T extends string> =
+  MediaType extends T
+    ? unknown
+    : IsMediaType<T> extends true
+      ? unknown
+      : never
 
 export type AcceptsSource =
   | string
@@ -191,13 +240,30 @@ function normalizeCandidate(type: string): ParsedMediaType | null {
   return parseMediaType(semi === -1 ? type : type.slice(0, semi))
 }
 
+function normalizeMediaType(type: string): MediaType | null {
+  if (typeof type !== "string") return null
+  const semi = type.indexOf(";")
+  const mediaInput = (semi === -1 ? type : type.slice(0, semi)).trim()
+  const parsed = parseMediaType(mediaInput)
+  if (!parsed) return null
+  const media = mediaInput === "*" ? "*" : parsed.media
+  const suffix = semi === -1 ? "" : type.slice(semi).trimEnd()
+  return `${media}${suffix}` as MediaType
+}
+
 function checkMediaType(type: unknown): MediaType {
-  if (!normalizeCandidate(type as string)) {
+  if (typeof type !== "string") {
     throw new TypeError(
       `media type must be a media type like "application/json" (got ${JSON.stringify(type)})`,
     )
   }
-  return type as MediaType
+  const normalized = normalizeMediaType(type)
+  if (!normalized) {
+    throw new TypeError(
+      `media type must be a media type like "application/json" (got ${JSON.stringify(type)})`,
+    )
+  }
+  return normalized
 }
 
 /**
@@ -206,7 +272,9 @@ function checkMediaType(type: unknown): MediaType {
  * type; invalid literals are compile-time errors and invalid runtime values
  * throw `TypeError`.
  */
-export function mediaType<T extends MediaType>(type: T): T
+export function mediaType<T extends MediaType>(
+  type: T & IsValidMediaType<T>,
+): NormalizeMediaType<T>
 export function mediaType<T extends string>(
   type: T & (string extends T ? unknown : never),
 ): MediaType
@@ -214,18 +282,27 @@ export function mediaType(type: string): MediaType {
   return checkMediaType(type)
 }
 
+type EveryMediaType<T extends readonly string[]> =
+  T extends readonly [infer Head extends string, ...infer Tail extends readonly string[]]
+    ? IsMediaType<Head> extends true
+      ? EveryMediaType<Tail>
+      : false
+    : true
+
+type MediaTypesConstraint<T extends readonly string[]> =
+  string extends T[number]
+    ? unknown
+    : EveryMediaType<T> extends true
+      ? unknown
+      : never
+
 /**
  * Define a list of supported media types with the same compile-time and
  * runtime validation as `accepts()`, preserving literal tuple types while
  * accepting dynamic string arrays.
  */
 export function defineMediaTypes<const T extends readonly string[]>(
-  types: T &
-    (string extends T[number]
-      ? unknown
-      : [T[number]] extends [MediaType]
-        ? unknown
-        : never),
+  types: T & MediaTypesConstraint<T>,
 ): T
 export function defineMediaTypes(types: readonly string[]): readonly string[] {
   if (!Array.isArray(types)) {
@@ -233,6 +310,49 @@ export function defineMediaTypes(types: readonly string[]): readonly string[] {
   }
   for (let i = 0; i < types.length; i++) checkMediaType(types[i])
   return types
+}
+
+type CandidateCacheEntry = {
+  values: readonly string[]
+  candidates: readonly ParsedMediaType[]
+}
+
+const MAX_CACHED_CANDIDATE_TYPES = 64
+const candidateCache = new WeakMap<readonly string[], CandidateCacheEntry>()
+
+function parseCandidates(types: readonly string[]): ParsedMediaType[] {
+  const candidates: ParsedMediaType[] = []
+  for (let i = 0; i < types.length; i++) {
+    const candidate = normalizeCandidate(types[i]!)
+    if (!candidate) {
+      throw new TypeError(
+        `accepts supported type must be a media type like "application/json" (got ${JSON.stringify(types[i])})`,
+      )
+    }
+    candidates.push(candidate)
+  }
+  return candidates
+}
+
+function getCandidates(types: readonly string[]): readonly ParsedMediaType[] {
+  const cacheable = types.length <= MAX_CACHED_CANDIDATE_TYPES
+  const cached = cacheable ? candidateCache.get(types) : undefined
+  if (cached && cached.values.length === types.length) {
+    let fresh = true
+    for (let i = 0; i < types.length; i++) {
+      if (cached.values[i] !== types[i]) {
+        fresh = false
+        break
+      }
+    }
+    if (fresh) return cached.candidates
+  }
+  if (cached) candidateCache.delete(types)
+  const candidates = parseCandidates(types)
+  if (cacheable) {
+    candidateCache.set(types, { values: types.slice(), candidates })
+  }
+  return candidates
 }
 
 /**
@@ -245,7 +365,7 @@ export function defineMediaTypes(types: readonly string[]): readonly string[] {
  */
 export function accepts<T extends MediaType>(
   source: AcceptsSource,
-  types: readonly T[],
+  types: readonly T[] & IsValidMediaType<T>,
 ): T | false
 export function accepts<T extends string>(
   source: AcceptsSource,
@@ -259,16 +379,7 @@ export function accepts(
     throw new TypeError("accepts types must be an array of media type strings")
   }
   if (types.length === 0) return false
-  const candidates: ParsedMediaType[] = []
-  for (let i = 0; i < types.length; i++) {
-    const candidate = normalizeCandidate(types[i]!)
-    if (!candidate) {
-      throw new TypeError(
-        `accepts supported type must be a media type like "application/json" (got ${JSON.stringify(types[i])})`,
-      )
-    }
-    candidates.push(candidate)
-  }
+  const candidates = getCandidates(types)
   const header = readAcceptHeader(source)
   if (header === null || header.trim() === "") return types[0]!
   const entries = parseAccept(header)

@@ -90,7 +90,18 @@ const attrs: HTMLAttributes = {
   onClick: () => {},
   children: "text",
 }
+const rawAttrs: HTMLAttributes = {
+  className: "x",
+  dangerouslySetInnerHTML: { __html: "<b>trusted</b>" },
+}
+// @ts-expect-error HTMLAttributes cannot combine children and dangerouslySetInnerHTML
+const badAttrs: HTMLAttributes = {
+  children: "text",
+  dangerouslySetInnerHTML: { __html: "<b>trusted</b>" },
+}
 void attrs
+void rawAttrs
+void badAttrs
 
 const Greeting = ({ name, children }: { name: string; children?: Renderable }) => (
   <p>
@@ -167,6 +178,10 @@ const badVoidRawChild = <input>{raw("<b>x</b>")}</input>
 const badVoidRaw = <img dangerouslySetInnerHTML={{ __html: "x" }} />
 // @ts-expect-error children and dangerouslySetInnerHTML are mutually exclusive
 const badRawAndChildren = <div dangerouslySetInnerHTML={{ __html: "x" }}>child</div>
+const badCustomRawAndChildren = (
+  // @ts-expect-error custom elements cannot combine children and dangerouslySetInnerHTML
+  <my-widget dangerouslySetInnerHTML={{ __html: "x" }}>child</my-widget>
+)
 // @ts-expect-error dangerouslySetInnerHTML requires a string __html value
 const badRawShape = <div dangerouslySetInnerHTML={{ __html: 1 }} />
 // @ts-expect-error raw HTML branch still checks known attribute types
@@ -175,5 +190,6 @@ void badVoidChildren
 void badVoidRawChild
 void badVoidRaw
 void badRawAndChildren
+void badCustomRawAndChildren
 void badRawShape
 void badRawStyle
