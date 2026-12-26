@@ -58,6 +58,7 @@ import {
   type ServeConfig,
   type StandardSchemaV1,
 } from "../index.ts"
+import { measureAsync } from "../bench/harness.ts"
 
 const ROOT = decodeURIComponent(new URL("..", import.meta.url).pathname).replace(/\/$/, "")
 const BASE = "http://bench.local"
@@ -69,6 +70,181 @@ type Dispatch = (req: Request) => Response | Promise<Response>
 const BENCH_SERVER = { requestIP: () => undefined } as unknown as Bun.Server<any>
 
 type SegmentKind = 0 | 1 | 2 // exact, param, wildcard
+
+type RoutePatternMeta = {
+  /** Pattern segments split on "/". */
+  s: string[]
+  /** Segment kinds: 0 exact, 1 :param, 2 trailing * wildcard. */
+  k: SegmentKind[]
+  /** Param name per segment index (undefined for non-params). */
+  p: Array<string | undefined>
+  /** True when any segment is a param or trailing wildcard. */
+  d: boolean
+  /** Fast descriptor for a single trailing :param. */
+  n?: string
+  st?: number
+  pr?: string
+}
+
+/** Parse a concrete route pattern once; mirrors index.ts route compilation. */
+function parseRoutePattern(pattern: string): RoutePatternMeta {
+  const segments = pattern.split("/")
+  const kinds: SegmentKind[] = []
+  const paramNames: Array<string | undefined> = new Array(segments.length)
+  let dynamic = false
+  let paramCount = 0
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i]!
+    const isLast = i === segments.length - 1
+    if (segment === "*" && isLast) {
+      kinds.push(2)
+      dynamic = true
+    } else if (segment.startsWith(":")) {
+      kinds.push(1)
+      dynamic = true
+      paramCount++
+      const name = segment.slice(1)
+      if (name !== "") paramNames[i] = name
+    } else {
+      kinds.push(0)
+    }
+  }
+  const lastSegment = segments[segments.length - 1]!
+  const singleParamName =
+    paramCount === 1 &&
+    kinds[kinds.length - 1] === 1 &&
+    paramNames[paramNames.length - 1] !== undefined
+      ? paramNames[paramNames.length - 1]
+      : undefined
+  const singleParamStart =
+    singleParamName !== undefined ? pattern.length - lastSegment.length : undefined
+  const singleParamPrefix =
+    singleParamStart !== undefined ? pattern.slice(0, singleParamStart) : undefined
+  return {
+    s: segments,
+    k: kinds,
+    p: paramNames,
+    d: dynamic,
+    n: singleParamName,
+    st: singleParamStart,
+    pr: singleParamPrefix,
+  }
+}
+
+type BenchRouteValue = RouteHandler | Response | Bun.BunFile | Bun.HTMLBundle
+
+type CompiledRoute = { pattern: string; handler: BenchRouteValue }
+
+type CompiledDynamicRoute = CompiledRoute & RoutePatternMeta & { order: number }
+
+type DispatchTable = {
+  exactByMethod: Record<string, Map<string, CompiledRoute>>
+  dynamicByMethod: Record<string, CompiledDynamicRoute[]>
+  fallback: RouteHandler
+  server: Bun.Server<any>
+}
+
+function compareKinds(a: SegmentKind[], b: SegmentKind[]): number {
+  const length = Math.min(a.length, b.length)
+  for (let i = 0; i < length; i++) {
+    if (a[i] !== b[i]) return a[i]! - b[i]!
+  }
+  return a.length - b.length
+}
+
+/**
+ * Match a compiled pattern against a raw pathname without splitting it.
+ * Failed candidates allocate nothing.
+ */
+function matchSegments(
+  segments: string[],
+  kinds: SegmentKind[],
+  pathname: string,
+): boolean {
+  const length = segments.length
+  const pathLength = pathname.length
+  let start = 0
+  let exists = true
+  for (let i = 0; i < length; i++) {
+    const kind = kinds[i]!
+    if (kind === 2) {
+      // Trailing wildcard consumes the rest, but at least one segment must
+      // be present ("/files/*" matches "/files/" and "/files/a", not "/files").
+      return exists
+    }
+    if (!exists) return false
+    const slash = pathname.indexOf("/", start)
+    const end = slash === -1 ? pathLength : slash
+    if (kind === 1) {
+      if (end === start) return false
+    } else {
+      const segment = segments[i]!
+      if (end - start !== segment.length) return false
+      if (segment.length !== 0 && !pathname.startsWith(segment, start)) return false
+    }
+    if (slash === -1) exists = false
+    else start = slash + 1
+  }
+  return !exists
+}
+
+function buildParams(
+  route: CompiledDynamicRoute,
+  pathname: string,
+): Record<string, string> {
+  const singleStart = route.st
+  if (singleStart !== undefined) {
+    const name = route.n!
+    const value =
+      pathname.indexOf("%", singleStart) === -1
+        ? pathname.slice(singleStart)
+        : decodeParam(pathname.slice(singleStart))
+    const params: Record<string, string> = {}
+    if (name === "__proto__") {
+      Object.defineProperty(params, name, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    } else {
+      params[name] = value
+    }
+    return params
+  }
+  const kinds = route.k
+  const paramNames = route.p
+  const length = kinds.length
+  const pathLength = pathname.length
+  let start = 0
+  let params: Record<string, string> | undefined
+  for (let i = 0; i < length; i++) {
+    const kind = kinds[i]!
+    if (kind === 2) break
+    const slash = pathname.indexOf("/", start)
+    const end = slash === -1 ? pathLength : slash
+    if (kind === 1) {
+      const name = paramNames[i]
+      if (name !== undefined) {
+        if (params === undefined) params = {}
+        const value = decodeParam(pathname.slice(start, end))
+        if (name === "__proto__") {
+          Object.defineProperty(params, name, {
+            value,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          })
+        } else {
+          params[name] = value
+        }
+      }
+    }
+    if (slash === -1) break
+    start = slash + 1
+  }
+  return params ?? {}
+}
 
 function decodeParam(segment: string): string {
   if (!segment.includes("%")) return segment
@@ -99,104 +275,159 @@ function decodeParam(segment: string): string {
   }
 }
 
-function matchSegments(
-  patternSegments: string[],
-  pathSegments: string[],
-): { params: Record<string, string>; kinds: SegmentKind[] } | undefined {
-  const params: Record<string, string> = {}
-  const kinds: SegmentKind[] = []
-  for (let i = 0; i < patternSegments.length; i++) {
-    const segment = patternSegments[i]!
-    if (segment === "*" && i === patternSegments.length - 1) {
-      if (pathSegments.length <= i) return undefined
-      kinds.push(2)
-      return { params, kinds }
+/**
+ * Allocation-light pathname extraction for the common absolute-URL case.
+ * Returns undefined where the WHATWG URL parser would rewrite the path or
+ * when the URL is not absolute, so callers fall back to `new URL()`.
+ */
+function fastPathname(url: string): string | undefined {
+  let i: number
+  if (url.startsWith("http://")) i = 7
+  else if (url.startsWith("https://")) i = 8
+  else {
+    const scheme = url.indexOf("://")
+    if (scheme === -1) return undefined
+    i = scheme + 3
+  }
+  const length = url.length
+  while (i < length) {
+    const code = url.charCodeAt(i)
+    if (code === 47) break
+    if (code === 63 || code === 35) return "/"
+    i++
+  }
+  if (i >= length) return "/"
+  const start = i
+  let end = length
+  for (; i < length; i++) {
+    const code = url.charCodeAt(i)
+    if (code === 63 || code === 35) {
+      end = i
+      break
     }
-    const actual = pathSegments[i]
-    if (actual === undefined) return undefined
-    if (segment.startsWith(":")) {
-      if (actual === "") return undefined
-      const name = segment.slice(1)
-      if (name !== "") params[name] = decodeParam(actual)
-      kinds.push(1)
-    } else {
-      if (segment !== actual) return undefined
-      kinds.push(0)
+    if (code === 92) return undefined
+    if (code === 47 && i + 1 < length && url.charCodeAt(i + 1) === 46) {
+      return undefined
+    }
+    if (code === 37 && i + 2 < length) {
+      const c1 = url.charCodeAt(i + 1) | 32
+      const c2 = url.charCodeAt(i + 2) | 32
+      if (c1 === 50 && c2 === 101) return undefined
     }
   }
-  if (pathSegments.length !== patternSegments.length) return undefined
-  return { params, kinds }
+  return url.slice(start, end)
 }
 
-function compareKinds(a: SegmentKind[], b: SegmentKind[]): number {
-  const length = Math.min(a.length, b.length)
-  for (let i = 0; i < length; i++) {
-    if (a[i] !== b[i]) return a[i]! - b[i]!
-  }
-  return a.length - b.length
-}
-
-function fastPathname(url: string): string {
-  const scheme = url.indexOf("://")
-  if (scheme !== -1) {
-    const start = url.indexOf("/", scheme + 3)
-    if (start === -1) return "/"
-    let end = url.length
-    const q = url.indexOf("?", start)
-    if (q !== -1) end = q
-    const h = url.indexOf("#", start)
-    if (h !== -1 && h < end) end = h
-    const path = url.slice(start, end)
-    if (
-      !path.includes("/.") &&
-      !path.includes("\\") &&
-      !path.includes("%2e") &&
-      !path.includes("%2E")
-    ) {
-      return path
+function pathnameOf(url: string): string {
+  let pathname: string
+  const fast = fastPathname(url)
+  if (fast !== undefined) {
+    pathname = fast
+  } else {
+    try {
+      pathname = new URL(url).pathname
+    } catch {
+      pathname = url
     }
   }
-  try {
-    return new URL(url).pathname
-  } catch {
-    return url
+  // Bun's router collapses repeated leading slashes, matching App.request().
+  while (pathname.startsWith("//")) pathname = pathname.slice(1)
+  return pathname
+}
+
+function compileDispatchTable(app: { toBun(): ServeConfig }, server: Bun.Server<any>): DispatchTable {
+  const { routes, fetch: fallback } = app.toBun()
+  const exactByMethod: Record<string, Map<string, CompiledRoute>> = Object.create(null)
+  const dynamicByMethod: Record<string, CompiledDynamicRoute[]> = Object.create(null)
+  let order = 0
+  for (const [pattern, handlers] of Object.entries(routes) as [
+    string,
+    Record<string, BenchRouteValue | undefined>,
+  ][]) {
+    const meta = parseRoutePattern(pattern)
+    for (const method of Object.keys(handlers)) {
+      const handler = handlers[method]
+      if (handler === undefined) continue
+      const route: CompiledRoute = { pattern, handler }
+      if (meta.d) {
+        let list = dynamicByMethod[method]
+        if (list === undefined) {
+          list = []
+          dynamicByMethod[method] = list
+        }
+        list.push({ ...route, order, ...meta })
+      } else {
+        let map = exactByMethod[method]
+        if (map === undefined) {
+          map = new Map()
+          exactByMethod[method] = map
+        }
+        map.set(pattern, route)
+      }
+    }
+    order++
   }
+  // First match wins: exact < :param < trailing wildcard, compared left to
+  // right; an identical shape resolves to the later registration (as in Bun).
+  for (const method of Object.keys(dynamicByMethod)) {
+    dynamicByMethod[method]!.sort((a, b) => {
+      const kinds = compareKinds(a.k, b.k)
+      return kinds !== 0 ? kinds : b.order - a.order
+    })
+  }
+  return { exactByMethod, dynamicByMethod, fallback, server }
+}
+
+function invokeRouteValue(
+  value: BenchRouteValue,
+  req: Request,
+  server: Bun.Server<any>,
+): Response | Promise<Response> {
+  if (typeof value === "function") return value(req, server)
+  if (value instanceof Response) return value.clone() as Response
+  if (value instanceof Blob) return new Response(value as Bun.BunFile)
+  return new Response(value as unknown as Bun.BunFile)
 }
 
 function dispatchFor(
   app: { toBun(): ServeConfig },
   server: Bun.Server<any> = BENCH_SERVER,
 ): Dispatch {
-  const { routes, fetch: fallback } = app.toBun()
-  const compiled = Object.entries(routes).map(([pattern, handlers]) => ({
-    pattern,
-    handlers,
-    segments: pattern.split("/"),
-  }))
+  const table = compileDispatchTable(app, server)
   return (req) => {
-    const pathSegments = fastPathname(req.url).split("/")
-    let bestHandler: RouteHandler | Response | Bun.BunFile | Bun.HTMLBundle | undefined
-    let bestParams: Record<string, string> | undefined
-    let bestKinds: SegmentKind[] | undefined
-    for (const route of compiled) {
-      const handler = route.handlers[req.method as keyof typeof route.handlers]
-      if (!handler) continue
-      const matched = matchSegments(route.segments, pathSegments)
-      if (!matched) continue
-      // Later registration wins on an identical shape, matching Bun.
-      if (!bestKinds || compareKinds(matched.kinds, bestKinds) <= 0) {
-        bestHandler = handler
-        bestParams = matched.params
-        bestKinds = matched.kinds
+    const pathname = pathnameOf(req.url)
+    const method = req.method
+    const reqWithParams = req as Request & { params?: Record<string, string> }
+    const exactMap = table.exactByMethod[method]
+    if (exactMap !== undefined) {
+      const exact = exactMap.get(pathname)
+      if (exact !== undefined) {
+        reqWithParams.params = {}
+        return invokeRouteValue(exact.handler, req, table.server)
       }
     }
-    ;(req as Request & { params: Record<string, string> }).params = bestParams ?? {}
-    if (bestHandler !== undefined) {
-      if (typeof bestHandler === "function") return bestHandler(req, server)
-      if (bestHandler instanceof Response) return bestHandler.clone() as Response
-      return new Response(bestHandler as Bun.BunFile)
+    const dynamic = table.dynamicByMethod[method]
+    if (dynamic !== undefined) {
+      for (let i = 0; i < dynamic.length; i++) {
+        const route = dynamic[i]!
+        const start = route.st
+        if (start !== undefined) {
+          if (
+            pathname.length <= start ||
+            !pathname.startsWith(route.pr!) ||
+            pathname.indexOf("/", start) !== -1
+          ) {
+            continue
+          }
+        } else if (!matchSegments(route.s, route.k, pathname)) {
+          continue
+        }
+        reqWithParams.params = buildParams(route, pathname)
+        return invokeRouteValue(route.handler, req, table.server)
+      }
     }
-    return fallback(req, server)
+    reqWithParams.params = {}
+    return table.fallback(req, table.server)
   }
 }
 
@@ -815,61 +1046,157 @@ const SCENARIOS: Scenario[] = [
 
 // --- measurement --------------------------------------------------------------
 
-type Result = { id: string; name: string; nsPerOp: number; opsPerSec: number; iterations: number }
+type Result = {
+  id: string
+  name: string
+  nsPerOp: number
+  opsPerSec: number
+  iterations: number
+  /** Relative standard deviation across timed batches (percent). */
+  variancePct: number
+  /** Per-batch ns/op samples. */
+  samples: number[]
+}
 
-async function runBatch(
-  dispatch: Dispatch,
-  makeRequest: () => Request,
-  expectStatus: number,
-  iterations: number,
-): Promise<number> {
-  const started = performance.now()
-  for (let i = 0; i < iterations; i++) {
-    const res = await dispatch(makeRequest())
-    if (res.status !== expectStatus) {
-      throw new Error(`expected status ${expectStatus}, got ${res.status}`)
-    }
-    await res.text()
-  }
-  return performance.now() - started
+function variancePctOf(samples: readonly number[]): number {
+  if (samples.length === 0) return 0
+  const mean = samples.reduce((sum, value) => sum + value, 0) / samples.length
+  if (mean <= 0) return 0
+  const variance =
+    samples.reduce((sum, value) => sum + (value - mean) ** 2, 0) / samples.length
+  return Math.round((Math.sqrt(variance) / mean) * 10_000) / 100
 }
 
 async function measure(scenario: Scenario, scale: number): Promise<Result> {
   const { dispatch, makeRequest, verify } = await scenario.setup()
   if (verify) await verify(dispatch)
 
-  // Warmup, then calibrate a batch size targeting ~80ms per batch so
-  // short scenarios are less sensitive to scheduler jitter.
-  await runBatch(dispatch, makeRequest, scenario.expectStatus, 200)
-  const calibrationMs = await runBatch(dispatch, makeRequest, scenario.expectStatus, 200)
-  const targetMs = 80 * scale
-  const iterations = Math.min(
-    200_000,
-    Math.max(500, Math.round((200 * targetMs) / Math.max(calibrationMs, 0.01))),
+  // Harness warms up, calibrates a batch targeting ~80ms (so short scenarios
+  // are less sensitive to scheduler jitter), and reports the median of five
+  // timed batches plus the individual samples for variance metadata.
+  const measured = await measureAsync(
+    async () => {
+      const res = await dispatch(makeRequest())
+      if (res.status !== scenario.expectStatus) {
+        throw new Error(`expected status ${scenario.expectStatus}, got ${res.status}`)
+      }
+      await res.text()
+    },
+    {
+      warmup: 200,
+      samples: 5,
+      targetMs: 80 * scale,
+      minIterations: 500,
+      maxIterations: 200_000,
+    },
   )
-
-  const samples: number[] = []
-  for (let batch = 0; batch < 5; batch++) {
-    const ms = await runBatch(dispatch, makeRequest, scenario.expectStatus, iterations)
-    samples.push((ms * 1e6) / iterations)
-  }
-  samples.sort((a, b) => a - b)
-  const nsPerOp = samples[Math.floor(samples.length / 2)]!
   return {
     id: scenario.id,
     name: scenario.name,
-    nsPerOp: Math.round(nsPerOp),
-    opsPerSec: Math.round(1e9 / nsPerOp),
-    iterations,
+    nsPerOp: Math.round(measured.nsPerOp),
+    opsPerSec: Math.round(measured.opsPerSec),
+    iterations: measured.iterations,
+    variancePct: variancePctOf(measured.samples),
+    samples: measured.samples.map((value) => Math.round(value * 10) / 10),
   }
 }
 
 // --- baseline -----------------------------------------------------------------
 
+type BaselineScenario = {
+  nsPerOp: number
+  opsPerSec: number
+  /** Optional richer stats written by newer baselines. */
+  variancePct?: number
+  samples?: number[]
+  iterations?: number
+}
+
+type EnvironmentMetadata = {
+  bun: string
+  platform: string
+  arch: string
+  cpuCount?: number
+  gitSha: string | null
+  gitDirty?: boolean
+}
+
 type Baseline = {
   generatedAt: string
   bun: string
-  scenarios: Record<string, { nsPerOp: number; opsPerSec: number }>
+  platform?: string
+  arch?: string
+  cpuCount?: number
+  gitSha?: string | null
+  gitDirty?: boolean
+  scenarios: Record<string, BaselineScenario>
+}
+
+function gitMetadata(): { gitSha: string | null; gitDirty?: boolean } {
+  try {
+    const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], {
+      cwd: ROOT,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    if (head.exitCode !== 0) return { gitSha: null }
+    const gitSha = new TextDecoder().decode(head.stdout).trim() || null
+    const status = Bun.spawnSync(["git", "status", "--porcelain"], {
+      cwd: ROOT,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    if (status.exitCode !== 0) return { gitSha }
+    return {
+      gitSha,
+      gitDirty: new TextDecoder().decode(status.stdout).trim().length > 0,
+    }
+  } catch {
+    return { gitSha: null }
+  }
+}
+
+function environmentMetadata(): EnvironmentMetadata {
+  const hardware =
+    typeof navigator !== "undefined"
+      ? (navigator as { hardwareConcurrency?: number }).hardwareConcurrency
+      : undefined
+  return {
+    bun: Bun.version,
+    platform: process.platform,
+    arch: process.arch,
+    ...(typeof hardware === "number" ? { cpuCount: hardware } : {}),
+    ...gitMetadata(),
+  }
+}
+
+function baselineStaleness(baseline: Baseline, env: EnvironmentMetadata): string[] {
+  const notes: string[] = []
+  if (baseline.bun !== env.bun) notes.push(`bun ${baseline.bun} -> ${env.bun}`)
+  if (baseline.platform !== undefined && baseline.platform !== env.platform) {
+    notes.push(`platform ${baseline.platform} -> ${env.platform}`)
+  }
+  if (baseline.arch !== undefined && baseline.arch !== env.arch) {
+    notes.push(`arch ${baseline.arch} -> ${env.arch}`)
+  }
+  if (
+    baseline.cpuCount !== undefined &&
+    env.cpuCount !== undefined &&
+    baseline.cpuCount !== env.cpuCount
+  ) {
+    notes.push(`cpus ${baseline.cpuCount} -> ${env.cpuCount}`)
+  }
+  if (baseline.gitSha === undefined) {
+    notes.push("baseline has no gitSha/variance metadata")
+  } else if (
+    baseline.gitSha !== null &&
+    env.gitSha !== null &&
+    baseline.gitSha !== env.gitSha
+  ) {
+    notes.push(`git ${baseline.gitSha.slice(0, 12)} -> ${env.gitSha.slice(0, 12)}`)
+  }
+  if (baseline.gitDirty === true) notes.push("baseline recorded from a dirty tree")
+  return notes
 }
 
 async function readBaseline(path: string): Promise<Baseline | null> {
@@ -921,11 +1248,16 @@ async function main(): Promise<void> {
     if (selected.length === 0) throw new Error(`--only matched no scenarios: ${only.join(",")}`)
   }
 
+  const env = environmentMetadata()
   const baseline = updateBaseline ? null : await readBaseline(baselinePath)
+  const staleNotes = baseline ? baselineStaleness(baseline, env) : []
   const results: Result[] = []
   console.log(
     `${"scenario".padEnd(28)} ${"ns/op".padStart(10)} ${"ops/sec".padStart(12)}  vs baseline`,
   )
+  if (staleNotes.length > 0) {
+    console.log(`baseline note: ${staleNotes.join("; ")}`)
+  }
   let regressions = 0
   for (const scenario of selected) {
     const result = await measure(scenario, scale)
@@ -949,7 +1281,11 @@ async function main(): Promise<void> {
   }
 
   if (jsonPath) {
-    await Bun.write(jsonPath, JSON.stringify({ bun: Bun.version, results }, null, 2) + "\n")
+    await Bun.write(
+      jsonPath,
+      JSON.stringify({ generatedAt: new Date().toISOString(), ...env, results }, null, 2) +
+        "\n",
+    )
     console.log(`\nwrote ${jsonPath}`)
   }
 
@@ -957,13 +1293,25 @@ async function main(): Promise<void> {
     if (only) throw new Error("--update-baseline requires a full run (no --only)")
     const next: Baseline = {
       generatedAt: new Date().toISOString(),
-      bun: Bun.version,
+      ...env,
       scenarios: Object.fromEntries(
-        results.map((r) => [r.id, { nsPerOp: r.nsPerOp, opsPerSec: r.opsPerSec }]),
+        results.map((r) => [
+          r.id,
+          {
+            nsPerOp: r.nsPerOp,
+            opsPerSec: r.opsPerSec,
+            variancePct: r.variancePct,
+            samples: r.samples,
+            iterations: r.iterations,
+          },
+        ]),
       ),
     }
     await Bun.write(baselinePath, JSON.stringify(next, null, 2) + "\n")
-    console.log(`\nbaseline written to ${baselinePath} (bun ${Bun.version})`)
+    const gitLabel = env.gitSha
+      ? `, git ${env.gitSha.slice(0, 12)}${env.gitDirty ? " dirty" : ""}`
+      : ""
+    console.log(`\nbaseline written to ${baselinePath} (bun ${env.bun}${gitLabel})`)
     return
   }
 
@@ -972,7 +1320,7 @@ async function main(): Promise<void> {
   } else if (regressions > 0) {
     console.error(
       `\n${regressions} scenario(s) regressed more than ${threshold}% vs baseline` +
-        (baseline.bun !== Bun.version ? ` (baseline bun ${baseline.bun}, current ${Bun.version})` : ""),
+        (staleNotes.length > 0 ? ` (${staleNotes.join("; ")})` : ""),
     )
     if (!noFail) process.exit(1)
   } else {

@@ -127,6 +127,8 @@ type Scenario = {
   headers?: Record<string, string>
   body?: string
   expectStatus: number
+  /** Optional substring expected in the response body (in-process check). */
+  expectText?: string
   /** Bun.serve directory routes are HTTP-only (no in-process equivalent). */
   httpOnly?: boolean
   /** Covered by the historical raw/fastest --gate (kept backward compatible). */
@@ -180,18 +182,45 @@ type MushikiLike = {
 
 const BENCH_SERVER = { requestIP: () => undefined } as unknown as Bun.Server<any>
 
-function makeRequest(scenario: Scenario): Request {
+function makeRequest(scenario: Scenario, mode: InProcessMode): Request {
   const init: RequestInit = {}
   if (scenario.method !== "GET") init.method = scenario.method
   if (scenario.headers !== undefined) init.headers = scenario.headers
   if (scenario.body !== undefined) init.body = scenario.body
   const req = new Request(`${BASE}${scenario.path}`, init)
-  ;(req as Request & { params?: Record<string, string> }).params = scenario.params
+  if (mode === "direct") {
+    // Direct dispatch bypasses routing, matching Bun's route-handler contract
+    // where the router has already populated req.params. Routed dispatch must
+    // leave params unset so each framework's own URL parser does the work.
+    ;(req as Request & { params?: Record<string, string> }).params = scenario.params
+  }
   return req
 }
 
 function requestParam(req: Request, name: string): string {
   return (req as Request & { params?: Record<string, string> }).params?.[name] ?? ""
+}
+
+/**
+ * Minimal raw router for raw routed mode: raw Bun.serve has no framework
+ * router in-process, so parse path params from the URL instead of receiving
+ * precomputed params from the harness.
+ */
+function rawRoutedRoute(pattern: string, handler: Handler): Handler {
+  const segments = pattern.split("/")
+  return (req) => {
+    const pathSegments = new URL(req.url).pathname.split("/")
+    const params: Record<string, string> = {}
+    for (let i = 0; i < segments.length; i++) {
+      const segment = segments[i]!
+      if (!segment.startsWith(":")) continue
+      const value = pathSegments[i]
+      if (value === undefined || value === "") continue
+      params[segment.slice(1)] = decodeURIComponent(value)
+    }
+    ;(req as Request & { params?: Record<string, string> }).params = params
+    return handler(req)
+  }
 }
 
 function parseItemBody(value: unknown): { name: string } | null {
@@ -336,6 +365,7 @@ const SCENARIOS: Scenario[] = [
     path: "/users/42",
     params: { id: "42" },
     expectStatus: 200,
+    expectText: "42",
     build: () => {
       const raw = (req: Request) => new Response(requestParam(req, "id"))
       const mushiki = createApp().get(
@@ -347,7 +377,7 @@ const SCENARIOS: Scenario[] = [
       return [
         rawImpl({
           direct: raw,
-          routed: raw,
+          routed: rawRoutedRoute("/users/:id", raw),
           serve: bunServer({ routes: { "/users/:id": { GET: raw } } }),
         }),
         mushikiImpl(mushiki, "/users/:id", "GET"),
@@ -363,6 +393,7 @@ const SCENARIOS: Scenario[] = [
     path: "/users/42",
     params: { id: "42" },
     expectStatus: 200,
+    expectText: "42",
     legacyGate: true,
     notes:
       "Elysia returns a plain object (native JSON serializer); Mushiki/Hono use Response.json/c.json.",
@@ -376,7 +407,7 @@ const SCENARIOS: Scenario[] = [
       return [
         rawImpl({
           direct: raw,
-          routed: raw,
+          routed: rawRoutedRoute("/users/:id", raw),
           serve: bunServer({ routes: { "/users/:id": { GET: raw } } }),
         }),
         mushikiImpl(mushiki, "/users/:id", "GET"),
@@ -743,13 +774,18 @@ async function measureInProcess(
   // cannot silently benchmark a fast 404.
   for (const impl of selected) {
     const run = impl[mode]!
-    const response = await run(makeRequest(scenario))
+    const response = await run(makeRequest(scenario, mode))
     if (response.status !== scenario.expectStatus) {
       throw new Error(
         `${scenario.id}/${impl.name}/${mode}: expected status ${scenario.expectStatus}, got ${response.status}`,
       )
     }
-    await response.text()
+    const body = await response.text()
+    if (scenario.expectText !== undefined && !body.includes(scenario.expectText)) {
+      throw new Error(
+        `${scenario.id}/${impl.name}/${mode}: response body missing ${JSON.stringify(scenario.expectText)}`,
+      )
+    }
   }
 
   const collected = new Map<string, number[]>()
@@ -762,7 +798,7 @@ async function measureInProcess(
       const run = impl[mode]!
       const result = await measureAsync(
         async () => {
-          const response = await run(makeRequest(scenario))
+          const response = await run(makeRequest(scenario, mode))
           await response.text()
         },
         { warmup: 500, samples: 3, targetMs: 50 },

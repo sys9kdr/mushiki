@@ -87,6 +87,7 @@ const SUBPATHS: Record<string, string> = {
   helmet: "helmet",
   "idle-timeout": "idleTimeout",
   "ip-restriction": "ipRestriction",
+  jwt: "jwt",
   logger: "logger",
   llms: "generateLlmsTxt",
   mcp: "generateMcpTools",

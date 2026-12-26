@@ -138,6 +138,11 @@
       "bun": "./middleware/ip-restriction.ts",
       "default": "./middleware/ip-restriction.ts"
     },
+    "./jwt": {
+      "types": "./dist/middleware/jwt.d.ts",
+      "bun": "./middleware/jwt.ts",
+      "default": "./middleware/jwt.ts"
+    },
     "./logger": {
       "types": "./dist/middleware/logger.d.ts",
       "bun": "./middleware/logger.ts",
