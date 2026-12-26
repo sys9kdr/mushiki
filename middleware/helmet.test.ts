@@ -191,4 +191,15 @@ describe("helmet", () => {
       server.stop()
     }
   })
+
+  test("passes through undefined results on WebSocket upgrades (sync and async)", async () => {
+    const mw = helmet()
+    const ctx = {
+      req: new Request("http://x/ws", { headers: { upgrade: "websocket" } }),
+      params: {},
+      state: {},
+    } as any
+    expect(mw(ctx, () => undefined as any)).toBeUndefined()
+    expect(await mw(ctx, async () => undefined as any)).toBeUndefined()
+  })
 })

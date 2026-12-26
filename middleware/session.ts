@@ -273,7 +273,10 @@ export function session<Data extends SessionData = SessionData>(
       if (timingSafeEqual(hasher.digest(), signature)) {
         const result = { id, secretIndex: i }
         if (value.length <= 256) {
-          if (verifiedCache.size >= 1024) verifiedCache.clear()
+          if (verifiedCache.size >= 1024) {
+            const oldest = verifiedCache.keys().next().value
+            if (oldest !== undefined) verifiedCache.delete(oldest)
+          }
           verifiedCache.set(value, result)
         }
         return result
@@ -290,9 +293,17 @@ export function session<Data extends SessionData = SessionData>(
   const tombstones = new Map<string, number>()
   const tombstone = (id: string) => {
     const now = Date.now()
-    for (const [oldId, until] of tombstones) {
-      if (until <= now) tombstones.delete(oldId)
+    // Expiry is insertion-ordered (fixed maxAge, monotonic clock): only the
+    // oldest prefix can be expired, so pruning is amortized O(1).
+    while (tombstones.size > 0) {
+      const first = tombstones.entries().next()
+      if (first.done) break
+      const [oldId, until] = first.value
+      if (until > now) break
+      tombstones.delete(oldId)
     }
+    // Re-insert so a refreshed tombstone moves to the back of the queue.
+    tombstones.delete(id)
     tombstones.set(id, now + maxAge * 1000)
     while (tombstones.size > 10_000) {
       tombstones.delete(tombstones.keys().next().value!)
@@ -332,8 +343,14 @@ export function session<Data extends SessionData = SessionData>(
     )
   }
 
-  const finish = (st: RequestState, response: unknown): Response | Promise<Response> => {
+  const finish = (
+    st: RequestState,
+    response: unknown,
+    isUpgrade: boolean,
+  ): Response | Promise<Response> => {
     if (!(response instanceof Response)) {
+      // Successful WebSocket upgrades return undefined (Bun owns the socket).
+      if (isUpgrade) return response as Response
       throw new TypeError("session downstream must return a Response")
     }
 
@@ -445,10 +462,13 @@ export function session<Data extends SessionData = SessionData>(
       },
     }
     ctx.state.session = sessionObject
+    const isUpgrade = ctx.req.headers.get("upgrade")?.toLowerCase() === "websocket"
     const response = next(ctx)
-    if (response instanceof Response) return finish(st, response)
-    if (isThenable(response)) return Promise.resolve(response).then((r) => finish(st, r))
-    return finish(st, response)
+    if (response instanceof Response) return finish(st, response, isUpgrade)
+    if (isThenable(response)) {
+      return Promise.resolve(response).then((r) => finish(st, r, isUpgrade))
+    }
+    return finish(st, response, isUpgrade)
   }
 
   const finishFresh = (
@@ -659,7 +679,8 @@ function deepEqual(
       if (sa[i] === a && sb[i] === b) return true
     }
   }
-  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const proto = Object.getPrototypeOf(a)
+  if (proto !== Object.getPrototypeOf(b)) return false
   sa.push(a)
   sb.push(b)
   let equal = true
@@ -670,6 +691,89 @@ function deepEqual(
     } else {
       for (let i = 0; i < a.length; i++) {
         if (!deepEqual(a[i], bArr[i], sa, sb)) {
+          equal = false
+          break
+        }
+      }
+    }
+  } else if (proto === Date.prototype) {
+    equal = Object.is((a as Date).getTime(), (b as Date).getTime())
+  } else if (proto === RegExp.prototype) {
+    const ra = a as RegExp
+    const rb = b as RegExp
+    equal =
+      ra.source === rb.source &&
+      ra.flags === rb.flags &&
+      ra.lastIndex === rb.lastIndex
+  } else if (proto === Map.prototype) {
+    const ma = a as Map<unknown, unknown>
+    const mb = b as Map<unknown, unknown>
+    if (ma.size !== mb.size) {
+      equal = false
+    } else {
+      const ia = ma.entries()
+      const ib = mb.entries()
+      while (equal) {
+        const ea = ia.next()
+        const eb = ib.next()
+        if (ea.done || eb.done) {
+          if (ea.done !== eb.done) equal = false
+          break
+        }
+        if (
+          !deepEqual(ea.value[0], eb.value[0], sa, sb) ||
+          !deepEqual(ea.value[1], eb.value[1], sa, sb)
+        ) {
+          equal = false
+        }
+      }
+    }
+  } else if (proto === Set.prototype) {
+    const saSet = a as Set<unknown>
+    const sbSet = b as Set<unknown>
+    if (saSet.size !== sbSet.size) {
+      equal = false
+    } else {
+      const ia = saSet.values()
+      const ib = sbSet.values()
+      while (equal) {
+        const ea = ia.next()
+        const eb = ib.next()
+        if (ea.done || eb.done) {
+          if (ea.done !== eb.done) equal = false
+          break
+        }
+        if (!deepEqual(ea.value, eb.value, sa, sb)) equal = false
+      }
+    }
+  } else if (
+    proto === ArrayBuffer.prototype ||
+    (typeof SharedArrayBuffer !== "undefined" && proto === SharedArrayBuffer.prototype)
+  ) {
+    const ba = a as ArrayBufferLike
+    const bb = b as ArrayBufferLike
+    if (ba.byteLength !== bb.byteLength) {
+      equal = false
+    } else {
+      const ua = new Uint8Array(ba)
+      const ub = new Uint8Array(bb)
+      for (let i = 0; i < ua.length; i++) {
+        if (ua[i] !== ub[i]) {
+          equal = false
+          break
+        }
+      }
+    }
+  } else if (ArrayBuffer.isView(a)) {
+    const va = a as ArrayBufferView
+    const vb = b as ArrayBufferView
+    if (va.byteLength !== vb.byteLength) {
+      equal = false
+    } else {
+      const ua = new Uint8Array(va.buffer, va.byteOffset, va.byteLength)
+      const ub = new Uint8Array(vb.buffer, vb.byteOffset, vb.byteLength)
+      for (let i = 0; i < ua.length; i++) {
+        if (ua[i] !== ub[i]) {
           equal = false
           break
         }

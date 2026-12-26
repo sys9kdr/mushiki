@@ -91,4 +91,15 @@ describe("rateLimit", () => {
       expect(await res.json()).toEqual({ error: "slow down" })
     })
   })
+
+  test("passes through undefined results on WebSocket upgrades (sync and async)", async () => {
+    const mw = rateLimit({ windowMs: 60_000, limit: 5 })
+    const ctx = {
+      req: new Request("http://x/ws", { headers: { upgrade: "websocket" } }),
+      params: {},
+      state: {},
+    } as any
+    expect(mw(ctx, () => undefined as any)).toBeUndefined()
+    expect(await mw(ctx, async () => undefined as any)).toBeUndefined()
+  })
 })

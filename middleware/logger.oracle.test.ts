@@ -291,21 +291,17 @@ describe("logger oracle", () => {
     }
   })
 
-  test("rethrows TypeError and logs 500 when downstream returns a non-Response", async () => {
+  test("passes through non-Response results including WebSocket upgrade undefined", async () => {
     const { entries, sink } = collect()
     const mw = logger({ sink }) as any
     const ctx = ctxFor("http://x/not-response")
-    let caught: unknown
-    try {
-      await mw(ctx, async () => ({ ok: true }) as any)
-    } catch (error) {
-      caught = error
-    }
-    expect(caught).toBeInstanceOf(TypeError)
-    expect((caught as Error).message).toBe("downstream handler must return a Response")
-    expect(entries[0]!.status).toBe(500)
-    expect(entries[0]!.level).toBe("error")
-    expect(entries[0]!.error).toBe("downstream handler must return a Response")
+    const value = { ok: true }
+    expect(await mw(ctx, async () => value as any)).toBe(value)
+    expect(await mw(ctx, () => value as any)).toBe(value)
+    const wsCtx = ctxFor("http://x/ws", { headers: { upgrade: "websocket" } })
+    expect(await mw(wsCtx, async () => undefined)).toBeUndefined()
+    expect(await mw(wsCtx, () => undefined)).toBeUndefined()
+    expect(entries).toHaveLength(0)
   })
 
   test("logs a placeholder when the thrown value cannot be stringified", async () => {
