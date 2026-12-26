@@ -229,6 +229,22 @@ describe("serveStatic", () => {
     expect(await res.text()).toBe("hello world")
   })
 
+  test("fast pathname handles queries and falls back to URL normalization for dot segments", async () => {
+    const app = makeApp()
+    const query = await app.request("/static/hello.txt?next=../secret.txt&x=%2e%2e")
+    expect(query.status).toBe(200)
+    expect(await query.text()).toBe("hello world")
+
+    // Dot segments and encoded dots keep standard URL normalization.
+    const normalized = await app.request("/static/sub/../hello.txt")
+    expect(normalized.status).toBe(200)
+    expect(await normalized.text()).toBe("hello world")
+
+    const escaped = await app.request("/static/%2e%2e/secret.txt")
+    expect([400, 404]).toContain(escaped.status)
+    expect(await escaped.text()).not.toContain("TOP SECRET")
+  })
+
   test("symlinks inside root pointing outside are rejected, inside symlinks work", async () => {
     const app = makeApp()
     const escape = await app.request("/static/escape.txt")
@@ -358,6 +374,54 @@ describe("serveStatic", () => {
 
     const allApp = createApp().all("/files/*", serveStatic(root, { prefix: "/files" }))
     expect((await allApp.request("/files/hello.txt", { method: "POST" })).status).toBe(404)
+  })
+
+  test("warm responses reuse cached headers without cross-request mutation", async () => {
+    const app = makeApp({ maxAge: 60, headers: { "x-static": "warm" } })
+    const first = await app.request("/static/hello.txt")
+    expect(first.status).toBe(200)
+    expect(first.headers.get("content-length")).toBe("11")
+    expect(first.headers.get("cache-control")).toBe("public, max-age=60")
+    expect(first.headers.get("x-static")).toBe("warm")
+    const etag = first.headers.get("etag")!
+
+    const cached = await app.request("/static/hello.txt", {
+      headers: { "if-none-match": etag },
+    })
+    expect(cached.status).toBe(304)
+    expect(cached.headers.get("content-type")).toBeNull()
+    expect(cached.headers.get("content-length")).toBeNull()
+    expect(cached.headers.get("x-static")).toBe("warm")
+
+    const range = await app.request("/static/hello.txt", {
+      headers: { range: "bytes=0-4" },
+    })
+    expect(range.status).toBe(206)
+    expect(range.headers.get("content-length")).toBe("5")
+    expect(range.headers.get("x-static")).toBe("warm")
+
+    const after = await app.request("/static/hello.txt")
+    expect(after.status).toBe(200)
+    expect(after.headers.get("content-type")).toContain("text/plain")
+    expect(after.headers.get("content-length")).toBe("11")
+    expect(after.headers.get("cache-control")).toBe("public, max-age=60")
+    expect(after.headers.get("x-static")).toBe("warm")
+    expect(after.headers.get("etag")).toBe(etag)
+    expect(await after.text()).toBe("hello world")
+  })
+
+  test("dynamic cacheControl and headers resolvers stay per-request", async () => {
+    let counter = 0
+    const app = makeApp({
+      cacheControl: () => `private, max-age=${++counter}`,
+      headers: () => ({ "x-seq": String(counter) }),
+    })
+    const first = await app.request("/static/hello.txt")
+    const second = await app.request("/static/hello.txt")
+    expect(first.headers.get("cache-control")).toBe("private, max-age=1")
+    expect(first.headers.get("x-seq")).toBe("1")
+    expect(second.headers.get("cache-control")).toBe("private, max-age=2")
+    expect(second.headers.get("x-seq")).toBe("2")
   })
 
   test("special filenames, root normalization, and custom notFound", async () => {

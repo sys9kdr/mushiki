@@ -519,6 +519,90 @@ describe("staticDir app.request() fallback", () => {
     expect(await rootWildcard.text()).toBe("hello world")
   })
 
+  test("fallback warm responses reuse headers and detect file changes, deletion, and directories", async () => {
+    const app = createApp().get("/warm/*", staticDir(root))
+
+    const first = await app.request("/warm/hello.txt")
+    expect(first.status).toBe(200)
+    const etag = first.headers.get("etag")!
+    const cached = await app.request("/warm/hello.txt", {
+      headers: { "if-none-match": etag },
+    })
+    expect(cached.status).toBe(304)
+    expect(cached.headers.get("content-type")).toContain("text/plain")
+    expect(cached.headers.get("content-length")).toBeNull()
+    expect(cached.headers.get("accept-ranges")).toBeNull()
+
+    const range = await app.request("/warm/hello.txt", {
+      headers: { range: "bytes=0-4" },
+    })
+    expect(range.status).toBe(206)
+    expect(range.headers.get("content-length")).toBe("5")
+    const after = await app.request("/warm/hello.txt")
+    expect(after.status).toBe(200)
+    expect(after.headers.get("content-length")).toBe("11")
+    expect(after.headers.get("accept-ranges")).toBe("bytes")
+    expect(after.headers.get("content-type")).toContain("text/plain")
+    expect(after.headers.get("etag")).toBe(etag)
+    expect(await after.text()).toBe("hello world")
+
+    const mutablePath = `${root}/warm-mutable.txt`
+    await Bun.write(mutablePath, "first")
+    const before = await app.request("/warm/warm-mutable.txt")
+    expect(await before.text()).toBe("first")
+    const beforeEtag = before.headers.get("etag")!
+    const nextBody = "second-longer-content"
+    await Bun.write(mutablePath, nextBody)
+    const changed = await app.request("/warm/warm-mutable.txt")
+    expect(changed.status).toBe(200)
+    expect(await changed.text()).toBe(nextBody)
+    expect(changed.headers.get("etag")).not.toBe(beforeEtag)
+
+    const deletePath = `${root}/warm-delete.txt`
+    await Bun.write(deletePath, "gone")
+    expect((await app.request("/warm/warm-delete.txt")).status).toBe(200)
+    Bun.spawnSync(["rm", deletePath])
+    expect((await app.request("/warm/warm-delete.txt")).status).toBe(404)
+
+    const dirPath = `${root}/warm-dir-case.txt`
+    await Bun.write(dirPath, "file")
+    expect((await app.request("/warm/warm-dir-case.txt")).status).toBe(200)
+    Bun.spawnSync(["rm", dirPath])
+    Bun.spawnSync(["mkdir", dirPath])
+    const redirect = await app.request("/warm/warm-dir-case.txt", { redirect: "manual" })
+    expect(redirect.status).toBe(301)
+    expect(redirect.headers.get("location")).toBe("/warm/warm-dir-case.txt/")
+    expect((await app.request("/warm/warm-dir-case.txt/")).status).toBe(404)
+    Bun.spawnSync(["rmdir", dirPath])
+  })
+
+  test("fallback warm cache detects symlink retargets", async () => {
+    const linkPath = `${root}/warm-link.txt`
+    const insidePath = `${root}/warm-inside.txt`
+    const otherInsidePath = `${root}/warm-other.txt`
+    const outsidePath = `${base}/warm-secret.txt`
+    await Bun.write(insidePath, "inside-data")
+    await Bun.write(otherInsidePath, "other-data")
+    await Bun.write(outsidePath, "escape-data")
+    Bun.spawnSync(["touch", "-r", insidePath, outsidePath])
+    Bun.spawnSync(["ln", "-sf", "warm-inside.txt", linkPath])
+
+    const app = createApp().get("/warm/*", staticDir(root))
+    const inside = await app.request("/warm/warm-link.txt")
+    expect(inside.status).toBe(200)
+    expect(await inside.text()).toBe("inside-data")
+
+    Bun.spawnSync(["ln", "-sf", outsidePath, linkPath])
+    const escaped = await app.request("/warm/warm-link.txt")
+    expect(escaped.status).toBe(404)
+    expect(await escaped.text()).not.toContain("escape-data")
+
+    Bun.spawnSync(["ln", "-sf", "warm-other.txt", linkPath])
+    const retargeted = await app.request("/warm/warm-link.txt")
+    expect(retargeted.status).toBe(200)
+    expect(await retargeted.text()).toBe("other-data")
+  })
+
   test("fallback handles missing roots and defensive non-matching requests", async () => {
     const missingRoot = createApp().get("/gone/*", staticDir(`${base}/does-not-exist`))
     expect((await missingRoot.request("/gone/file.txt")).status).toBe(404)
