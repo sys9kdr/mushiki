@@ -47,6 +47,40 @@ export function isStaticDirRoute(
 
 type FileStat = Awaited<ReturnType<Bun.BunFile["stat"]>>
 
+type DirMeta = {
+  canonical: string
+  size: number
+  mtimeMs: number
+  etag: string
+  needsRealpath: boolean
+  headers: Headers
+}
+
+const MISSING_MTIME = 4503599627370495
+const MAX_CACHE_ENTRIES = 1024
+const META_CACHE = new WeakMap<object, Map<string, DirMeta>>()
+
+function metaCacheForRoute(route: Bun.Serve.DirectoryRouteOptions): Map<string, DirMeta> {
+  let cache = META_CACHE.get(route)
+  if (cache === undefined) {
+    cache = new Map()
+    META_CACHE.set(route, cache)
+  }
+  return cache
+}
+
+function rememberMeta(
+  cache: Map<string, DirMeta>,
+  candidate: string,
+  meta: DirMeta,
+): void {
+  if (cache.size >= MAX_CACHE_ENTRIES && !cache.has(candidate)) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(candidate, meta)
+}
+
 /**
  * Serve a directory route value in JavaScript. Used by `app.request()` and
  * middleware-wrapped routes; the native `Bun.serve()` path never calls this.
@@ -88,10 +122,19 @@ export async function serveStaticDirRoute(
   if (root === null) return notFound()
   const candidate =
     segments.length === 0 ? root : joinPath(root, segments.join("/"))
+  const cache = metaCacheForRoute(route)
+  if (!directory) {
+    const warm = serveFileWarm(cache, candidate, req, root)
+    if (warm !== null) return warm
+  }
   const stat = await statPath(candidate)
-  if (stat === null) return notFound()
+  if (stat === null) {
+    cache.delete(candidate)
+    return notFound()
+  }
 
   if (stat.isDirectory()) {
+    cache.delete(candidate)
     if (!directory) {
       return new Response(null, {
         status: 301,
@@ -103,57 +146,135 @@ export async function serveStaticDirRoute(
       return notFound()
     }
     const indexCandidate = joinPath(canonicalDir, "index.html")
+    const warmIndex = serveFileWarm(cache, indexCandidate, req, root)
+    if (warmIndex !== null) return warmIndex
     const indexStat = await statPath(indexCandidate)
-    if (indexStat === null || !indexStat.isFile()) return notFound()
-    return serveFile(indexCandidate, indexStat, req, root)
+    if (indexStat === null || !indexStat.isFile()) {
+      cache.delete(indexCandidate)
+      return notFound()
+    }
+    return serveFile(cache, indexCandidate, indexStat, req, root)
   }
 
-  if (!stat.isFile() || directory) return notFound()
-  return serveFile(candidate, stat, req, root)
+  if (!stat.isFile() || directory) {
+    cache.delete(candidate)
+    return notFound()
+  }
+  return serveFile(cache, candidate, stat, req, root)
 }
 
-async function serveFile(
+// Warm path: validate cached metadata with Bun.file's sync size/lastModified
+// probes and re-check canonical resolution so changes, deletions, directory
+// conversions, and symlink retargets cannot serve stale or escaping content.
+function serveFileWarm(
+  cache: Map<string, DirMeta>,
+  candidate: string,
+  req: Request,
+  root: string,
+): Response | null {
+  const meta = cache.get(candidate)
+  if (meta === undefined) return null
+  const file = Bun.file(candidate)
+  if (!(file instanceof Blob)) return null
+  const mtimeMs = file.lastModified
+  if (mtimeMs === MISSING_MTIME) {
+    cache.delete(candidate)
+    return notFound()
+  }
+  if (meta.size !== file.size || meta.mtimeMs !== mtimeMs) return null
+
+  let canonical: string | null
+  if (meta.needsRealpath || meta.canonical !== candidate) {
+    canonical = realpathFile(candidate)
+  } else {
+    canonical = tryResolveSync(candidate)
+    if (canonical === null) {
+      cache.delete(candidate)
+      return null
+    }
+  }
+  if (canonical === null || canonical !== meta.canonical || !isInsideRoot(canonical, root)) {
+    cache.delete(candidate)
+    return null
+  }
+  const servedFile = canonical === candidate ? file : Bun.file(canonical)
+  return respondWithMeta(meta, servedFile, req)
+}
+
+function serveFile(
+  cache: Map<string, DirMeta>,
   candidate: string,
   stat: FileStat,
   req: Request,
   root: string,
-): Promise<Response> {
-  const canonical = realpathFile(candidate)
-  if (canonical === null || !isInsideRoot(canonical, root)) return notFound()
-
-  const file = Bun.file(canonical)
-  const size = stat.size
-  const mtimeMs = stat.mtimeMs
-  const contentType = file.type || "application/octet-stream"
-  const lastModified = new Date(mtimeMs).toUTCString()
-  const etag = `W/"${size.toString(16)}-${Math.floor(mtimeMs / 1000).toString(16)}"`
-
-  const baseHeaders = new Headers()
-  baseHeaders.set("content-type", contentType)
-  baseHeaders.set("etag", etag)
-  baseHeaders.set("last-modified", lastModified)
-
-  if (notModified(req, etag, mtimeMs)) {
-    return new Response(null, { status: 304, headers: baseHeaders })
+): Response {
+  const resolved = tryResolveSync(candidate)
+  let canonical: string | null
+  let needsRealpath = false
+  if (resolved === null) {
+    needsRealpath = true
+    canonical = realpathDir(candidate)
+  } else if (resolved !== candidate) {
+    canonical = realpathDir(candidate)
+  } else {
+    canonical = resolved
+  }
+  if (canonical === null || !isInsideRoot(canonical, root)) {
+    cache.delete(candidate)
+    return notFound()
   }
 
-  const headers = new Headers(baseHeaders)
+  const file = Bun.file(canonical)
+  const native = file instanceof Blob
+  const size = stat.size
+  const mtimeMs = Math.floor(stat.mtimeMs)
+  const contentType = file.type || "application/octet-stream"
+  const lastModified = new Date(stat.mtimeMs).toUTCString()
+  const etag = `W/"${size.toString(16)}-${Math.floor(stat.mtimeMs / 1000).toString(16)}"`
+
+  const headers = new Headers()
+  headers.set("content-type", contentType)
+  headers.set("etag", etag)
+  headers.set("last-modified", lastModified)
   headers.set("accept-ranges", "bytes")
   headers.set("content-length", String(size))
 
+  const meta: DirMeta = {
+    canonical,
+    size,
+    mtimeMs,
+    etag,
+    needsRealpath,
+    headers,
+  }
+  if (native) rememberMeta(cache, candidate, meta)
+  return respondWithMeta(meta, file, req)
+}
+
+function respondWithMeta(meta: DirMeta, file: Bun.BunFile, req: Request): Response {
+  if (notModified(req, meta.etag, meta.mtimeMs)) {
+    const headers = new Headers(meta.headers)
+    headers.delete("accept-ranges")
+    headers.delete("content-length")
+    return new Response(null, { status: 304, headers })
+  }
+
   const rangeHeader = req.headers.get("range")
-  const range = rangeHeader === null ? null : parseRange(rangeHeader, size)
+  const range = rangeHeader === null ? null : parseRange(rangeHeader, meta.size)
   if (range === "unsatisfiable") {
+    const headers = new Headers(meta.headers)
     headers.set("content-length", "0")
-    headers.set("content-range", `bytes */${size}`)
+    headers.set("content-range", `bytes */${meta.size}`)
     return new Response(null, { status: 416, headers })
   }
 
   let status = 200
+  let headers = meta.headers
   let bodyFile = file
   if (range !== null) {
     status = 206
-    headers.set("content-range", `bytes ${range.start}-${range.end}/${size}`)
+    headers = new Headers(meta.headers)
+    headers.set("content-range", `bytes ${range.start}-${range.end}/${meta.size}`)
     headers.set("content-length", String(range.end - range.start + 1))
     bodyFile = file.slice(range.start, range.end + 1)
   }
@@ -312,8 +433,10 @@ function parseRange(
 }
 
 async function statPath(path: string): Promise<FileStat | null> {
+  const file = Bun.file(path)
+  if (file instanceof Blob && file.lastModified === MISSING_MTIME) return null
   try {
-    return await Bun.file(path).stat()
+    return await file.stat()
   } catch (error) {
     if (isMissingError(error)) return null
     throw error
@@ -361,20 +484,23 @@ function canonicalRoot(dir: string): string | null {
   return stripTrailingSlash(real)
 }
 
+function tryResolveSync(path: string): string | null {
+  try {
+    return stripTrailingSlash(Bun.resolveSync(path, "/"))
+  } catch {
+    return null
+  }
+}
+
 // Files (including symlinks) resolve through Bun's native resolver without
 // spawning a process. Directories are not modules, so they use the OS
 // realpath once (root is cached above; directory index requests are rare).
 function realpathFile(path: string): string | null {
-  try {
-    const resolved = Bun.resolveSync(path, "/")
-    if (resolved === path) return stripTrailingSlash(resolved)
-    // Symlink: use OS realpath so retargets are not hidden by Bun's resolver
-    // cache.
-    return realpathDir(path)
-  } catch {
-    // Missing files and filenames containing "?" fall back to OS realpath.
-    return realpathDir(path)
-  }
+  const resolved = tryResolveSync(path)
+  if (resolved === path) return resolved
+  // Symlinks and paths the resolver rejects (e.g. containing "?") use the OS
+  // realpath so retargets are not hidden by Bun's resolver cache.
+  return realpathDir(path)
 }
 
 function realpathDir(path: string): string | null {

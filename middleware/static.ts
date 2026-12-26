@@ -120,11 +120,13 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     canonical: string
     size: number
     mtimeMs: number
-    contentType: string
-    lastModified: string
     etag: string | null
     needsRealpath: boolean
     opened: boolean
+    /** Prebuilt full response headers when both resolvers are static. */
+    headers: Headers | null
+    /** Invariant headers used to build per-request headers for resolvers. */
+    baseHeaders: Headers | null
   }
   type Prepared =
     | Response
@@ -177,20 +179,33 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     return notFoundResponse()
   }
 
-  const buildHeaders = (meta: StaticMeta, relativePath: string): Headers => {
-    const headers = new Headers()
-    headers.set("content-type", meta.contentType)
-    headers.set("content-length", String(meta.size))
-    headers.set("accept-ranges", "bytes")
-    headers.set("cache-control", cacheControlFor(relativePath))
-    headers.set("last-modified", meta.lastModified)
-    if (meta.etag !== null) headers.set("etag", meta.etag)
-    const extra =
-      typeof headersOption === "function" ? headersOption(relativePath) : headersOption
+  const dynamicCacheControl = typeof cacheControlOption === "function"
+  const dynamicExtraHeaders = typeof headersOption === "function"
+  const staticExtraHeaders = dynamicExtraHeaders ? null : headersOption
+
+  const applyExtraHeaders = (headers: Headers, relativePath: string): void => {
+    const extra = dynamicExtraHeaders
+      ? (headersOption as (path: string) => Record<string, string> | undefined)(relativePath)
+      : staticExtraHeaders
     if (extra) {
       for (const [name, value] of Object.entries(extra)) headers.set(name, value)
     }
+  }
+
+  // Returns the full header set. With static resolvers this is a shared,
+  // prebuilt Headers instance that must not be mutated (Response copies it);
+  // with function resolvers a fresh instance is built for each request.
+  const fullHeaders = (meta: StaticMeta, relativePath: string): Headers => {
+    if (meta.headers !== null) return meta.headers
+    const headers = new Headers(meta.baseHeaders!)
+    headers.set("cache-control", cacheControlFor(relativePath))
+    applyExtraHeaders(headers, relativePath)
     return headers
+  }
+
+  const mutableHeaders = (meta: StaticMeta, relativePath: string): Headers => {
+    const headers = fullHeaders(meta, relativePath)
+    return meta.headers !== null ? new Headers(headers) : headers
   }
 
   const prepare = (
@@ -199,8 +214,8 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     meta: StaticMeta,
     relativePath: string,
   ): Prepared => {
-    const headers = buildHeaders(meta, relativePath)
     if (meta.etag !== null && matchesIfNoneMatch(ctx.req.headers.get("if-none-match"), meta.etag)) {
+      const headers = mutableHeaders(meta, relativePath)
       headers.delete("content-length")
       headers.delete("content-type")
       return new Response(null, { status: 304, headers })
@@ -209,6 +224,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     const rangeHeader = ctx.req.headers.get("range")
     const range = rangeHeader === null ? null : parseRange(rangeHeader, meta.size)
     if (range === "unsatisfiable") {
+      const headers = mutableHeaders(meta, relativePath)
       headers.set("content-range", `bytes */${meta.size}`)
       headers.delete("content-length")
       headers.delete("content-type")
@@ -216,8 +232,10 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     }
 
     let status = 200
+    let headers = fullHeaders(meta, relativePath)
     if (range !== null) {
       status = 206
+      if (meta.headers !== null) headers = new Headers(headers)
       headers.set("content-range", `bytes ${range.start}-${range.end}/${meta.size}`)
       headers.set("content-length", String(range.end - range.start + 1))
     }
@@ -231,16 +249,47 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     mtimeMs: number,
     contentType: string,
     needsRealpath: boolean,
-  ): StaticMeta => ({
-    canonical,
-    size,
-    mtimeMs: Math.floor(mtimeMs),
-    contentType,
-    lastModified: new Date(mtimeMs).toUTCString(),
-    etag: useEtag ? makeEtag(size, mtimeMs) : null,
-    needsRealpath,
-    opened: false,
-  })
+    relativePath: string,
+  ): StaticMeta => {
+    const lastModified = new Date(mtimeMs).toUTCString()
+    const etag = useEtag ? makeEtag(size, mtimeMs) : null
+    if (!dynamicCacheControl && !dynamicExtraHeaders) {
+      const headers = new Headers()
+      headers.set("content-type", contentType)
+      headers.set("content-length", String(size))
+      headers.set("accept-ranges", "bytes")
+      headers.set("cache-control", cacheControlFor(relativePath))
+      headers.set("last-modified", lastModified)
+      if (etag !== null) headers.set("etag", etag)
+      applyExtraHeaders(headers, relativePath)
+      return {
+        canonical,
+        size,
+        mtimeMs: Math.floor(mtimeMs),
+        etag,
+        needsRealpath,
+        opened: false,
+        headers,
+        baseHeaders: null,
+      }
+    }
+    const baseHeaders = new Headers()
+    baseHeaders.set("content-type", contentType)
+    baseHeaders.set("content-length", String(size))
+    baseHeaders.set("accept-ranges", "bytes")
+    baseHeaders.set("last-modified", lastModified)
+    if (etag !== null) baseHeaders.set("etag", etag)
+    return {
+      canonical,
+      size,
+      mtimeMs: Math.floor(mtimeMs),
+      etag,
+      needsRealpath,
+      opened: false,
+      headers: null,
+      baseHeaders,
+    }
+  }
 
   const serveWarm = (
     ctx: Context<any>,
@@ -249,16 +298,16 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     relativePath: string,
     candidate: string,
   ): Response | Promise<Response> | null => {
+    const meta = cache.get(candidate)
+    if (meta === undefined) return null
     const file = Bun.file(candidate)
     if (!(file instanceof Blob)) return null
-    const size = file.size
     const mtimeMs = file.lastModified
     if (mtimeMs === MISSING_MTIME) {
       cache.delete(candidate)
       return miss(ctx, next)
     }
-    const meta = cache.get(candidate)
-    if (meta === undefined || meta.size !== size || meta.mtimeMs !== mtimeMs) return null
+    if (meta.size !== file.size || meta.mtimeMs !== mtimeMs) return null
 
     let canonical: string | null
     if (meta.needsRealpath || meta.canonical !== candidate) {
@@ -300,6 +349,10 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     const file = Bun.file(candidate)
     const native = file instanceof Blob
     const previous = cache.get(candidate)
+    if (native && file.lastModified === MISSING_MTIME) {
+      if (previous !== undefined) cache.delete(candidate)
+      return miss(ctx, next)
+    }
     let stat: Awaited<ReturnType<Bun.BunFile["stat"]>>
     try {
       stat = await file.stat()
@@ -339,6 +392,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
       stat.mtimeMs,
       servedFile.type || "application/octet-stream",
       needsRealpath,
+      relativePath,
     )
     const prepared = prepare(ctx, method, meta, relativePath)
     if (prepared instanceof Response) {
@@ -377,8 +431,8 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     }
     const decoded = decodeRelative(relativeRaw)
     if (decoded === null) return badRequest()
-    const { parts, directory } = decoded
-    if (parts.some((part) => part.startsWith("."))) {
+    const { parts, directory, hasDotfile } = decoded
+    if (hasDotfile) {
       if (dotfiles === "allow") {
         // continue
       } else if (dotfiles === "deny") {
@@ -410,6 +464,8 @@ function normalizePrefix(prefix: unknown): string | null {
 }
 
 function requestPathname(req: Request): string | null {
+  const fast = fastPathname(req.url)
+  if (fast !== null) return fast
   try {
     let pathname = new URL(req.url).pathname
     while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
@@ -421,6 +477,52 @@ function requestPathname(req: Request): string | null {
   }
 }
 
+// Lightweight parser for ordinary http(s) request URLs. Dot segments, encoded
+// dots, and backslashes fall back to `new URL()` so normalization and rejection
+// stay identical to the standard parser.
+function fastPathname(url: string): string | null {
+  let start: number
+  if (url.startsWith("http://")) start = 7
+  else if (url.startsWith("https://")) start = 8
+  else return null
+  const length = url.length
+  let pathStart = start
+  while (pathStart < length) {
+    const code = url.charCodeAt(pathStart)
+    if (code === 47) break
+    if (code === 63 || code === 35) return "/"
+    if (code === 92) return null
+    pathStart++
+  }
+  if (pathStart >= length) return "/"
+  let end = pathStart + 1
+  while (end < length) {
+    const code = url.charCodeAt(end)
+    if (code === 63 || code === 35) break
+    end++
+  }
+  for (let i = pathStart; i < end; i++) {
+    const code = url.charCodeAt(i)
+    if (code === 92) return null
+    if (code === 37 && url.charCodeAt(i + 1) === 50) {
+      const next = url.charCodeAt(i + 2)
+      if (next === 101 || next === 69) return null
+    }
+    if (code === 46) {
+      if (i !== pathStart && url.charCodeAt(i - 1) !== 47) continue
+      const next = i + 1 < end ? url.charCodeAt(i + 1) : -1
+      if (next === 47 || next === -1) return null
+      if (next === 46) {
+        const next2 = i + 2 < end ? url.charCodeAt(i + 2) : -1
+        if (next2 === 47 || next2 === -1) return null
+      }
+    }
+  }
+  let sliceStart = pathStart
+  while (end - sliceStart > 1 && url.charCodeAt(sliceStart + 1) === 47) sliceStart++
+  return url.slice(sliceStart, end)
+}
+
 function relativeUnderPrefix(pathname: string, prefix: string): string | null {
   if (prefix === "/") return pathname.startsWith("/") ? pathname.slice(1) : null
   if (pathname === prefix) return ""
@@ -430,20 +532,25 @@ function relativeUnderPrefix(pathname: string, prefix: string): string | null {
 
 function decodeRelative(
   relativeRaw: string,
-): { parts: string[]; directory: boolean } | null {
+): { parts: string[]; directory: boolean; hasDotfile: boolean } | null {
   if (relativeRaw.includes("\\")) return null
   if (relativeRaw.startsWith("/")) return null
   const directory = relativeRaw === "" || relativeRaw.endsWith("/")
   const rawParts = relativeRaw.split("/")
   if (directory) rawParts.pop()
   const parts: string[] = []
+  let hasDotfile = false
   for (const raw of rawParts) {
     if (raw === "") return null
     let decoded: string
-    try {
-      decoded = decodeURIComponent(raw)
-    } catch {
-      return null
+    if (raw.includes("%")) {
+      try {
+        decoded = decodeURIComponent(raw)
+      } catch {
+        return null
+      }
+    } else {
+      decoded = raw
     }
     if (
       decoded === "" ||
@@ -455,9 +562,10 @@ function decodeRelative(
     ) {
       return null
     }
+    if (!hasDotfile && decoded.charCodeAt(0) === 46) hasDotfile = true
     parts.push(decoded)
   }
-  return { parts, directory }
+  return { parts, directory, hasDotfile }
 }
 
 function normalizeAbsolute(input: string): string {
