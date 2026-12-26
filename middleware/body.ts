@@ -48,25 +48,27 @@ export type BodyParserOptions = {
 }
 
 const DEFAULT_LIMIT = 1024 * 1024
-const ENCODER = new TextEncoder()
 
 type BodyCache = {
-  /** Exact wire bytes (or lazily encoded from `t`). */
-  r?: Uint8Array
-  /** Decoded text from the native req.text() fast paths. */
-  t?: string
+  /** Exact received wire bytes, retained for raw/verify and cache reuse. */
+  r: Uint8Array
   /** Parsed body value. */
   p: unknown
   /** Decompressed/decoded size used to re-enforce a later limit. */
   d: number
 }
 
+// The cache is attached to the Request object so repeated body() middleware
+// in one request chain (and callers that inspect the same Request after a
+// body() call) share one parse. It is collected with the Request; clearing it
+// eagerly at response settle would break those post-chain cache-reuse paths,
+// so true lifecycle cleanup needs a core request-settle hook.
 const BODY_CACHE = Symbol("mushiki.bodyCache")
 
 type CachedRequest = Request & { [BODY_CACHE]?: BodyCache }
 
 function cachedRaw(cache: BodyCache): Uint8Array {
-  return cache.r ?? (cache.r = ENCODER.encode(cache.t!))
+  return cache.r
 }
 
 export function body(options: BodyParserOptions & { raw: true }): Middleware<RawBodyState>
@@ -186,24 +188,15 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
         if (contentLength > limit) overLimit = true
       }
     }
-    // A positive Content-Length with the simple fast path guarantees a body
-    // exists for valid requests; skip the expensive req.body stream getter.
-    let requestBody: ReadableStream<Uint8Array> | undefined
-    if (
-      raw ||
-      verify !== undefined ||
-      knownLength === undefined ||
-      knownLength <= 0 ||
-      overLimit ||
-      typeof req.method !== "string" ||
-      req.method === "GET" ||
-      req.method === "HEAD"
-    ) {
-      requestBody = req.body ?? undefined
-      if (!requestBody) {
-        setEmpty(ctx)
-        return next(ctx)
-      }
+    // Read through the body stream with a bounded reader even when a
+    // Content-Length is present: synthetic Request objects (app.request,
+    // mounted handlers, MCP) can declare a small length while streaming more
+    // bytes, and native req.text()/req.bytes() would buffer the whole body
+    // before the limit check.
+    const requestBody = req.body ?? undefined
+    if (!requestBody) {
+      setEmpty(ctx)
+      return next(ctx)
     }
     if (req.bodyUsed) {
       // Cache entries are only populated after the body has been consumed,
@@ -240,9 +233,8 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     const codings = rawEncoding === null ? EMPTY_CODINGS : parseContentEncoding(rawEncoding)
     if (codings === null) return unsupportedEncoding()
 
-    // Enforce the limit while reading: a chunked body without
-    // Content-Length must not be buffered in full before rejection. Known
-    // Content-Length requests can use Bun's native body read fast path.
+    // Enforce the limit while reading for both chunked and known-length
+    // requests so a small or lying Content-Length cannot buffer past it.
     return read(
       ctx,
       next,
@@ -301,62 +293,6 @@ function runVerify<State>(
   }
   if (peeked === false) return invalid()
   return done()
-}
-
-function readTextKnownLength<State>(
-  ctx: Context<State>,
-  next: Next<State>,
-  req: Request,
-  essence: string,
-  limit: number,
-  knownLength: number,
-): Response | Promise<Response> {
-  let pending: Promise<string>
-  try {
-    pending = req.text()
-  } catch {
-    return invalid()
-  }
-  const peeked = peekResult(pending)
-  if (peeked === REJECTED) return invalid()
-  if (peeked instanceof Promise) {
-    return peeked.then(
-      (text) => finishTextBody(ctx, next, req, text, essence, limit, knownLength),
-      () => invalid(),
-    )
-  }
-  return finishTextBody(ctx, next, req, peeked, essence, limit, knownLength)
-}
-
-function finishTextBody<State>(
-  ctx: Context<State>,
-  next: Next<State>,
-  req: Request,
-  text: string,
-  essence: string,
-  limit: number,
-  knownLength: number,
-): Response | Promise<Response> {
-  // UTF-8 is never shorter than UTF-16 code units, so this rejects an
-  // oversized body without scanning it first.
-  if (text.length > limit) return tooLarge()
-  const nonAscii = /[^\x00-\x7f]/.test(text)
-  const byteLength = nonAscii ? ENCODER.encode(text).length : text.length
-  let parsed: unknown
-  if (text.length !== 0) {
-    if (byteLength > limit) return tooLarge()
-    if (nonAscii && text.includes("\uFFFD")) {
-      if (ENCODER.encode(text).byteLength !== knownLength) return invalid()
-    }
-    try {
-      parsed = parseText(text, essence)
-    } catch {
-      return invalid()
-    }
-  }
-  ;(req as CachedRequest)[BODY_CACHE] = { t: text, p: parsed, d: byteLength }
-  ;(ctx.state as BodyState).body = parsed
-  return next(ctx)
 }
 
 type WriteParsed = (
@@ -505,15 +441,6 @@ function createFinish(
   }
 }
 
-function textFastEligible(essence: string, charset: string | undefined): boolean {
-  return (
-    essenceIsJson(essence) ||
-    essence === "application/x-www-form-urlencoded" ||
-    charset === undefined ||
-    /^utf-?8$/i.test(charset)
-  )
-}
-
 function readBytes(
   ctx: Context<any>,
   next: Next<any>,
@@ -528,25 +455,7 @@ function readBytes(
   parser: BodyParser<any> | undefined,
   finish: FinishBytes,
 ): Response | Promise<Response> {
-  if (knownLength !== undefined) {
-    let pending: Promise<Uint8Array>
-    try {
-      pending = req.bytes()
-    } catch {
-      return invalid()
-    }
-    const peeked = peekResult(pending)
-    if (peeked === REJECTED) return invalid()
-    if (peeked instanceof Promise) {
-      return peeked.then(
-        (rawBytes) =>
-          finish(ctx, next, req, rawBytes, essence, charset, boundary, parser, codings),
-        () => invalid(),
-      )
-    }
-    return finish(ctx, next, req, peeked, essence, charset, boundary, parser, codings)
-  }
-  return readLimited(
+  const result = readLimited(
     requestBody!,
     limit,
     (rawBytes) =>
@@ -555,6 +464,10 @@ function readBytes(
         : finish(ctx, next, req, rawBytes, essence, charset, boundary, parser, codings),
     invalid,
   )
+  // Unknown-length streaming keeps the historical Promise-based fallback;
+  // known-length bodies may settle synchronously when all chunks are already
+  // buffered and the stream closes synchronously.
+  return knownLength === undefined ? Promise.resolve(result) : result
 }
 
 function createReader(
@@ -565,10 +478,25 @@ function createReader(
   finishPlain: FinishBytes,
   finishCompressed: FinishBytes,
 ): BodyReader {
-  // Known-length non-multipart bodies with no transforms can use Bun's
-  // native text reader instead of a JS ReadableStream reader loop.
+  // All bodies, including known-length ones, go through the bounded reader.
+  // It enforces the limit while pulling chunks (cancelling early on overflow)
+  // and keeps the exact received bytes for parsing, verify, raw, and cache
+  // reuse. Bun.peek inside readLimited keeps already-fulfilled known-length
+  // stream reads synchronous without letting a lying Content-Length bypass
+  // the limit.
   if (raw || verify !== undefined) {
-    return (ctx, next, req, requestBody, essence, charset, boundary, codings, knownLength, parser) =>
+    return (
+      ctx,
+      next,
+      req,
+      requestBody,
+      essence,
+      charset,
+      boundary,
+      codings,
+      knownLength,
+      parser,
+    ) =>
       readBytes(
         ctx,
         next,
@@ -598,15 +526,6 @@ function createReader(
       parser,
     ) => {
       const noCodings = !codings.length
-      if (
-        knownLength !== undefined &&
-        noCodings &&
-        parser === undefined &&
-        essence !== "multipart/form-data" &&
-        textFastEligible(essence, charset)
-      ) {
-        return readTextKnownLength(ctx, next, req, essence, limit, knownLength)
-      }
       return readBytes(
         ctx,
         next,
@@ -623,16 +542,18 @@ function createReader(
       )
     }
   }
-  return (ctx, next, req, requestBody, essence, charset, boundary, codings, knownLength) => {
+  return (
+    ctx,
+    next,
+    req,
+    requestBody,
+    essence,
+    charset,
+    boundary,
+    codings,
+    knownLength,
+  ) => {
     const noCodings = !codings.length
-    if (
-      knownLength !== undefined &&
-      noCodings &&
-      essence !== "multipart/form-data" &&
-      textFastEligible(essence, charset)
-    ) {
-      return readTextKnownLength(ctx, next, req, essence, limit, knownLength)
-    }
     return readBytes(
       ctx,
       next,
@@ -674,7 +595,7 @@ function createReuse(
           return restore(ctx, next, cache)
         }
   return async (ctx, next, cache) => {
-    if ((cache.t != null ? cache.d : cache.r!.length) > limit) {
+    if (cache.r.length > limit) {
       return tooLarge()
     }
     return apply(ctx, next, cache)
@@ -686,7 +607,7 @@ function readLimited<T>(
   limit: number,
   done: (bytes: Uint8Array | null) => T | Promise<T>,
   error: () => T | Promise<T>,
-): Promise<T> {
+): T | Promise<T> {
   let reader!: any
   let first: Uint8Array | undefined
   let rest: Uint8Array[] | undefined
@@ -707,7 +628,12 @@ function readLimited<T>(
     const value = result.value!
     total += value.byteLength
     if (total > limit) {
-      reader.cancel().catch(() => {})
+      try {
+        const cancel = reader.cancel()
+        if (cancel && typeof cancel.catch === "function") cancel.catch(() => {})
+      } catch {
+        // Cancellation can fail if the stream already closed; the limit wins.
+      }
       return done(null)
     }
     if (first === undefined) first = value
@@ -727,10 +653,9 @@ function readLimited<T>(
   }
   try {
     reader = stream.getReader()
-    const result = pump()
-    return result instanceof Promise ? result : Promise.resolve(result)
+    return pump()
   } catch {
-    return Promise.resolve(error())
+    return error()
   }
 }
 

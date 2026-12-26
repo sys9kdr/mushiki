@@ -10,6 +10,15 @@ async function withApp<State>(app: App<State>, fn: (base: string) => Promise<voi
   }
 }
 
+function syncStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes)
+      controller.close()
+    },
+  })
+}
+
 function jsonApp() {
   return createApp<{ body?: unknown }>()
     .use(body())
@@ -133,14 +142,16 @@ describe("body sync fast paths", () => {
       },
     ]
     for (const testCase of cases) {
+      const wire = encoder.encode(testCase.body)
       const req = new Request("http://localhost/echo", {
         method: "POST",
         headers: {
           "content-type": testCase.contentType,
-          "content-length": String(encoder.encode(testCase.body).byteLength),
+          "content-length": String(wire.byteLength),
         },
-        body: testCase.body,
-      })
+        body: syncStream(wire),
+        duplex: "half",
+      } as RequestInit & { duplex: "half" })
       const { res, state } = invokeSync(body(), req)
       expect(res instanceof Response).toBe(true)
       expect((res as Response).status).toBe(200)
@@ -151,14 +162,16 @@ describe("body sync fast paths", () => {
 
   test("buffered raw and sync verify resolve synchronously", () => {
     const text = '{"ok":true}'
+    const wire = encoder.encode(text)
     const req = new Request("http://localhost/echo", {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "content-length": String(text.length),
+        "content-length": String(wire.byteLength),
       },
-      body: text,
-    })
+      body: syncStream(wire),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
     let verified: Uint8Array | undefined
     const { res, state } = invokeSync(
       body({
@@ -180,8 +193,9 @@ describe("body sync fast paths", () => {
     const badJson = new Request("http://localhost/echo", {
       method: "POST",
       headers: { "content-type": "application/json", "content-length": "4" },
-      body: "{bad",
-    })
+      body: syncStream(encoder.encode("{bad")),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
     const badJsonResult = invokeSync(body(), badJson)
     expect(badJsonResult.res instanceof Response).toBe(true)
     expect((badJsonResult.res as Response).status).toBe(400)
@@ -189,8 +203,9 @@ describe("body sync fast paths", () => {
     const badUtf8 = new Request("http://localhost/echo", {
       method: "POST",
       headers: { "content-type": "application/json", "content-length": "1" },
-      body: new Uint8Array([0xff]),
-    })
+      body: syncStream(new Uint8Array([0xff])),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
     const badUtf8Result = invokeSync(body(), badUtf8)
     expect(badUtf8Result.res instanceof Response).toBe(true)
     expect((badUtf8Result.res as Response).status).toBe(400)
@@ -203,8 +218,9 @@ describe("body sync fast paths", () => {
         "content-type": "application/json",
         "content-length": "11",
       },
-      body: '{"ok":true}',
-    })
+      body: syncStream(encoder.encode('{"ok":true}')),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
     const first = invokeSync(body(), req)
     expect(first.res instanceof Response).toBe(true)
     expect(first.state.body).toEqual({ ok: true })
@@ -754,27 +770,31 @@ describe("body parser and verify error paths", () => {
 })
 
 describe("body known-length fast path", () => {
-  test("skips the req.body stream getter for simple known-length bodies", () => {
+  test("reads the bounded body stream instead of req.text or req.bytes", () => {
     let bodyReads = 0
+    const wire = new TextEncoder().encode('{"a":1}')
     const fakeReq: any = {
       method: "POST",
       headers: new Headers({
         "content-type": "application/json",
-        "content-length": "7",
+        "content-length": String(wire.byteLength),
       }),
       bodyUsed: false,
       get body() {
         bodyReads++
-        throw new Error("req.body should not be read on the fast path")
+        return syncStream(wire)
       },
       text() {
-        return Promise.resolve('{"a":1}')
+        throw new Error("req.text should not be used")
+      },
+      bytes() {
+        throw new Error("req.bytes should not be used")
       },
     }
     const ctx: any = { req: fakeReq, params: {}, state: {} }
     const res = body()(ctx, () => new Response("ok"))
     expect(res instanceof Response).toBe(true)
-    expect(bodyReads).toBe(0)
+    expect(bodyReads).toBe(1)
     expect(ctx.state.body).toEqual({ a: 1 })
   })
 })
@@ -798,8 +818,9 @@ describe("body UTF-8 byte-length fast path", () => {
         "content-type": "text/plain",
         "content-length": contentLength,
       },
-      body: text,
-    })
+      body: syncStream(new TextEncoder().encode(text)),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
   }
 
   test("enforces multibyte limits at, below, and above byte length", async () => {
@@ -849,8 +870,9 @@ describe("body UTF-8 byte-length fast path", () => {
         "content-type": "application/json",
         "content-length": "4",
       },
-      body: JSON.stringify("ééé"),
-    })
+      body: syncStream(new TextEncoder().encode(JSON.stringify("ééé"))),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
     const json = invoke({ limit: 7 }, jsonReq)
     expect(json.result instanceof Response).toBe(true)
     expect((json.result as Response).status).toBe(413)

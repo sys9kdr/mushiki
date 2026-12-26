@@ -64,17 +64,27 @@ function gzipBytes(text: string): Uint8Array {
   return Bun.gzipSync(ENCODER.encode(text))
 }
 
+function syncStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes)
+      controller.close()
+    },
+  })
+}
+
 describe("body pipeline specialization regression", () => {
-  test("verify runs on plain known-length bodies instead of taking the text fast path", () => {
+  test("verify runs on plain known-length bodies", () => {
     const text = '{"ok":true}'
+    const wire = ENCODER.encode(text)
     const { req, counters } = fakeRequest({
       headers: {
         "content-type": "application/json",
-        "content-length": String(ENCODER.encode(text).byteLength),
+        "content-length": String(wire.byteLength),
       },
-      text: () => Promise.resolve(text),
-      bytes: () => Promise.resolve(ENCODER.encode(text)),
-      body: () => new ReadableStream(),
+      text: () => Promise.reject(new Error("req.text should not be used")),
+      bytes: () => Promise.reject(new Error("req.bytes should not be used")),
+      body: () => syncStream(wire),
     })
     let verifyCalls = 0
     const run = invoke(
@@ -90,8 +100,9 @@ describe("body pipeline specialization regression", () => {
     expect((run.result as Response).status).toBe(400)
     expect(run.calls).toBe(0)
     expect(verifyCalls).toBe(1)
+    expect(counters.body).toBe(1)
     expect(counters.text).toBe(0)
-    expect(counters.bytes).toBe(1)
+    expect(counters.bytes).toBe(0)
   })
 
   test("raw plus parser keeps wire bytes and runs sync or async parsers", async () => {
@@ -102,8 +113,8 @@ describe("body pipeline specialization regression", () => {
           "content-type": "application/x-custom; charset=utf-8",
           "content-length": String(wire.byteLength),
         },
-        bytes: () => Promise.resolve(wire),
-        body: () => new ReadableStream(),
+        bytes: () => Promise.reject(new Error("req.bytes should not be used")),
+        body: () => syncStream(wire),
       })
 
     const syncReq = makeReq()
@@ -128,7 +139,7 @@ describe("body pipeline specialization regression", () => {
       charset: "utf-8",
     })
     expect(DECODER.decode(syncRun.state.rawBody as Uint8Array)).toBe("payload")
-    expect(syncReq.counters).toEqual({ body: 1, text: 0, bytes: 1 })
+    expect(syncReq.counters).toEqual({ body: 1, text: 0, bytes: 0 })
 
     const asyncReq = makeReq()
     const asyncRun = invoke(
@@ -148,7 +159,7 @@ describe("body pipeline specialization regression", () => {
     expect(settled.calls).toBe(1)
     expect(asyncRun.state.body).toEqual({ text: "payload" })
     expect(DECODER.decode(asyncRun.state.rawBody as Uint8Array)).toBe("payload")
-    expect(asyncReq.counters).toEqual({ body: 1, text: 0, bytes: 1 })
+    expect(asyncReq.counters).toEqual({ body: 1, text: 0, bytes: 0 })
   })
 
   test("verify plus parser sees wire bytes before decompression and parsed bytes after", async () => {
