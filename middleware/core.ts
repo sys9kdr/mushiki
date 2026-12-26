@@ -138,15 +138,6 @@ export const ALL_METHODS = [
 type _AllMethodsCovered = Exclude<Method, (typeof ALL_METHODS)[number]> extends never ? true : false
 const _allMethodsCovered: _AllMethodsCovered = true
 
-export type Route<State> = {
-  path: string
-  methods: Method[]
-  middlewares: Middleware<State>[]
-  finalizers: FinalizeHandler<State>[]
-  handler: Handler<State> | StaticRouteValue
-  wsHandlers?: any
-}
-
 export type MiddlewareEntry<State> = {
   scope?: string
   fn: Middleware<State>
@@ -180,7 +171,7 @@ export function resolveInitialState<State>(
     return EMPTY_INITIAL_STATE as ResolvedInitialState<State>
   }
   const nested = Object.values(initialState as object).some(
-    (value) => value !== null && typeof value === "object",
+    (value) => value && typeof value === "object",
   )
   if (nested) {
     // Nested mutable values must not be shared between requests. Validate
@@ -362,6 +353,29 @@ export function makeContext<State>(
 
 export type ContextRestorer = (ctx: Context<any>, replacement: Context<any>) => void
 
+// Spreading a RequestContext only copies own fields, so restore lazy
+// prototype accessors on replacement contexts without overwriting explicit
+// fields supplied by the replacement.
+export const restoreReplacedContext: ContextRestorer = (ctx, c) => {
+  for (const key in CONTEXT_ACCESSORS) {
+    if (key in c) continue
+    const value = (ctx as any)[key]
+    if (key === "clientIp" && value === undefined) continue
+    ;(c as any)[key] = value
+  }
+  const log = (ctx as any).log
+  if (log === undefined) return
+  if (!("log" in c)) c.log = log
+  const state = c.state
+  if (state && typeof state === "object" && !("log" in state)) {
+    try {
+      state.log = log
+    } catch {
+      // A frozen replacement state keeps ctx.log as the primary accessor.
+    }
+  }
+}
+
 export type ComposedHandler = (
   req: Request,
   server?: Bun.Server<any>,
@@ -377,7 +391,7 @@ export type ComposedHandler = (
 export function linkMiddlewareChain<State>(
   terminal: Next<State> | Handler<State>,
   chain: readonly Middleware<State>[],
-  restoreContext?: ContextRestorer,
+  restoreContext: ContextRestorer,
 ): Next<State> {
   // Invariant: the chain always invokes the terminal with a context
   // (`inner(c ?? ctx)` below), so a Handler is safe where Next is expected.
@@ -397,7 +411,7 @@ export function linkMiddlewareChain<State>(
         }
         called = true
         if (c !== undefined && c !== ctx && c.req === ctx!.req) {
-          restoreContext?.(ctx!, c)
+          restoreContext(ctx!, c)
         }
         return inner(c ?? ctx)
       })
@@ -413,7 +427,7 @@ export function compose<State>(
   initialState: ResolvedInitialState<State>,
   cloneParams: boolean,
   route: string | undefined,
-  restoreContext?: ContextRestorer,
+  restoreContext: ContextRestorer,
   createContext: (
     req: Request,
     server: Bun.Server<any> | undefined,
@@ -463,8 +477,8 @@ export function combineFinalizers<State>(
   base: readonly FinalizeHandler<State>[] | undefined,
   extra: readonly FinalizeHandler<State>[],
 ): readonly FinalizeHandler<State>[] | undefined {
-  if (extra.length === 0) return base
-  if (base === undefined || base.length === 0) return extra.length === 1 ? extra : extra.slice()
+  if (!extra.length) return base
+  if (!base?.length) return extra.length === 1 ? extra : extra.slice()
   return [...base, ...extra]
 }
 
@@ -508,8 +522,7 @@ export function parseRouteArgs<State>(
   const handler = args.at(-1) as Handler<State> | StaticRouteValue
   if (
     typeof handler !== "function" &&
-    !(handler instanceof Response) &&
-    !(handler instanceof Blob) &&
+    !(handler instanceof Response || handler instanceof Blob) &&
     (typeof handler !== "object" || handler === null)
   ) {
     throw new TypeError(`${path}: handler must be a function or static route value`)
@@ -526,20 +539,19 @@ export function parseRouteArgs<State>(
   return { h: handler, m: middlewares, f: finalizers }
 }
 
-export type PathnameResolver = (ctx: Context<any>) => string
+type PathnameResolver = (ctx: Context<any>) => string
 
 export function pathnameOf(ctx: Context<any>): string {
   const cached = (ctx as Record<symbol, string | undefined>)[PATHNAME]
   if (typeof cached === "string") return cached
-  const rawUrl = ctx.req.url
-  const url = typeof rawUrl === "string" ? rawUrl : String(rawUrl)
+  const url = ctx.req.url
   let pathname: string
   try {
     pathname = new URL(url).pathname
   } catch {
     pathname = url
   }
-  while (pathname.startsWith("//")) pathname = pathname.slice(1)
+  pathname = pathname.replace(/^\/+/, "/")
   ;(ctx as Record<symbol, string>)[PATHNAME] = pathname
   return pathname
 }
@@ -554,7 +566,7 @@ export function inScopePath(scope: string, pathname: string, prefix: string): bo
  * dynamic/wildcard routes (e.g. `/:tenant/admin`, `/*`) cannot bypass
  * `use("/api", auth)` when the request is under `/api`.
  */
-export function scoped<State>(
+function scoped<State>(
   entry: MiddlewareEntry<State>,
   resolvePathname: PathnameResolver,
 ): Middleware<State> {
@@ -571,7 +583,7 @@ export function scoped<State>(
   return singleNext ? markSingleNext(wrapper) : wrapper
 }
 
-export const LITERAL_SEGMENT = /^[A-Za-z0-9_~-]+$/
+const LITERAL_SEGMENT = /^[A-Za-z0-9_~-]+$/
 
 /**
  * True when every request that can reach `routePath` is guaranteed to be
@@ -579,16 +591,15 @@ export const LITERAL_SEGMENT = /^[A-Za-z0-9_~-]+$/
  * same route-pattern segments). Such middleware needs no runtime pathname
  * check or wrapper at all.
  */
-export function scopeAlwaysMatchesRoute(scope: string, routePath: string): boolean {
+function scopeAlwaysMatchesRoute(scope: string, routePath: string): boolean {
   if (scope === "/") return true
   const scopeSegments = scope.split("/").filter(Boolean)
   const routeSegments = routePath.split("/").filter(Boolean)
   if (routeSegments.length < scopeSegments.length) return false
   for (let i = 0; i < scopeSegments.length; i++) {
     const scopeSegment = scopeSegments[i]!
-    const routeSegment = routeSegments[i]!
     if (!LITERAL_SEGMENT.test(scopeSegment)) return false
-    if (routeSegment !== scopeSegment) return false
+    if (routeSegments[i] !== scopeSegment) return false
   }
   return true
 }
@@ -600,7 +611,7 @@ export function normalizeScope(scope: string): string {
   // "/api/*" and "/api/" both mean the "/api" subtree; "///" means root.
   let normalized = scope.replace(/\/{2,}/g, "/").replace(/\/\*$/, "")
   normalized = normalized.replace(/\/+$/, "")
-  return normalized === "" ? "/" : normalized
+  return normalized || "/"
 }
 
 export function routeMiddlewareChain<State>(
@@ -638,7 +649,7 @@ export function fetchMiddlewareChain<State>(
 
 // --- Static route value helpers --------------------------------------------
 
-export const STATIC_RESPONSE_BODIES = new WeakMap<Response, Uint8Array | Blob>()
+const STATIC_RESPONSE_BODIES = new WeakMap<Response, Uint8Array | Blob>()
 
 /**
  * Snapshot a static Response body once so each request gets a fresh Response

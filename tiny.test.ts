@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { createApp, type App, type Method, type RouteHandler, type ServeConfig } from "./tiny.ts"
+import { createApp as createRootApp } from "./index.ts"
 import { cors } from "./middleware/cors.ts"
 import { helmet } from "./middleware/helmet.ts"
 
@@ -205,5 +206,149 @@ describe("mushiki/tiny", () => {
     expect(() =>
       createApp().plugin((async () => {}) as unknown as (app: App) => void),
     ).toThrow(/plugins must be synchronous/)
+  })
+
+  test("root and tiny restore replacement contexts identically", async () => {
+    type Replacement = (ctx: any) => any
+    const cases: Array<{ replace: Replacement; expected: Record<string, unknown> }> = [
+      {
+        replace: (ctx) => ({ ...ctx, state: { ...ctx.state, seen: "replaced" } }),
+        expected: {
+          params: { id: "42" },
+          path: "/users/42",
+          query: "1",
+          signalIsOriginal: true,
+          signalAborted: false,
+          state: { seen: "replaced" },
+        },
+      },
+      {
+        replace: (ctx) => ({ req: ctx.req, state: { seen: "bare" } }),
+        expected: {
+          params: { id: "42" },
+          path: "/users/42",
+          query: "1",
+          signalIsOriginal: true,
+          signalAborted: false,
+          state: { seen: "bare" },
+        },
+      },
+      {
+        replace: (ctx) => {
+          const controller = new AbortController()
+          controller.abort()
+          return {
+            ...ctx,
+            state: { seen: "explicit" },
+            params: { id: "explicit" },
+            path: "/explicit",
+            query: new URLSearchParams("q=explicit"),
+            signal: controller.signal,
+          }
+        },
+        expected: {
+          params: { id: "explicit" },
+          path: "/explicit",
+          query: "explicit",
+          signalIsOriginal: false,
+          signalAborted: true,
+          state: { seen: "explicit" },
+        },
+      },
+    ]
+
+    for (const { replace, expected } of cases) {
+      let tinyOriginalSignal: AbortSignal | undefined
+      const tinyConfig = createApp<{ seen: string }>({ seen: "initial" })
+        .use(async (ctx, next) => {
+          tinyOriginalSignal = ctx.signal
+          return next(replace(ctx))
+        })
+        .get("/users/:id", (ctx) =>
+          Response.json({
+            params: ctx.params,
+            path: ctx.path,
+            query: ctx.query.get("q"),
+            signalIsOriginal: ctx.signal === tinyOriginalSignal,
+            signalAborted: ctx.signal.aborted,
+            state: ctx.state,
+          }),
+        )
+        .toBun()
+      const tinyReq = new Request("http://localhost/users/42?q=1")
+      ;(tinyReq as Request & { params?: Record<string, string> }).params = { id: "42" }
+      const tinyHandler = tinyConfig.routes["/users/:id"]!.GET as RouteHandler
+      const tinyResult = await (await tinyHandler(tinyReq)).json()
+
+      let rootOriginalSignal: AbortSignal | undefined
+      const rootResult = await (
+        await createRootApp<{ seen: string }>({ seen: "initial" })
+          .use(async (ctx, next) => {
+            rootOriginalSignal = ctx.signal
+            return next(replace(ctx))
+          })
+          .get("/users/:id", (ctx) =>
+            Response.json({
+              params: ctx.params,
+              path: ctx.path,
+              query: ctx.query.get("q"),
+              signalIsOriginal: ctx.signal === rootOriginalSignal,
+              signalAborted: ctx.signal.aborted,
+              state: ctx.state,
+            }),
+          )
+          .request("/users/42?q=1")
+      ).json()
+
+      expect(tinyResult).toEqual(rootResult)
+      expect(tinyResult).toMatchObject(expected)
+    }
+  })
+
+  test("root and tiny restore replacement contexts in the fallback chain", async () => {
+    let tinyOriginalSignal: AbortSignal | undefined
+    const tinyConfig = createApp<{ tag: string }>({ tag: "initial" })
+      .use(async (ctx, next) => {
+        tinyOriginalSignal = ctx.signal
+        return next({ req: ctx.req, state: { tag: "replaced" } } as any)
+      })
+      .notFound((_req, ctx) =>
+        Response.json({
+          path: ctx.path,
+          query: ctx.query.get("q"),
+          signalIsOriginal: ctx.signal === tinyOriginalSignal,
+          state: ctx.state,
+        }),
+      )
+      .toBun()
+    const tinyResult = await (
+      await tinyConfig.fetch(new Request("http://localhost/missing?q=fallback"))
+    ).json()
+
+    let rootOriginalSignal: AbortSignal | undefined
+    const rootResult = await (
+      await createRootApp<{ tag: string }>({ tag: "initial" })
+        .use(async (ctx, next) => {
+          rootOriginalSignal = ctx.signal
+          return next({ req: ctx.req, state: { tag: "replaced" } } as any)
+        })
+        .notFound((_req, ctx) =>
+          Response.json({
+            path: ctx.path,
+            query: ctx.query.get("q"),
+            signalIsOriginal: ctx.signal === rootOriginalSignal,
+            state: ctx.state,
+          }),
+        )
+        .request("/missing?q=fallback")
+    ).json()
+
+    expect(tinyResult).toEqual(rootResult)
+    expect(tinyResult).toEqual({
+      path: "/missing",
+      query: "fallback",
+      signalIsOriginal: true,
+      state: { tag: "replaced" },
+    })
   })
 })
