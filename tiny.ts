@@ -19,6 +19,8 @@ import {
   PluginRegistry,
   createDefinedPlugin,
   type DuplicatePluginOption,
+  type GenericIdentifiedPlugin,
+  type GenericPluginDefinition,
 } from "./middleware/plugin.ts"
 import {
   ALL_METHODS,
@@ -86,27 +88,14 @@ export type PluginDefinition<
   State = {},
   Id extends string = string,
   R = void,
-> = {
-  /** Stable identity used for duplicate detection on an App. */
-  id: Id
-  /** Optional informational version. Identity is the `id` alone. */
-  version?: string
-  /** Plugin ids that must already be registered on the same App. */
-  dependsOn?: readonly string[]
-  /** Synchronous plugin body. */
-  fn: (app: App<State>) => R
-}
+> = GenericPluginDefinition<App<State>, Id, R>
 
 /** A plugin function carrying explicit identity metadata from `definePlugin()`. */
 export type IdentifiedPlugin<
   State = {},
   Id extends string = string,
   R = void,
-> = ((app: App<State>) => R) & {
-  readonly id: Id
-  readonly version: string | undefined
-  readonly dependsOn: readonly string[]
-}
+> = GenericIdentifiedPlugin<App<State>, Id, R>
 
 export function definePlugin<
   const Id extends string,

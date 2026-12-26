@@ -6,6 +6,7 @@ import {
   compose,
   fetchMiddlewareChain,
   freshStaticResponse,
+  EMPTY_INITIAL_STATE,
   inScopePath,
   isDirRoute,
   isThenable,
@@ -672,7 +673,7 @@ function makeMountedHandler<State>(
     let rest =
       pathname === mountPrefix
         ? "/"
-        : pathname.length > mountPrefix.length && pathname.startsWith(mountPrefix)
+        : pathname.startsWith(mountPrefix + "/")
           ? pathname.slice(mountPrefix.length)
           : "/"
     if (!rest.startsWith("/")) rest = "/" + rest
@@ -996,6 +997,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
         route.handler,
         route.middlewares.slice(),
         route.finalizers.slice(),
+        route.wsHandlers,
       )
     }
     return this
@@ -2476,16 +2478,14 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       if (hook) finalizers.push(hook as FinalizeHandler<State>)
     }
     const fullPath = joinRoutePath(this.effectivePrefix(), path)
-    this.routes.push({
-      path: fullPath,
-      methods: ["GET"],
-      handler: makeWsHandshakeHandler(handlers),
+    this.registerRoute(
+      ["GET"],
+      fullPath,
+      makeWsHandshakeHandler(handlers),
       middlewares,
       finalizers,
-      wsHandlers: handlers,
-      expanded: this.expandRoute(fullPath),
-    })
-    this.requestPlan = undefined
+      handlers,
+    )
     return this
   }
 
@@ -3092,6 +3092,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     handler: Handler<State> | StaticRouteValue,
     middlewares: Middleware<State>[],
     finalizers: FinalizeHandler<State>[],
+    wsHandlers?: WsHandlers<State, any>,
   ): void {
     const expanded = this.expandRoute(path)
     const diagnostics: DuplicateRouteDiagnostic[] = []
@@ -3141,6 +3142,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       handler,
       middlewares,
       finalizers,
+      wsHandlers,
       expanded,
     })
     this.requestPlan = undefined
@@ -3215,7 +3217,7 @@ export function createApp<State extends object = {}>(
   initialStateOrOptions?: InitialState<State> | AppOptions<State>,
   options?: AppOptions<State>,
 ): App<State, any, any> {
-  if (options === undefined && isAppOptions(initialStateOrOptions)) {
+  if (arguments.length < 2 && isAppOptions(initialStateOrOptions)) {
     return new App<State>(initialStateOrOptions.initialState, initialStateOrOptions)
   }
   return new App<State>(
@@ -3504,7 +3506,9 @@ function rootMakeContext<State>(
   const ctx = new RequestContext<State>(
     req,
     params ? { ...params } : null,
-    initialState.l ? null : initialState(),
+    initialState === (EMPTY_INITIAL_STATE as unknown as () => State)
+      ? null
+      : initialState(),
     server,
     route,
   ) as unknown as Context<State>
