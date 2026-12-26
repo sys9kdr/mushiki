@@ -5,30 +5,21 @@ Keep `package.json#name` as `mushiki` while the request is pending.
 
 ---
 
-**Subject:** Manual review request for package name `mushiki` (similarity block with `shiki`)
+**Subject:** Request to publish `mushiki` (blocked as similar to `shiki`)
 
-Hello npm support,
+Hi npm support,
 
-I am requesting a manual review/exception for the package name `mushiki`.
+I'm trying to publish a new package called `mushiki` (a Bun web framework), but the registry rejects it with:
 
-- Package name requested: `mushiki`
-- Project: Mushiki, a Bun-native middleware framework for `Bun.serve()`
-- Repository: https://github.com/sys9kdr/mushiki
-- Maintainer npm account: `[your npm username]`
-- Current status: unpublished; publishing `mushiki` returns `403 Forbidden` because
-  the name is considered too similar to the existing package `shiki`.
+```
+403 Forbidden - PUT https://registry.npmjs.org/mushiki
+Package name too similar to existing package shiki;
+try renaming your package to '@sys9kdr/mushiki' and publishing with 'npm publish --access=public' instead
+```
 
-`shiki` is an unrelated syntax-highlighting library. Mushiki is a web framework
-with a different purpose, API, and repository, and we have no intent to
-typosquat or trade on `shiki`'s name. We have used the `mushiki` name consistently
-for the project and its documentation, and we would like to keep the package
-identity `mushiki` so imports remain `import { createApp } from "mushiki"`.
+`shiki` is a syntax highlighter and has nothing to do with this project. The repo is https://github.com/sys9kdr/mushiki and my npm username is `[your npm username]`. I've been using the name Mushiki throughout the project and would rather not change it, since `mushiki` is what the docs and imports use.
 
-Could you please manually review this name and allow the `mushiki` package name
-to be published (or let us know the appropriate process for a manual name
-exception)?
+Could someone take a look and let me know if the name can be approved manually? Happy to provide any more details if needed.
 
-Thank you for your help.
-
-Best regards,
+Thanks,
 `[your name]`
