@@ -42,7 +42,7 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus helpers such as `accepts` at `mushiki/accepts`, `combine` at `mushiki/combine`, `withHeaders` at `mushiki/headers`, the typed response helpers at `mushiki/response`, and the `definePlugin` helper at `mushiki/plugin`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/mcp`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus helpers such as `accepts` at `mushiki/accepts`, `combine` at `mushiki/combine`, `withHeaders` at `mushiki/headers`, the typed response helpers at `mushiki/response`, and the `definePlugin` helper at `mushiki/plugin`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/openapi-docs`, `mushiki/mcp`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ## Minimal bundle: `mushiki/tiny`
 
@@ -1341,6 +1341,28 @@ const llms = generateLlmsTxt(app, { title: "Users API" })
 ```
 
 `generateOpenApi(app, options?)` (`mushiki/openapi`, also exported from `mushiki`) emits an OpenAPI 3.1 document with path templates converted from `:param`/`*` segments, path/query/header/cookie parameters, JSON request bodies, responses, and operation metadata. Response documentation precedence is: explicit `describe({ responses })` entries (per status, including schema/content/headers), then `validateResponse()` metadata (status map entries become `200`/`201`/`2XX`/`4XX`/`default` responses with `text/plain` for `parse: "text"` and `application/json` otherwise, using the optional `jsonSchema` metadata when provided), then `validate({ responseSchema })` as the success fallback; explicit entries without `content` are filled from the higher-priority derived schema, and a default `400` validation envelope is added when request `validate()` metadata is present. It accepts `info`, `servers`, `tags`, `externalDocs`, `pathPrefix`, and `includeHidden`. `generateMcpTools(app, options?)` (`mushiki/mcp`) emits MCP tool definitions (`name`, `description`, `inputSchema`, and optional `outputSchema`) by flattening path/query/header/cookie/body validation schemas into an object input schema and deriving `outputSchema` from the same response precedence (explicit `responses`, then `validateResponse()`, then `validate({ responseSchema })`); tool names prefer `meta.mcp.name`, then `meta.operationId`, then a method/path-derived name, with `namePrefix`, `filter`, `includeHidden`, and duplicate-name disambiguation. `generateLlmsTxt(app, options?)` (`mushiki/llms`, also re-exported from `mushiki/openapi`) renders an `llms.txt` summary from route metadata. When a Standard Schema validation has no `jsonSchema`, request/response schemas fall back to generic JSON Schema values rather than failing generation.
+
+`openApiDocs(options?)` (`mushiki/openapi-docs`, also exported from `mushiki`) is a plugin that registers `GET /openapi.json` (configurable with `jsonPath`) serving the generated OpenAPI document with `Content-Type: application/json`, plus `GET /docs` (configurable with `path`) serving a documentation page. It accepts the OpenAPI generation options (`info`, `servers`, `tags`, `externalDocs`, `includeHidden`, `pathPrefix`) alongside `title`, `ui`, `render`, `headers`, and `cacheControl`. Both routes are marked `hidden` in route metadata, so they are omitted from generated OpenAPI, MCP, and `llms.txt` output unless `includeHidden: true` is requested. The plugin rejects non-string/missing-leading-slash paths, dynamic or wildcard docs paths, identical `path`/`jsonPath` values (including trailing-slash variants), invalid `ui`/headers/`cacheControl` values, and collisions with existing routes before registering (or as soon as a prefixed collision is known). Because the docs routes are normal routes, app middleware (global or scoped to the docs paths) can protect them, and paths are resolved under the app's active base path/group prefix.
+
+```ts
+import { createApp, openApiDocs } from "mushiki"
+
+const app = createApp()
+  .use("/docs", requireDocsAuth)
+  .use("/openapi.json", requireDocsAuth)
+  .get("/users", listUsers)
+  .plugin(
+    openApiDocs({
+      info: { title: "Users API", version: "1.0.0" },
+      title: "Users API docs",
+      ui: "minimal",
+      headers: { "x-content-type-options": "nosniff" },
+      cacheControl: "no-store",
+    }),
+  )
+```
+
+The default `ui: "minimal"` page is self-contained with no external scripts, lists paths and operations, and links to the JSON document; it uses only inline CSS (so strict CSP deployments should allow `style-src 'unsafe-inline'` or use a custom renderer). `ui: "scalar"` and `ui: "swagger"` render CDN-backed shells that load external scripts/styles from jsDelivr by default (`scalarUrl`, `swaggerUrl`, and `swaggerCssUrl` override the URLs for self-hosting); their CSP must allow those script/style (and, for Scalar, connect) origins, or use `render(context)` to return your own self-hosted HTML string or complete `Response`. The custom `render` callback receives `{ document, title, path, jsonPath, ui }` and may be async; string results are wrapped with the configured HTML headers/cache policy, while `Response` results keep their status/body and receive the configured headers. The pure `renderOpenApiDocs(document, options?)` (HTML string) and `openApiDocsResponse(document, options?)` (HTML `Response`) helpers are exported from `mushiki/openapi-docs` and `mushiki`.
 
 Every context carries `ctx.clientIp`: the socket address from `server.requestIP(req)`, never a header. Behind proxies, register `clientIp({ trustProxy })` first to interpret `X-Forwarded-For` in exactly one place — `trustProxy: 1` trusts one hop (entries a client prepends are ignored), `true` trusts the whole chain and takes the leftmost entry, the default `false` ignores the header. With numeric `trustProxy`, entries a client prepends are ignored and a malformed entry in the trusted suffix discards the header; if the chain is shorter than the trusted hop count, the socket IP wins. Downstream middleware should read `ctx.clientIp`, not the header. `proxyTrust` is an alias for `clientIp`.
 
