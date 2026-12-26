@@ -124,6 +124,41 @@ describe("logger", () => {
     expect(() => logger({ batch: null as any })).toThrow(TypeError)
   })
 
+  test("validates sample and sampleErrors eagerly", () => {
+    for (const sample of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -0.1,
+      1.1,
+      "0.5",
+      null,
+    ]) {
+      expect(() => logger({ sample: sample as any })).toThrow(TypeError)
+    }
+    for (const sampleErrors of ["true", 1, null]) {
+      expect(() => logger({ sampleErrors: sampleErrors as any })).toThrow(TypeError)
+    }
+    expect(() => logger({ sample: 0 })).not.toThrow()
+    expect(() => logger({ sample: 1 })).not.toThrow()
+    expect(() => logger({ sample: 0.5 })).not.toThrow()
+    expect(() => logger({ sampleErrors: false })).not.toThrow()
+    expect(() => logger({ sampleErrors: true })).not.toThrow()
+  })
+
+  test("default sample logs every request and sampleErrors logs failures", async () => {
+    const entries: LogEntry[] = []
+    const app = createApp()
+      .use(logger({ sink: (entry) => { entries.push(entry) } }))
+      .get("/ok", () => new Response("ok"))
+      .get("/bad", () => new Response("nope", { status: 500 }))
+    await withApp(app, async (base) => {
+      await fetch(base + "/ok")
+      await fetch(base + "/bad")
+    })
+    expect(entries.map((entry) => entry.path)).toEqual(["/ok", "/bad"])
+  })
+
   test("sample: 0 with sampleErrors false is pure passthrough", async () => {
     let calls = 0
     const app = createApp()
