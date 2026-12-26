@@ -18,8 +18,9 @@ import {
   type WaitUntilErrorHandler,
 } from "./middleware/lifecycle.ts"
 import {
-  validateHeaderPatch,
+  prepareHeaderPatch,
   withHeaders,
+  withPreparedHeaders,
   type HeaderPatch,
 } from "./middleware/headers.ts"
 import {
@@ -491,13 +492,25 @@ export class App<State = {}> {
    */
   responseHeaders(patch: ResponseHeadersPatch<State>): this {
     if (typeof patch === "function") {
-      return this.finalize(async (ctx, response) => {
-        const resolved = await patch(ctx, response)
+      return this.finalize((ctx, response) => {
+        const resolved = patch(ctx, response)
+        if (resolved instanceof Promise) {
+          return resolved.then((value) => withHeaders(response, value))
+        }
+        if (
+          resolved !== null &&
+          (typeof resolved === "object" || typeof resolved === "function") &&
+          typeof (resolved as { then?: unknown }).then === "function"
+        ) {
+          return Promise.resolve(resolved).then((value) =>
+            withHeaders(response, value),
+          )
+        }
         return withHeaders(response, resolved)
       })
     }
-    validateHeaderPatch(patch)
-    return this.finalize((_ctx, response) => withHeaders(response, patch))
+    const prepared = prepareHeaderPatch(patch)
+    return this.finalize((_ctx, response) => withPreparedHeaders(response, prepared))
   }
 
   get(path: string, handler: Handler<State> | StaticRouteValue): this
@@ -874,8 +887,9 @@ export class App<State = {}> {
         }
       }
 
-      this.rejectingRequests = false
-
+      // Keep rejecting new requests through waitUntil draining and shutdown
+      // hooks; the server stays listening until stop(false) completes, and
+      // only allow-during-drain handlers (health) should still run.
       if (!this.forceRequested) {
         await this.drainWaitUntil({ timeoutMs: waitUntilTimeoutMs })
       }
@@ -2280,6 +2294,7 @@ async function stripHeadBody(response: Response): Promise<Response> {
   })
 }
 
+export { forkContext } from "./middleware/internal.ts"
 export { errorResponse, HttpError, isHttpError } from "./middleware/http-error.ts"
 export type {
   ErrorEnvelope,

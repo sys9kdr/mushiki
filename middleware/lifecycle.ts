@@ -184,6 +184,20 @@ function addCallback<State>(
   const scope = ensureScope(ctx)
   // No active request scope (e.g. middleware unit-tested directly): no-op.
   if (!scope || scope.settled) return
+  if (scope.signal.aborted) {
+    // The abort event already fired before this callback was registered.
+    // Finish callbacks never run for a cancelled request; cancel/close
+    // callbacks fire immediately with the cancelled info shape.
+    if (phase !== "finish") {
+      invokeDetached(fn, ctx, {
+        cancelled: true,
+        response: scope.response,
+        status: scope.response?.status,
+        error: scope.signal.reason,
+      })
+    }
+    return
+  }
   scope.callbacks.push({ phase, fn: fn as LifecycleCallback<any>, ctx })
 }
 

@@ -92,15 +92,12 @@ export function parseMultipart(buffer: Uint8Array, boundary: string): MultipartB
 
   const delimiter = encoder.encode(`--${boundary}`)
   const separator = encoder.encode(`\r\n--${boundary}`)
-  let pos = indexOfBytes(buffer, delimiter, 0)
+  let pos = findDelimiter(buffer, delimiter, 0)
   if (pos === -1) throw new Error("missing multipart boundary")
 
   pos += delimiter.length
   if (buffer[pos] === HYPHEN && buffer[pos + 1] === HYPHEN) {
     return makeBody({}, {})
-  }
-  if (buffer[pos] !== CRLF || buffer[pos + 1] !== LF) {
-    throw new Error("malformed multipart boundary")
   }
   pos += 2
 
@@ -108,7 +105,7 @@ export function parseMultipart(buffer: Uint8Array, boundary: string): MultipartB
   const files: Record<string, MultipartFile | MultipartFile[]> = {}
 
   for (;;) {
-    const separatorPos = indexOfBytes(buffer, separator, pos)
+    const separatorPos = findDelimiter(buffer, separator, pos)
     if (separatorPos === -1) throw new Error("unterminated multipart body")
     const headerEnd = indexOfBytes(buffer, HEADER_END, pos)
     if (headerEnd === -1 || headerEnd + HEADER_END.length > separatorPos) {
@@ -137,9 +134,6 @@ export function parseMultipart(buffer: Uint8Array, boundary: string): MultipartB
 
     pos = separatorPos + separator.length
     if (buffer[pos] === HYPHEN && buffer[pos + 1] === HYPHEN) break
-    if (buffer[pos] !== CRLF || buffer[pos + 1] !== LF) {
-      throw new Error("malformed multipart boundary")
-    }
     pos += 2
   }
 
@@ -300,6 +294,27 @@ function decodeText(bytes: Uint8Array, label: string): string {
     if (decoders.size < 16) decoders.set(key, decoder)
   }
   return decoder.decode(bytes)
+}
+
+/**
+ * Find a boundary delimiter that is actually followed by CRLF or "--".
+ * Boundary-like bytes inside part data (e.g. "\r\n--BOUNDXnotdelim") are
+ * not delimiters per RFC 2046 and must be skipped.
+ */
+function findDelimiter(haystack: Uint8Array, needle: Uint8Array, from: number): number {
+  let i = from
+  for (;;) {
+    const pos = indexOfBytes(haystack, needle, i)
+    if (pos === -1) return -1
+    const after = pos + needle.length
+    if (
+      (haystack[after] === CRLF && haystack[after + 1] === LF) ||
+      (haystack[after] === HYPHEN && haystack[after + 1] === HYPHEN)
+    ) {
+      return pos
+    }
+    i = pos + 1
+  }
 }
 
 function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from: number): number {

@@ -72,9 +72,7 @@ export function formatTraceparent(
   return `00-${traceId}-${parentId}-${flags}`
 }
 
-function randomHex(byteLength: number): string {
-  const bytes = new Uint8Array(byteLength)
-  crypto.getRandomValues(bytes)
+function bytesToHex(bytes: Uint8Array): string {
   let out = ""
   for (let i = 0; i < bytes.length; i++) {
     const byte = bytes[i]!
@@ -84,9 +82,11 @@ function randomHex(byteLength: number): string {
 }
 
 function generateTraceparent(): string {
-  let traceId = randomHex(16)
+  const bytes = new Uint8Array(24)
+  crypto.getRandomValues(bytes)
+  let traceId = bytesToHex(bytes.subarray(0, 16))
   if (traceId === ZERO_TRACE_ID) traceId = "0".repeat(31) + "1"
-  let parentId = randomHex(8)
+  let parentId = bytesToHex(bytes.subarray(16, 24))
   if (parentId === ZERO_PARENT_ID) parentId = "0".repeat(15) + "1"
   return formatTraceparent(traceId, parentId, "01")
 }
@@ -151,21 +151,18 @@ function applyHeaders(
   enabled: boolean,
 ): Response {
   if (!enabled || !(response instanceof Response)) return response
-  if (response.status < 200 || response.status > 599) {
-    try {
-      response.headers.set(header, requestId)
-      response.headers.set(traceHeader, trace)
-      return response
-    } catch {
-      return response
-    }
+  try {
+    response.headers.set(header, requestId)
+    response.headers.set(traceHeader, trace)
+    return response
+  } catch {
+    const headers = new Headers(response.headers)
+    headers.set(header, requestId)
+    headers.set(traceHeader, trace)
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
   }
-  const headers = new Headers(response.headers)
-  headers.set(header, requestId)
-  headers.set(traceHeader, trace)
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  })
 }

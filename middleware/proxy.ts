@@ -396,13 +396,91 @@ async function executeProxy(
     if (body instanceof ReadableStream) fetchInit.duplex = "half"
   }
 
-  try {
-    const fetchPromise = config.fetchImpl(url.href, fetchInit)
+  const fetchOnce = (target: URL, init: RequestInit & { duplex?: "half" }): Promise<Response> => {
+    const fetchPromise = config.fetchImpl(target.href, init)
     const races: Promise<Response>[] = [fetchPromise]
     if (timeoutPromise !== undefined) races.push(timeoutPromise)
     if (abortPromise !== undefined) races.push(abortPromise)
-    const upstream = races.length === 1 ? await fetchPromise : await Promise.race(races)
-    return buildResponse(upstream, method)
+    return races.length === 1 ? fetchPromise : Promise.race(races)
+  }
+
+  try {
+    let upstream: Response
+    let responseMethod = method
+    // Native fetch redirect:"follow" checks only the initial URL, which
+    // would let an allowlisted upstream redirect to a disallowed host
+    // (SSRF). Follow redirects manually and validate every Location.
+    if (config.redirect === "follow" && config.allowlist !== undefined) {
+      const maxRedirects = 10
+      let currentUrl = url
+      let currentMethod = method
+      let currentBody: RequestInit["body"] | null = body
+      let currentHeaders: Headers = headers
+      for (let redirects = 0; ; redirects++) {
+        const hopInit: RequestInit & { duplex?: "half" } = {
+          method: currentMethod,
+          headers: currentHeaders,
+          redirect: "manual",
+        }
+        if (signal !== undefined) hopInit.signal = signal
+        if (currentBody !== null && currentBody !== undefined) {
+          hopInit.body = currentBody
+          if (currentBody instanceof ReadableStream) hopInit.duplex = "half"
+        }
+        upstream = await fetchOnce(currentUrl, hopInit)
+        if (
+          upstream.status < 300 ||
+          upstream.status > 399 ||
+          upstream.status === 304
+        ) {
+          responseMethod = currentMethod
+          break
+        }
+        const location = upstream.headers.get("location")
+        if (location === null) {
+          responseMethod = currentMethod
+          break
+        }
+        if (redirects >= maxRedirects) {
+          return failureResponse(
+            config,
+            "error",
+            new Error("too many redirects"),
+            requestForBuild,
+            currentUrl,
+            ctx,
+          )
+        }
+        let nextUrl: URL
+        try {
+          nextUrl = parseTargetUrl(new URL(location, currentUrl.href), "proxy redirect target")
+        } catch (error) {
+          return failureResponse(config, "error", error, requestForBuild, currentUrl, ctx)
+        }
+        if (!matchesAllowlist(config.allowlist, nextUrl)) {
+          upstream.body?.cancel().catch(() => {})
+          return errorResponse(403, "Forbidden")
+        }
+        if (
+          upstream.status === 303 ||
+          ((upstream.status === 301 || upstream.status === 302) && currentMethod === "POST")
+        ) {
+          currentMethod = currentMethod === "HEAD" ? "HEAD" : "GET"
+          currentBody = undefined
+          const nextHeaders = new Headers(currentHeaders)
+          nextHeaders.delete("content-length")
+          nextHeaders.delete("content-type")
+          nextHeaders.delete("content-encoding")
+          currentHeaders = nextHeaders
+        }
+        upstream.body?.cancel().catch(() => {})
+        currentUrl = nextUrl
+      }
+    } else {
+      upstream = await fetchOnce(url, fetchInit)
+      responseMethod = method
+    }
+    return buildResponse(upstream, responseMethod)
   } catch (error) {
     if (timedOut) {
       return failureResponse(config, "timeout", error, requestForBuild, url, ctx)

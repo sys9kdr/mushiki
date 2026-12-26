@@ -54,3 +54,20 @@ export function getFinalizeHook(middleware: unknown): MiddlewareFinalizeHook | u
   const hook = (middleware as any)[FINALIZE_HOOK]
   return typeof hook === "function" ? hook : undefined
 }
+
+/**
+ * Create a derived context without spreading the prototype's lazy accessors
+ * away. Own enumerable fields (including lifecycle symbols) are copied, the
+ * prototype is preserved, and `patch` fields are applied over them.
+ */
+export function forkContext<State>(
+  ctx: Context<State>,
+  patch?: Partial<Context<State>>,
+): Context<State> {
+  const copy = Object.assign(
+    Object.create(Object.getPrototypeOf(ctx)),
+    ctx,
+  ) as Context<State>
+  if (patch !== undefined) Object.assign(copy, patch)
+  return copy
+}

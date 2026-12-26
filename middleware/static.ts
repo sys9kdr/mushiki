@@ -262,7 +262,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
 
     let canonical: string | null
     if (meta.needsRealpath || meta.canonical !== candidate) {
-      canonical = realpath(candidate)
+      canonical = realpathFile(candidate)
     } else {
       canonical = tryResolveSync(candidate)
       if (canonical === null) {
@@ -322,7 +322,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     } else if (canonical !== candidate) {
       forceFresh = true
     }
-    if (forceFresh) canonical = realpath(candidate)
+    if (forceFresh) canonical = realpathFile(candidate)
     if (canonical === null) {
       cache.delete(candidate)
       return miss(ctx, next)
@@ -411,7 +411,11 @@ function normalizePrefix(prefix: unknown): string | null {
 
 function requestPathname(req: Request): string | null {
   try {
-    return new URL(req.url).pathname
+    let pathname = new URL(req.url).pathname
+    while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
+      pathname = pathname.slice(1)
+    }
+    return pathname
   } catch {
     return null
   }
@@ -472,7 +476,7 @@ function normalizeAbsolute(input: string): string {
 
 function canonicalRoot(root: string): string {
   const lexical = normalizeAbsolute(root)
-  const real = realpath(lexical)
+  const real = realpathDir(lexical)
   return stripTrailingSlash(real ?? lexical)
 }
 
@@ -487,7 +491,25 @@ function tryResolveSync(path: string): string | null {
   }
 }
 
-function realpath(path: string): string | null {
+function realpathFile(path: string): string | null {
+  try {
+    const resolved = Bun.resolveSync(path, "/")
+    if (resolved === path) return stripTrailingSlash(resolved)
+    // Bun's resolver caches symlink targets per process; use the OS realpath
+    // for symlinks so retargets are observed and cannot escape the root.
+    return realpathSpawn(path)
+  } catch {
+    // Bun.resolveSync rejects filenames containing "?" (or missing files);
+    // fall back to the OS realpath for those rare paths.
+    return realpathSpawn(path)
+  }
+}
+
+function realpathDir(path: string): string | null {
+  return realpathSpawn(path)
+}
+
+function realpathSpawn(path: string): string | null {
   try {
     const proc = Bun.spawnSync(["realpath", path])
     if (proc.exitCode !== 0) return null

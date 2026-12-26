@@ -84,7 +84,7 @@ export async function serveStaticDirRoute(
   const { segments, directory } = decoded
   if (segments.length === 0 && !directory) return notFound()
 
-  const root = canonicalRoot(route.dir)
+  const root = canonicalRootForRoute(route)
   if (root === null) return notFound()
   const candidate =
     segments.length === 0 ? root : joinPath(root, segments.join("/"))
@@ -98,7 +98,7 @@ export async function serveStaticDirRoute(
         headers: { location: `${pathname}/${search}` },
       })
     }
-    const canonicalDir = realpath(candidate)
+    const canonicalDir = realpathDir(candidate)
     if (canonicalDir === null || !isInsideRoot(canonicalDir, root)) {
       return notFound()
     }
@@ -118,7 +118,7 @@ async function serveFile(
   req: Request,
   root: string,
 ): Promise<Response> {
-  const canonical = realpath(candidate)
+  const canonical = realpathFile(candidate)
   if (canonical === null || !isInsideRoot(canonical, root)) return notFound()
 
   const file = Bun.file(canonical)
@@ -344,14 +344,40 @@ function normalizeAbsolute(input: string): string {
   return "/" + out.join("/")
 }
 
+const ROOT_CACHE = new WeakMap<object, string | null>()
+
+function canonicalRootForRoute(route: Bun.Serve.DirectoryRouteOptions): string | null {
+  const cached = ROOT_CACHE.get(route)
+  if (cached !== undefined || ROOT_CACHE.has(route)) return cached ?? null
+  const root = canonicalRoot(route.dir)
+  ROOT_CACHE.set(route, root)
+  return root
+}
+
 function canonicalRoot(dir: string): string | null {
   const lexical = normalizeAbsolute(dir)
-  const real = realpath(lexical)
+  const real = realpathDir(lexical)
   if (real === null) return null
   return stripTrailingSlash(real)
 }
 
-function realpath(path: string): string | null {
+// Files (including symlinks) resolve through Bun's native resolver without
+// spawning a process. Directories are not modules, so they use the OS
+// realpath once (root is cached above; directory index requests are rare).
+function realpathFile(path: string): string | null {
+  try {
+    const resolved = Bun.resolveSync(path, "/")
+    if (resolved === path) return stripTrailingSlash(resolved)
+    // Symlink: use OS realpath so retargets are not hidden by Bun's resolver
+    // cache.
+    return realpathDir(path)
+  } catch {
+    // Missing files and filenames containing "?" fall back to OS realpath.
+    return realpathDir(path)
+  }
+}
+
+function realpathDir(path: string): string | null {
   try {
     const proc = Bun.spawnSync(["realpath", path])
     if (proc.exitCode !== 0) return null

@@ -146,14 +146,31 @@ export function cors(options: CorsOptions = {}): Middleware {
     response: Response,
     reqOrigin: string | undefined,
   ): Response => {
-    const headers = response.headers
-    const value = applyCommon(headers, reqOrigin)
-    if (value && exposedHeadersValue) {
-      headers.set("Access-Control-Expose-Headers", exposedHeadersValue)
-    } else if (!value) {
-      headers.delete("Access-Control-Expose-Headers")
+    const mutate = (headers: Headers): string | null => {
+      const value = applyCommon(headers, reqOrigin)
+      if (value && exposedHeadersValue) {
+        headers.set("Access-Control-Expose-Headers", exposedHeadersValue)
+      } else if (!value) {
+        headers.delete("Access-Control-Expose-Headers")
+      }
+      return value
     }
-    return response
+    try {
+      mutate(response.headers)
+      return response
+    } catch {
+      const headers = new Headers(response.headers)
+      mutate(headers)
+      try {
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        })
+      } catch {
+        return response
+      }
+    }
   }
 
   return markSingleNext((ctx, next) => {

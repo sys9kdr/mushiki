@@ -1,4 +1,5 @@
 import type { Context, Middleware } from "../index.ts"
+import { hasRequestScope, onFinalize } from "./lifecycle.ts"
 import { markSingleNext } from "./internal.ts"
 import { ensureRequestId } from "./observe.ts"
 
@@ -69,6 +70,29 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
   if (typeof sink !== "function") {
     throw new TypeError("logger sink must be a function")
   }
+  if (typeof write !== "function") {
+    throw new TypeError("logger write must be a function")
+  }
+  if (batch !== undefined) {
+    if (batch === null || typeof batch !== "object") {
+      throw new TypeError("logger batch must be an object")
+    }
+    if (
+      batch.size !== undefined &&
+      (!Number.isInteger(batch.size) || batch.size < 1)
+    ) {
+      throw new TypeError("logger batch.size must be a positive integer")
+    }
+    if (
+      batch.flushMs !== undefined &&
+      (typeof batch.flushMs !== "number" ||
+        !Number.isFinite(batch.flushMs) ||
+        batch.flushMs <= 0 ||
+        batch.flushMs > 2_147_483_647)
+    ) {
+      throw new TypeError("logger batch.flushMs must be a positive finite number")
+    }
+  }
 
   const batchSize = typeof batch === "object" ? (batch.size ?? 100) : 0
   const flushMs = typeof batch === "object" ? batch.flushMs : undefined
@@ -106,6 +130,30 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     if (buffer.length >= batchSize) flush()
   }
 
+  const emitEntry = (
+    ctx: Context<LoggerState>,
+    status: number,
+    error: unknown,
+    failed: boolean,
+    incoming: string,
+    start: number,
+  ): boolean => {
+    const sampled = sample >= 1 || Math.random() < sample
+    const shouldLog = sampled || (sampleErrors && (status >= 400 || failed))
+    if (!shouldLog) return false
+    emit({
+      level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+      msg: "request",
+      requestId: incoming,
+      method: ctx.req.method,
+      path: safePathname(ctx.req.url),
+      status,
+      ms: Math.round((performance.now() - start) * 100) / 100,
+      error: failed ? describeError(error) : undefined,
+    })
+    return true
+  }
+
   const finalize = (
     ctx: Context<LoggerState>,
     res: unknown,
@@ -118,31 +166,25 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
       failed = true
       error = new TypeError("downstream handler must return a Response")
     }
-    const status = failed ? 500 : (res as Response).status
-    const sampled = sample >= 1 || Math.random() < sample
-    const shouldLog = sampled || (sampleErrors && (status >= 400 || failed))
-
-    if (shouldLog) {
-      const entry: LogEntry = {
-        level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
-        msg: "request",
-        requestId: incoming,
-        method: ctx.req.method,
-        path: safePathname(ctx.req.url),
-        status,
-        ms: Math.round((performance.now() - start) * 100) / 100,
-        error: failed ? describeError(error) : undefined,
+    if (failed) {
+      // Rethrow (including falsy thrown values) so the framework error
+      // handler owns the error response. Log after the framework maps the
+      // error (HttpError/custom onError) so status/level reflect the final
+      // response; plain unit-test contexts have no request scope and log
+      // the conventional 500 immediately.
+      if (hasRequestScope(ctx)) {
+        onFinalize(ctx, (_ctx, response) => {
+          emitEntry(ctx, response.status, error, true, incoming, start)
+        })
+      } else {
+        emitEntry(ctx, 500, error, true, incoming, start)
       }
-      emit(entry)
+      throw error
     }
-
-    // Rethrow (including falsy thrown values) so the framework error
-    // handler owns the error response. Note that response therefore does
-    // not carry the request-id header; the log entry does.
-    if (failed) throw error
-
-    if (!shouldLog) return res as Response
-
+    const status = (res as Response).status
+    if (!emitEntry(ctx, status, undefined, false, incoming, start)) {
+      return res as Response
+    }
     return withHeader(res as Response, header, incoming)
   }
 

@@ -73,7 +73,21 @@ function compressResponse(
 
   // Eligible responses vary by Accept-Encoding whether or not this
   // request actually compresses, so caches can tell variants apart.
-  appendVary(res.headers, "accept-encoding")
+  try {
+    appendVary(res.headers, "accept-encoding")
+  } catch {
+    const headers = new Headers(res.headers)
+    appendVary(headers, "accept-encoding")
+    try {
+      res = new Response(res.body, {
+        status: res.status,
+        statusText: res.statusText,
+        headers,
+      })
+    } catch {
+      return res
+    }
+  }
 
   if (!acceptsGzip(ctx.req.headers.get("accept-encoding"))) return res
 

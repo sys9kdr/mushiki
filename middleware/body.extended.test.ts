@@ -597,6 +597,21 @@ describe("body decompression", () => {
 })
 
 describe("body multipart", () => {
+  test("boundary-like bytes inside a part body are not treated as delimiters", async () => {
+    const boundary = "BOUND"
+    const raw = `--${boundary}\r\nContent-Disposition: form-data; name="note"\r\n\r\nhello\r\n--${boundary}Xnotdelim\r\n--${boundary}--\r\n`
+    const app = createApp<any>()
+      .use(body())
+      .post("/", ({ state }) => Response.json(state.body.fields))
+    const res = await app.request("/", {
+      method: "POST",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      body: raw,
+    })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ note: `hello\r\n--${boundary}Xnotdelim` })
+  })
+
   test("parses fields and files with metadata and byte-exact contents", async () => {
     const fileBytes = new Uint8Array([0, 1, 2, 255, 13, 10, 65])
     const multipart = buildMultipart([

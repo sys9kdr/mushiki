@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, logger, type App, type LogEntry } from "../index.ts"
+import { createApp, HttpError, logger, type App, type LogEntry } from "../index.ts"
 
 async function withApp<State>(app: App<State>, fn: (base: string) => Promise<void>) {
   const server = Bun.serve({ port: 0, ...app.toBun() })
@@ -90,6 +90,38 @@ describe("logger", () => {
     expect(entries[1]!.level).toBe("error")
     expect(entries[1]!.status).toBe(500)
     expect(entries[1]!.error).toBe("kaboom")
+  })
+
+  test("logs the final status for HttpError and custom onError responses", async () => {
+    const entries: LogEntry[] = []
+    const app = createApp()
+      .use(logger({ sink: (e) => { entries.push(e) } }))
+      .onError((error) =>
+        error instanceof HttpError
+          ? Response.json({ error: error.message }, { status: error.status })
+          : Response.json({ error: "custom" }, { status: 422 }),
+      )
+      .get("/missing", () => {
+        throw new HttpError(404, "nope")
+      })
+      .get("/invalid", () => {
+        throw new Error("bad")
+      })
+    await withApp(app, async (base) => {
+      await fetch(base + "/missing")
+      await fetch(base + "/invalid")
+    })
+    expect(entries.map((entry) => [entry.status, entry.level])).toEqual([
+      [404, "warn"],
+      [422, "warn"],
+    ])
+  })
+
+  test("validates batch options eagerly", () => {
+    expect(() => logger({ batch: { size: 0 } })).toThrow(TypeError)
+    expect(() => logger({ batch: { flushMs: 0 } })).toThrow(TypeError)
+    expect(() => logger({ batch: { size: 1.5 } })).toThrow(TypeError)
+    expect(() => logger({ batch: null as any })).toThrow(TypeError)
   })
 
   test("sample: 0 with sampleErrors false is pure passthrough", async () => {

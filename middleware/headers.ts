@@ -16,12 +16,14 @@ export type HeaderPatch =
   | readonly (readonly [string, string])[]
   | Record<string, HeaderPatchValue>
 
-type HeaderOp = {
+export type HeaderOp = {
   name: string
   lower: string
   values: string[]
   remove: boolean
 }
+
+export type PreparedHeaderPatch = readonly HeaderOp[]
 
 // These headers describe a message body. A 204/304 response cannot carry a
 // body, so a patch must not add them to such responses.
@@ -131,6 +133,14 @@ export function validateHeaderPatch(patch: unknown): asserts patch is HeaderPatc
   normalizeHeaderPatch(patch)
 }
 
+/**
+ * Validate and normalize a patch once for reuse on every response (e.g.
+ * `app.responseHeaders({...})`), avoiding per-request normalization.
+ */
+export function prepareHeaderPatch(patch: unknown): PreparedHeaderPatch {
+  return normalizeHeaderPatch(patch)
+}
+
 function applyOps(headers: Headers, ops: readonly HeaderOp[]): void {
   for (const op of ops) {
     if (op.remove) {
@@ -196,7 +206,15 @@ function rebuildResponse(response: Response, headers: Headers): Response {
  * `Transfer-Encoding`, `Content-Range`, `Content-MD5`, `Digest`) are skipped.
  */
 export function withHeaders(response: Response, patch: HeaderPatch): Response {
-  let ops = normalizeHeaderPatch(patch)
+  return withPreparedHeaders(response, normalizeHeaderPatch(patch))
+}
+
+/** Apply a previously normalized patch to a Response. */
+export function withPreparedHeaders(
+  response: Response,
+  prepared: PreparedHeaderPatch,
+): Response {
+  let ops = prepared
   if (ops.length === 0) return response
 
   const status = response.status

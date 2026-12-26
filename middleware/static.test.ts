@@ -222,6 +222,13 @@ describe("serveStatic", () => {
     }
   })
 
+  test("leading double slashes normalize like Bun.serve", async () => {
+    const app = createApp().use(serveStatic({ root, prefix: "/" }))
+    const res = await app.request("//hello.txt")
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe("hello world")
+  })
+
   test("symlinks inside root pointing outside are rejected, inside symlinks work", async () => {
     const app = makeApp()
     const escape = await app.request("/static/escape.txt")

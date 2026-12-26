@@ -199,6 +199,29 @@ describe("lazy lifecycle fast path", () => {
     expect((await app.request("/missing")).headers.get("cache-control")).toBe("no-store")
   })
 
+  test("pre-aborted requests fire onCancel/onClose and skip onFinish", async () => {
+    const events: string[] = []
+    const app = createApp().get("/", (ctx) => {
+      onFinish(ctx, () => {
+        events.push("finish")
+      })
+      onCancel(ctx, () => {
+        events.push("cancel")
+      })
+      onClose(ctx, () => {
+        events.push("close")
+      })
+      return new Response("ok")
+    })
+    const ac = new AbortController()
+    ac.abort()
+    const res = await app.request(
+      new Request("http://localhost/", { signal: ac.signal }),
+    )
+    await res.text()
+    expect(events).toEqual(["cancel", "close"])
+  })
+
   test("lazy signal and clientIp accessors resolve on demand", async () => {
     let observedSignal: AbortSignal | undefined
     let observedIp: string | undefined

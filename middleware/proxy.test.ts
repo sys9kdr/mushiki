@@ -766,6 +766,48 @@ describe("proxy", () => {
     )
   })
 
+  test("allowlist validates every redirect hop when following redirects", async () => {
+    const internal = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("INTERNAL-SECRET"),
+    })
+    try {
+      await withUpstream(
+        (req) => {
+          const url = new URL(req.url)
+          if (url.pathname === "/escape") {
+            return new Response(null, {
+              status: 302,
+              headers: { location: `http://127.0.0.1:${internal.port}/secret` },
+            })
+          }
+          if (url.pathname === "/redirect") {
+            return new Response(null, { status: 302, headers: { location: "/final" } })
+          }
+          return new Response("final")
+        },
+        async (up) => {
+          const escaped = await proxy(`${up.baseUrl}/escape`, {
+            redirect: "follow",
+            allowlist: [up.baseUrl],
+          })
+          expect(escaped.status).toBe(403)
+          expect(await escaped.text()).not.toContain("INTERNAL-SECRET")
+
+          const followed = await proxy(`${up.baseUrl}/redirect`, {
+            redirect: "follow",
+            allowlist: [up.baseUrl],
+          })
+          expect(followed.status).toBe(200)
+          expect(await followed.text()).toBe("final")
+        },
+      )
+    } finally {
+      internal.stop(true)
+    }
+  })
+
   test("passes through 204/205/304 and HEAD responses without bodies", async () => {
     await withUpstream(
       (req) => {

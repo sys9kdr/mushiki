@@ -24,22 +24,30 @@ export function timeout(
   return markSingleNext((ctx, next) => {
     const controller = new AbortController()
     // Compose with the core request signal (client disconnect + shutdown),
-    // any earlier middleware's signal, and req.signal directly (for plain
-    // contexts in unit tests), instead of overwriting them.
-    const sources: AbortSignal[] = [controller.signal]
+    // any earlier middleware's signal, and req.signal for plain contexts in
+    // unit tests. ctx.signal already includes req.signal, so avoid adding
+    // the same source twice.
     const requestCtx = ctx as Context<TimeoutState>
-    if (requestCtx.signal) sources.push(requestCtx.signal)
-    if (ctx.state.signal) sources.push(ctx.state.signal)
-    if (ctx.req.signal) sources.push(ctx.req.signal)
+    const sources: AbortSignal[] = [controller.signal]
+    const requestSignal = requestCtx.signal
+    if (requestSignal) {
+      sources.push(requestSignal)
+    } else if (ctx.req.signal) {
+      sources.push(ctx.req.signal)
+    }
+    if (ctx.state.signal && ctx.state.signal !== requestSignal) {
+      sources.push(ctx.state.signal)
+    }
     const signal = sources.length > 1 ? AbortSignal.any(sources) : controller.signal
     // Keep state.signal for backwards compatibility; narrow ctx.signal for
-    // downstream middleware/handlers via next({ ...ctx, signal }).
+    // downstream middleware/handlers without triggering the lazy clientIp
+    // getter or copying the prototype's accessor surface.
     ctx.state.signal = signal
-    const narrowed = { ...requestCtx, signal } as Context<TimeoutState>
-    if (!Object.hasOwn(narrowed, "clientIp")) {
-      const ip = requestCtx.clientIp
-      if (ip !== undefined) narrowed.clientIp = ip
-    }
+    const narrowed = Object.assign(
+      Object.create(Object.getPrototypeOf(requestCtx)),
+      requestCtx,
+    ) as Context<TimeoutState>
+    narrowed.signal = signal
 
     let out: Response | Promise<Response>
     try {
