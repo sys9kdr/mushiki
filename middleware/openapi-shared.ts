@@ -1,8 +1,10 @@
+import { canonicalResponseStatusKey } from "./route-meta.ts"
 import type {
   JsonSchema,
   RouteOperationMeta,
   RouteRequestBodyMeta,
   RouteResponseMeta,
+  RouteResponseValidation,
   RouteValidation,
 } from "./route-meta.ts"
 import type { StandardSchemaV1 } from "./validate.ts"
@@ -288,6 +290,46 @@ export function resolveResponseSchema(
 
 /** Canonical OpenAPI response key: exact status, `1XX`-`5XX`, or `default`. */
 export function openApiResponseStatusKey(status: string): string {
+  return canonicalResponseStatusKey(status)
+}
+
+export type ResponseValidationSchemaEntry = {
+  schema: StandardSchemaV1
+  jsonSchema?: JsonSchema
+  parse: RouteResponseValidation["parse"]
+}
+
+function responseJsonSchemaFor(
+  map: Readonly<Record<string, JsonSchema>> | undefined,
+  status: string,
+): JsonSchema | undefined {
+  if (map === undefined) return undefined
+  if (Object.hasOwn(map, status)) return map[status]
   const lower = status.toLowerCase()
-  return lower === "default" ? "default" : /^[1-5]xx$/.test(lower) ? lower.toUpperCase() : status
+  if (Object.hasOwn(map, lower)) return map[lower]
+  const canonical = openApiResponseStatusKey(status)
+  if (Object.hasOwn(map, canonical)) return map[canonical]
+  return undefined
+}
+
+/**
+ * Merge `validateResponse()` metadata into canonical OpenAPI response keys.
+ * Later middleware entries override earlier ones for the same canonical key.
+ */
+export function collectResponseValidationSchemas(
+  validations: readonly RouteResponseValidation[],
+): Map<string, ResponseValidationSchemaEntry> {
+  const derived = new Map<string, ResponseValidationSchemaEntry>()
+  for (const validation of validations) {
+    for (const [status, schema] of Object.entries(validation.responses)) {
+      const entry: ResponseValidationSchemaEntry = {
+        schema,
+        parse: validation.parse,
+      }
+      const jsonSchema = responseJsonSchemaFor(validation.jsonSchema, status)
+      if (jsonSchema !== undefined) entry.jsonSchema = jsonSchema
+      derived.set(openApiResponseStatusKey(status), entry)
+    }
+  }
+  return derived
 }

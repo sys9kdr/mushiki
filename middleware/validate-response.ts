@@ -1,7 +1,7 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
-import { markResponseValidationMeta } from "./route-meta.ts"
+import { markResponseValidationMeta, type JsonSchema } from "./route-meta.ts"
 import {
   projectIssues,
   type StandardIssue,
@@ -10,19 +10,33 @@ import {
 } from "./validate.ts"
 
 /** Status selector used by a {@link ResponseValidationMap}. */
-export type ResponseStatusClass = "1xx" | "2xx" | "3xx" | "4xx" | "5xx" | "default"
+export type ResponseStatusClass =
+  | `${"1" | "2" | "3" | "4" | "5"}${"x" | "X"}${"x" | "X"}`
+  | "default"
 
 /** Exact status code (e.g. `201`), status class (`"2xx"`), or `"default"`. */
 export type ResponseValidationSelector = number | ResponseStatusClass
 
 /**
  * Per-status response schemas. Lookup prefers an exact status code, then the
- * status class (`"2xx"`), then `"default"`. A single schema passed directly
- * to `validateResponse()` validates `200` responses only.
+ * status class (`"2xx"`/`"2XX"`), then `"default"`. A single schema passed
+ * directly to `validateResponse()` validates `200` responses only.
  */
 export type ResponseValidationMap = Partial<
   Record<ResponseValidationSelector, StandardSchemaV1>
 >
+
+/** Per-status JSON Schema documentation map for `validateResponse()`. */
+export type ResponseJsonSchemaMap = Partial<
+  Record<ResponseValidationSelector, JsonSchema>
+>
+
+/**
+ * Documentation-only JSON Schema for `validateResponse()` responses: either a
+ * single JSON Schema (applied to every runtime response status) or a status
+ * selector map normalized case-insensitively alongside runtime schemas.
+ */
+export type ValidateResponseJsonSchema = JsonSchema | ResponseJsonSchemaMap
 
 /** How the response body is decoded before validation. */
 export type ValidateResponseParse = "auto" | "json" | "text"
@@ -50,6 +64,14 @@ export type ValidateResponseOptions = {
   parse?: ValidateResponseParse
   /** Override the default `500` validation failure response. */
   onError?: ValidateResponseError
+  /**
+   * Optional JSON Schema describing the validated response body(s), used by
+   * OpenAPI/MCP metadata generation. Accepts a single JSON Schema (applied to
+   * every runtime response status) or a status selector map normalized
+   * case-insensitively alongside the runtime schema map. Runtime validation
+   * remains Standard Schema V1 only.
+   */
+  jsonSchema?: ValidateResponseJsonSchema
 }
 
 const DEFAULT_MAX_SIZE = 1024 * 1024
@@ -114,6 +136,7 @@ export function validateResponse(
   }
 
   const { lookup, responses } = normalizeSchemas(schemaOrMap)
+  const jsonSchema = normalizeJsonSchemas(options.jsonSchema, responses)
 
   const middleware = markSingleNext(function validateResponseMiddleware(ctx, next) {
     try {
@@ -128,7 +151,12 @@ export function validateResponse(
       return Promise.reject(error)
     }
   })
-  markResponseValidationMeta(middleware, { responses, parse, maxSize })
+  markResponseValidationMeta(middleware, {
+    responses,
+    ...(jsonSchema !== undefined ? { jsonSchema } : {}),
+    parse,
+    maxSize,
+  })
   return middleware
 }
 
@@ -163,17 +191,7 @@ function normalizeSchemas(
   const normalized = new Map<string, StandardSchemaV1>()
   for (const [rawKey, schema] of entries) {
     assertStandardSchema(schema, `validateResponse schema for ${JSON.stringify(rawKey)}`)
-    let key: string
-    if (/^[1-5][0-9]{2}$/.test(rawKey)) {
-      key = rawKey
-    } else {
-      key = rawKey.toLowerCase()
-      if (!STATUS_KEYS.has(key)) {
-        throw new TypeError(
-          `validateResponse status key must be a 3-digit status code, status class, or "default" (got ${JSON.stringify(rawKey)})`,
-        )
-      }
-    }
+    const key = normalizeResponseStatusKey(rawKey, "validateResponse")
     if (normalized.has(key)) {
       throw new TypeError(`validateResponse has duplicate status key ${JSON.stringify(rawKey)}`)
     }
@@ -188,6 +206,91 @@ function normalizeSchemas(
       normalized.get("default"),
     responses,
   }
+}
+
+function normalizeResponseStatusKey(rawKey: string, who: string): string {
+  if (/^[1-5][0-9]{2}$/.test(rawKey)) return rawKey
+  const key = rawKey.toLowerCase()
+  if (STATUS_KEYS.has(key)) return key
+  throw new TypeError(
+    `${who} status key must be a 3-digit status code, status class, or "default" (got ${JSON.stringify(rawKey)})`,
+  )
+}
+
+function isResponseStatusKey(rawKey: string): boolean {
+  return /^[1-5][0-9]{2}$/.test(rawKey) || STATUS_KEYS.has(rawKey.toLowerCase())
+}
+
+function looksLikeJsonSchemaStatusMap(value: Record<string, unknown>): boolean {
+  const keys = Object.keys(value)
+  if (keys.length === 0) return false
+  for (const key of keys) {
+    if (isResponseStatusKey(key)) continue
+    if (/^[0-9]{3}$/.test(key) || /^[0-9]xx$/i.test(key)) continue
+    return false
+  }
+  return true
+}
+
+function assertJsonSchema(
+  value: unknown,
+  who: string,
+): asserts value is JsonSchema {
+  if (typeof value === "boolean") return
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError(`${who} must be a JSON Schema object or boolean`)
+  }
+}
+
+function mapAllResponseStatuses(
+  responses: Readonly<Record<string, StandardSchemaV1>>,
+  schema: JsonSchema,
+): Record<string, JsonSchema> {
+  const mapped: Record<string, JsonSchema> = {}
+  for (const key of Object.keys(responses)) mapped[key] = schema
+  return mapped
+}
+
+function normalizeJsonSchemas(
+  option: ValidateResponseJsonSchema | undefined,
+  responses: Readonly<Record<string, StandardSchemaV1>>,
+): Readonly<Record<string, JsonSchema>> | undefined {
+  if (option === undefined) return undefined
+  if (typeof option === "boolean") {
+    return mapAllResponseStatuses(responses, option)
+  }
+  if (option === null || typeof option !== "object" || Array.isArray(option)) {
+    throw new TypeError(
+      "validateResponse jsonSchema must be a JSON Schema object/boolean or status map",
+    )
+  }
+  const record = option as Record<string, unknown>
+  if (!looksLikeJsonSchemaStatusMap(record)) {
+    assertJsonSchema(record, "validateResponse jsonSchema")
+    return mapAllResponseStatuses(responses, record as JsonSchema)
+  }
+  const normalized = new Map<string, JsonSchema>()
+  for (const [rawKey, rawSchema] of Object.entries(record)) {
+    const key = normalizeResponseStatusKey(rawKey, "validateResponse jsonSchema")
+    if (normalized.has(key)) {
+      throw new TypeError(
+        `validateResponse jsonSchema has duplicate status key ${JSON.stringify(rawKey)}`,
+      )
+    }
+    assertJsonSchema(
+      rawSchema,
+      `validateResponse jsonSchema for ${JSON.stringify(rawKey)}`,
+    )
+    if (!Object.hasOwn(responses, key)) {
+      throw new TypeError(
+        `validateResponse jsonSchema status key ${JSON.stringify(rawKey)} does not match a runtime response status`,
+      )
+    }
+    normalized.set(key, rawSchema)
+  }
+  const jsonSchema: Record<string, JsonSchema> = {}
+  for (const [key, schema] of normalized) jsonSchema[key] = schema
+  return jsonSchema
 }
 
 function assertStandardSchema(

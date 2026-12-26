@@ -133,6 +133,28 @@ describe("validateResponse", () => {
     expect((await exactWins.request("/exact")).status).toBe(200)
   })
 
+  test("status map keys are case-insensitive", async () => {
+    const app = createApp()
+      .get(
+        "/class",
+        validateResponse({ "2XX": userSchema }),
+        () => Response.json({ name: "created" }, { status: 201 }),
+      )
+      .get(
+        "/client-error",
+        validateResponse({ "4xx": userSchema }),
+        () => Response.json({ name: "bad" }, { status: 404 }),
+      )
+      .get(
+        "/default",
+        validateResponse({ DEFAULT: userSchema } as any),
+        () => Response.json({ name: "fallback" }, { status: 400 }),
+      )
+    expect(await (await app.request("/class")).json()).toEqual({ name: "created" })
+    expect(await (await app.request("/client-error")).json()).toEqual({ name: "bad" })
+    expect(await (await app.request("/default")).json()).toEqual({ name: "fallback" })
+  })
+
   test("text and missing content-type responses decode as text in auto mode", async () => {
     const stringSchema = schema<string>((value) => {
       if (typeof value !== "string" || value.length === 0) {
@@ -448,5 +470,40 @@ describe("validateResponse", () => {
     expect(() => validateResponse(userSchema, { maxSize: "5" as any })).toThrow(TypeError)
     expect(() => validateResponse(userSchema, { parse: "xml" as any })).toThrow(TypeError)
     expect(() => validateResponse(userSchema, { onError: "nope" as any })).toThrow(TypeError)
+  })
+
+  test("construction validates jsonSchema metadata without affecting runtime validation", async () => {
+    expect(() => validateResponse(userSchema, { jsonSchema: null as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchema: [] as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchema: "nope" as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchema: 1 as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchema: true })).not.toThrow()
+    expect(() => validateResponse(userSchema, { jsonSchema: { type: "object" } })).not.toThrow()
+    expect(() =>
+      validateResponse(userSchema, { jsonSchema: { "200": null as any } }),
+    ).toThrow(TypeError)
+    expect(() =>
+      validateResponse(
+        { "2xx": userSchema },
+        { jsonSchema: { "2xx": { type: "object" }, "2XX": { type: "object" } } },
+      ),
+    ).toThrow(TypeError)
+    expect(() =>
+      validateResponse({ "2xx": userSchema }, { jsonSchema: { "6xx": {} } as any }),
+    ).toThrow(TypeError)
+    expect(() =>
+      validateResponse({ "2xx": userSchema }, { jsonSchema: { "404": {} } }),
+    ).toThrow(TypeError)
+
+    const app = createApp().get(
+      "/json-schema-only",
+      validateResponse(userSchema, {
+        jsonSchema: { type: "object", properties: { name: { type: "string" } } },
+      }),
+      () => Response.json({ name: "alice" }),
+    )
+    const res = await app.request("/json-schema-only")
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ name: "alice" })
   })
 })

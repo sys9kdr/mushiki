@@ -10,7 +10,12 @@
  * types can be supplied with an explicit `ClientRoutes` map, either as a type
  * argument or as a phantom route map value.
  */
-import type { JsonSchema, RouteMeta, RouteOperationMeta } from "./route-meta.ts"
+import type {
+  CanonicalResponseStatusKey,
+  JsonSchema,
+  RouteMeta,
+  RouteOperationMeta,
+} from "./route-meta.ts"
 import type { OutputOf, StandardSchemaV1 } from "./validate.ts"
 
 /**
@@ -72,11 +77,22 @@ export type ResponseOfSchema<S> = S extends StandardSchemaV1<any, any>
 
 type ResponseEntrySchema<V> = V extends { schema?: infer S } ? S : V
 
+type StatusDigit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+
+type IsSuccessResponseKey<K extends PropertyKey> =
+  CanonicalResponseStatusKey<K> extends "2XX"
+    ? true
+    : CanonicalResponseStatusKey<K> extends `2${StatusDigit}${StatusDigit}`
+      ? true
+      : false
+
 type SuccessResponseSchemas<M> = M extends { responses?: infer R }
   ? R extends Record<string, unknown>
     ? {
-        [K in Extract<keyof R, `2${string}`>]: ResponseEntrySchema<R[K]>
-      }[Extract<keyof R, `2${string}`>]
+        [K in keyof R]: IsSuccessResponseKey<K> extends true
+          ? ResponseEntrySchema<R[K]>
+          : never
+      }[keyof R]
     : never
   : never
 

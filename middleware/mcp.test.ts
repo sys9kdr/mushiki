@@ -249,6 +249,60 @@ describe("generateMcpTools", () => {
     expect(byName.get("getClass")!.outputSchema).toEqual({})
   })
 
+  test("uses case-insensitive response status keys and validateResponse jsonSchema metadata", () => {
+    const explicitJson = {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    }
+    const derivedJson = {
+      type: "object",
+      properties: { ok: { type: "boolean" } },
+    }
+    const classJson = { type: "array", items: { type: "number" } }
+    const app = createApp()
+      .describe("/explicit-class", { responses: { "2xx": { schema: explicitJson } } })
+      .get("/explicit-class", () => new Response("ok"))
+      .describe("/patched", { responses: { "2xx": { schema: { type: "string" } } } })
+      .describe("/patched", { responses: { "2XX": { schema: explicitJson } } })
+      .get("/patched", () => new Response("ok"))
+      .get(
+        "/derived-single",
+        validateResponse(schema, { jsonSchema: derivedJson }),
+        () => new Response("ok"),
+      )
+      .get(
+        "/derived-class",
+        validateResponse(
+          { "2xx": schema, "4xx": schema },
+          { jsonSchema: { "2XX": classJson } },
+        ),
+        () => new Response("ok"),
+      )
+      .describe("/desc-only", { responses: { "200": { description: "Only description" } } })
+      .get(
+        "/desc-only",
+        validateResponse(schema, { jsonSchema: derivedJson }),
+        () => new Response("ok"),
+      )
+      .describe("/explicit-wins", { responses: { "200": { schema: explicitJson } } })
+      .get(
+        "/explicit-wins",
+        validateResponse(schema, { jsonSchema: derivedJson }),
+        () => new Response("ok"),
+      )
+
+    const byName = new Map(
+      generateMcpTools(app).map((tool) => [tool.name, tool]),
+    )
+    expect(byName.get("getExplicitClass")!.outputSchema).toEqual(explicitJson)
+    expect(byName.get("getPatched")!.outputSchema).toEqual(explicitJson)
+    expect(byName.get("getDerivedSingle")!.outputSchema).toEqual(derivedJson)
+    expect(byName.get("getDerivedClass")!.outputSchema).toEqual(classJson)
+    expect(byName.get("getDescOnly")!.outputSchema).toEqual(derivedJson)
+    expect(byName.get("getExplicitWins")!.outputSchema).toEqual(explicitJson)
+  })
+
   test("request body metadata overrides inferred body schema", () => {
     const app = createApp()
       .describe("/body-meta", {

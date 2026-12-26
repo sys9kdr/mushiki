@@ -470,6 +470,115 @@ describe("generateOpenApi", () => {
     expect(merged.responses["201"]).toBeDefined()
   })
 
+  test("normalizes describe response status-class keys case-insensitively", () => {
+    const app = createApp()
+      .describe("/items", {
+        responses: {
+          "2xx": { description: "lower class", schema: { type: "string" } },
+          "4XX": { description: "upper class" },
+          DEFAULT: { description: "fallback" },
+        },
+        operations: {
+          POST: { responses: { "3xx": { description: "redirect" } } },
+        },
+      })
+      .routeMeta("/items", {
+        responses: {
+          "2XX": { description: "patched class", schema: { type: "number" } },
+        },
+      })
+      .get("/items", () => new Response("ok"))
+      .post("/items", () => new Response("ok"))
+
+    const doc = generateOpenApi(app)
+    const get = doc.paths["/items"]!.get!
+    expect(get.responses["2XX"]).toEqual({
+      description: "patched class",
+      content: { "application/json": { schema: { type: "number" } } },
+    })
+    expect(get.responses["2xx"]).toBeUndefined()
+    expect(get.responses["4XX"]).toEqual({ description: "upper class" })
+    expect(get.responses["default"]).toEqual({ description: "fallback" })
+    expect(get.responses["DEFAULT"]).toBeUndefined()
+    expect(doc.paths["/items"]!.post!.responses["3XX"]).toEqual({
+      description: "redirect",
+    })
+  })
+
+  test("uses validateResponse jsonSchema metadata for OpenAPI responses", () => {
+    const singleJson = {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    }
+    const classJson = { type: "array", items: { type: "string" } }
+    const errorJson = { type: "object", properties: { error: { type: "string" } } }
+    const app = createApp()
+      .get(
+        "/single",
+        validateResponse(schema, { jsonSchema: singleJson }),
+        () => new Response("ok"),
+      )
+      .get(
+        "/map",
+        validateResponse(
+          { "2xx": schema, "4xx": schema, default: schema },
+          {
+            parse: "text",
+            jsonSchema: { "2XX": classJson, "4xx": errorJson, default: true },
+          },
+        ),
+        () => new Response("ok"),
+      )
+      .describe("/explicit", { responses: { "200": { description: "Wrapped" } } })
+      .get(
+        "/explicit",
+        validateResponse(schema, { jsonSchema: singleJson }),
+        () => new Response("ok"),
+      )
+      .get(
+        "/partial",
+        validateResponse(
+          { 200: schema, 201: schema },
+          { jsonSchema: { 200: singleJson } },
+        ),
+        () => new Response("ok"),
+      )
+
+    const doc = generateOpenApi(app)
+    expect(doc.paths["/single"]!.get!.responses["200"]).toEqual({
+      description: "OK",
+      content: { "application/json": { schema: singleJson } },
+    })
+
+    const map = doc.paths["/map"]!.get!
+    expect(map.responses["2XX"]).toEqual({
+      description: "OK",
+      content: { "text/plain": { schema: classJson } },
+    })
+    expect(map.responses["4XX"]).toEqual({
+      description: "Client error",
+      content: { "text/plain": { schema: errorJson } },
+    })
+    expect(map.responses["default"]).toEqual({
+      description: "Default response",
+      content: { "text/plain": { schema: true } },
+    })
+
+    expect(doc.paths["/explicit"]!.get!.responses["200"]).toEqual({
+      description: "Wrapped",
+      content: { "application/json": { schema: singleJson } },
+    })
+
+    const partial = doc.paths["/partial"]!.get!
+    expect(partial.responses["200"]!.content).toEqual({
+      "application/json": { schema: singleJson },
+    })
+    expect(partial.responses["201"]!.content).toEqual({
+      "application/json": { schema: {} },
+    })
+  })
+
   test("llms.txt helpers are available from both subpaths", () => {
     const app = createApp()
       .describe("/users", { summary: "List users", tags: ["users"] })

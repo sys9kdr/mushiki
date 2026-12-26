@@ -3,10 +3,10 @@ import type {
   RouteInspection,
   RouteOperationMeta,
 } from "./route-meta.ts"
-import type { StandardSchemaV1 } from "./validate.ts"
 import { resolveOperationMeta } from "./route-meta.ts"
 import {
   applyPathPrefix,
+  collectResponseValidationSchemas,
   mergeValidationProperties,
   normalizeResponseMeta,
   openApiResponseStatusKey,
@@ -302,25 +302,17 @@ function buildResponses(
   const responses: Record<string, OpenApiResponse> = {}
   if (meta.responses !== undefined) {
     for (const [status, value] of Object.entries(meta.responses)) {
-      responses[String(status)] = normalizeResponseMeta(value)
+      responses[openApiResponseStatusKey(status)] = normalizeResponseMeta(value)
     }
   }
 
-  const derived = new Map<
-    string,
-    { schema: StandardSchemaV1; parse: "auto" | "json" | "text" }
-  >()
-  for (const validation of inspection.responseValidations) {
-    for (const [status, schema] of Object.entries(validation.responses)) {
-      derived.set(openApiResponseStatusKey(status), { schema, parse: validation.parse })
-    }
-  }
+  const derived = collectResponseValidationSchemas(inspection.responseValidations)
   for (const [key, entry] of derived) {
     const existing = responses[key]
     if (existing?.content !== undefined) continue
     const content = {
       [entry.parse === "text" ? "text/plain" : "application/json"]: {
-        schema: toJsonSchema(entry.schema, {}),
+        schema: entry.jsonSchema ?? toJsonSchema(entry.schema, {}),
       },
     }
     responses[key] = existing

@@ -8,6 +8,32 @@ import type { ValidateResponseParse } from "./validate-response.ts"
  */
 export type JsonSchema = Record<string, unknown> | boolean
 
+/**
+ * Canonical OpenAPI response status key type: exact status codes are kept,
+ * status classes are uppercase (`2XX`), and `default` is lowercase.
+ */
+export type CanonicalResponseStatusKey<K extends PropertyKey> = K extends string
+  ? Lowercase<K> extends "default"
+    ? "default"
+    : Lowercase<K> extends `${infer StatusClass}xx`
+      ? StatusClass extends "1" | "2" | "3" | "4" | "5"
+        ? `${StatusClass}XX`
+        : K
+      : K
+  : K extends number
+    ? `${K}`
+    : K
+
+/**
+ * Canonical OpenAPI response status key: exact status codes are unchanged,
+ * status classes are uppercase (`2XX`), and `default` is lowercase.
+ */
+export function canonicalResponseStatusKey(status: string): string {
+  const lower = status.toLowerCase()
+  if (lower === "default") return "default"
+  return /^[1-5]xx$/.test(lower) ? lower.toUpperCase() : status
+}
+
 export type RouteResponseHeaderMeta = {
   description?: string
   schema?: JsonSchema
@@ -69,10 +95,13 @@ export type ValidationMetadata = {
  * Response-validation metadata attached by `validateResponse()`. The
  * normalized `responses` map is keyed by exact status code (`"200"`),
  * status class (`"2xx"`), or `"default"`; a single-schema call is stored as
- * `"200"`. `parse` and `maxSize` mirror the middleware options.
+ * `"200"`. `jsonSchema`, when provided, is keyed by the same normalized status
+ * keys and holds documentation-only JSON Schema values. `parse` and `maxSize`
+ * mirror the middleware options.
  */
 export type ResponseValidationMetadata = {
   responses: Readonly<Record<string, StandardSchemaV1>>
+  jsonSchema?: Readonly<Record<string, JsonSchema>>
   parse: ValidateResponseParse
   maxSize: number
 }
@@ -202,15 +231,73 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
+function canonicalizeResponseMap<T>(
+  responses: Readonly<Record<string, T>> | undefined,
+): Record<string, T> | undefined {
+  if (responses === undefined) return undefined
+  const normalized: Record<string, T> = {}
+  for (const [rawKey, value] of Object.entries(responses)) {
+    const key = canonicalResponseStatusKey(rawKey)
+    if (key === "__proto__") {
+      Object.defineProperty(normalized, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
+    } else {
+      normalized[key] = value
+    }
+  }
+  return normalized
+}
+
+function mergeResponseMaps<T>(
+  base: Readonly<Record<string, T>> | undefined,
+  patch: Readonly<Record<string, T>> | undefined,
+): Record<string, T> | undefined {
+  if (base === undefined && patch === undefined) return undefined
+  const merged: Record<string, T> = {}
+  for (const source of [base, patch]) {
+    if (source === undefined) continue
+    for (const [rawKey, value] of Object.entries(source)) {
+      const key = canonicalResponseStatusKey(rawKey)
+      if (key === "__proto__") {
+        Object.defineProperty(merged, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      } else {
+        // Later entries (and the patch) win deterministically for keys that
+        // differ only by status-class/default case.
+        merged[key] = value
+      }
+    }
+  }
+  return merged
+}
+
+function cloneOperationMeta(operation: RouteOperationMeta): RouteOperationMeta {
+  const copy: RouteOperationMeta = { ...operation }
+  if (operation.tags) copy.tags = [...operation.tags]
+  if (operation.responses) {
+    copy.responses = canonicalizeResponseMap(operation.responses)
+  }
+  if (operation.extensions) copy.extensions = { ...operation.extensions }
+  return copy
+}
+
 function cloneMeta(meta: RouteMeta): RouteMeta {
   const copy: RouteMeta = { ...meta }
   if (meta.tags) copy.tags = [...meta.tags]
-  if (meta.responses) copy.responses = { ...meta.responses }
+  if (meta.responses) copy.responses = canonicalizeResponseMap(meta.responses)
   if (meta.extensions) copy.extensions = { ...meta.extensions }
   if (meta.operations) {
     const operations: Partial<Record<Method, RouteOperationMeta>> = {}
     for (const [method, operation] of Object.entries(meta.operations)) {
-      if (operation) operations[method as Method] = { ...operation }
+      if (operation) operations[method as Method] = cloneOperationMeta(operation)
     }
     copy.operations = operations
   }
@@ -221,10 +308,10 @@ export function mergeOperationMeta(
   base: RouteOperationMeta | undefined,
   patch: RouteOperationMeta,
 ): RouteOperationMeta {
-  if (!base) return { ...patch }
+  if (!base) return cloneOperationMeta(patch)
   const merged: RouteOperationMeta = { ...base, ...patch }
   if (base.responses || patch.responses) {
-    merged.responses = { ...base.responses, ...patch.responses }
+    merged.responses = mergeResponseMaps(base.responses, patch.responses)
   }
   if (base.extensions || patch.extensions) {
     merged.extensions = { ...base.extensions, ...patch.extensions }
@@ -240,7 +327,7 @@ export function mergeRouteMeta(
   if (!base) return cloneMeta(patch)
   const merged: RouteMeta = { ...base, ...patch }
   if (base.responses || patch.responses) {
-    merged.responses = { ...base.responses, ...patch.responses }
+    merged.responses = mergeResponseMaps(base.responses, patch.responses)
   }
   if (base.extensions || patch.extensions) {
     merged.extensions = { ...base.extensions, ...patch.extensions }
@@ -248,14 +335,14 @@ export function mergeRouteMeta(
   if (base.operations || patch.operations) {
     const operations: Partial<Record<Method, RouteOperationMeta>> = {}
     for (const [method, operation] of Object.entries(base.operations ?? {})) {
-      if (operation) operations[method as Method] = { ...operation }
+      if (operation) operations[method as Method] = cloneOperationMeta(operation)
     }
     for (const [method, operation] of Object.entries(patch.operations ?? {})) {
       if (operation) {
         const previous = operations[method as Method]
         operations[method as Method] = previous
           ? mergeOperationMeta(previous, operation)
-          : { ...operation }
+          : cloneOperationMeta(operation)
       }
     }
     merged.operations = operations
@@ -298,6 +385,9 @@ export function resolveOperationMeta(
 ): RouteOperationMeta | undefined {
   if (!meta) return undefined
   const { operations, ...base } = meta
+  if (base.responses !== undefined) {
+    base.responses = canonicalizeResponseMap(base.responses)
+  }
   const operation = operations?.[method as Method]
   if (!operation) return base
   return mergeOperationMeta(base, operation)
@@ -420,6 +510,9 @@ export function inspectRoutes(options: InspectRoutesOptions): RouteInspection[] 
           parse: responseMeta.parse,
           maxSize: responseMeta.maxSize,
           origin: entry.origin,
+        }
+        if (responseMeta.jsonSchema !== undefined) {
+          responseValidation.jsonSchema = { ...responseMeta.jsonSchema }
         }
         if (entry.scope !== undefined) responseValidation.scope = entry.scope
         responseValidations.push(responseValidation)
