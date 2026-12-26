@@ -188,15 +188,26 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
         if (contentLength > limit) overLimit = true
       }
     }
-    // Read through the body stream with a bounded reader even when a
-    // Content-Length is present: synthetic Request objects (app.request,
-    // mounted handlers, MCP) can declare a small length while streaming more
-    // bytes, and native req.text()/req.bytes() would buffer the whole body
-    // before the limit check.
-    const requestBody = req.body ?? undefined
-    if (!requestBody) {
-      setEmpty(ctx)
-      return next(ctx)
+    if (overLimit) {
+      if (!req.body) {
+        setEmpty(ctx)
+        return next(ctx)
+      }
+      return tooLarge()
+    }
+    // Server-dispatched requests with a valid Content-Length can use Bun's
+    // native byte reader safely (Bun's HTTP parser enforces Content-Length on
+    // the wire). Synthetic app.request/mounted/MCP requests keep the bounded
+    // streaming reader below so a lying Content-Length cannot buffer past the
+    // limit or bypass early cancellation.
+    const nativeBytes = ctx.server !== undefined && knownLength !== undefined
+    let requestBody: ReadableStream<Uint8Array> | undefined
+    if (!nativeBytes) {
+      requestBody = req.body ?? undefined
+      if (!requestBody) {
+        setEmpty(ctx)
+        return next(ctx)
+      }
     }
     if (req.bodyUsed) {
       // Cache entries are only populated after the body has been consumed,
@@ -211,8 +222,6 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
       if ((ctx.state as BodyState).body !== undefined) return next(ctx)
       return invalid()
     }
-
-    if (overLimit) return tooLarge()
 
     const contentType = headers.get("content-type") ?? ""
     const rawEncoding = headers.get("content-encoding")
@@ -233,8 +242,48 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     const codings = rawEncoding === null ? EMPTY_CODINGS : parseContentEncoding(rawEncoding)
     if (codings === null) return unsupportedEncoding()
 
-    // Enforce the limit while reading for both chunked and known-length
-    // requests so a small or lying Content-Length cannot buffer past it.
+    if (nativeBytes) {
+      const finish = codings.length ? finishCompressed : finishPlain
+      let pending: Promise<Uint8Array>
+      try {
+        pending = req.bytes()
+      } catch {
+        return invalid()
+      }
+      const peeked = peekResult(pending)
+      if (peeked === REJECTED) return invalid()
+      if (peeked instanceof Promise) {
+        return peeked.then(
+          (rawBytes) =>
+            finish(
+              ctx,
+              next,
+              req,
+              rawBytes,
+              essence,
+              charset,
+              boundary,
+              customParser,
+              codings,
+            ),
+          () => invalid(),
+        )
+      }
+      return finish(
+        ctx,
+        next,
+        req,
+        peeked,
+        essence,
+        charset,
+        boundary,
+        customParser,
+        codings,
+      )
+    }
+
+    // Enforce the limit while reading for synthetic/chunked requests so a
+    // small or lying Content-Length cannot buffer past it.
     return read(
       ctx,
       next,
