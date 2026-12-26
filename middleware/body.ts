@@ -94,9 +94,7 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
       return invalid()
     }
 
-    const rawContentLength = headers.get("content-length")
-    const contentLength =
-      rawContentLength === null ? Number.NaN : Number(rawContentLength)
+    const contentLength = Number(headers.get("content-length") ?? Number.NaN)
     if (Number.isFinite(contentLength) && contentLength > limit) {
       return tooLarge()
     }
@@ -105,18 +103,6 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
 
     const contentType = headers.get("content-type") ?? ""
     const rawEncoding = headers.get("content-encoding")
-    // Hottest parser path: exact application/json with a known length and
-    // no raw/verify/encoding uses Bun's native req.text() fast path.
-    if (
-      contentType === "application/json" &&
-      rawEncoding === null &&
-      knownLength !== undefined &&
-      !raw &&
-      verify === undefined
-    ) {
-      return readJsonKnownLength(ctx, next, req, limit, knownLength)
-    }
-
     const { essence, charset, boundary } = parseContentType(contentType)
 
     if (essence === "multipart/form-data" && (boundary === undefined || boundary === "")) {
@@ -147,6 +133,49 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
 
 const EMPTY_CODINGS: RequestEncoding[] = []
 
+const REJECTED = Symbol("body.rejected")
+
+function peekResult<T>(promise: Promise<T>): T | Promise<T> | typeof REJECTED {
+  const status = Bun.peek.status(promise)
+  if (status === "pending") return promise
+  if (status === "rejected") {
+    promise.catch(() => {})
+    return REJECTED
+  }
+  return Bun.peek(promise) as T
+}
+
+function peekMaybe<T>(value: T | Promise<T>): T | Promise<T> | typeof REJECTED {
+  if (value instanceof Promise) return peekResult(value)
+  if (typeof (value as any)?.then === "function") {
+    return Promise.resolve(value as unknown as PromiseLike<T>) as Promise<T>
+  }
+  return value
+}
+
+function runVerify<State>(
+  verify: BodyVerify<any>,
+  raw: Uint8Array,
+  ctx: Context<State>,
+  done: () => Response | Promise<Response>,
+): Response | Promise<Response> {
+  let peeked: void | boolean | Promise<void | boolean> | typeof REJECTED
+  try {
+    peeked = peekMaybe(verify(raw, ctx))
+  } catch {
+    return invalid()
+  }
+  if (peeked === REJECTED) return invalid()
+  if (peeked instanceof Promise) {
+    return peeked.then(
+      (value) => (value === false ? invalid() : done()),
+      () => invalid(),
+    )
+  }
+  if (peeked === false) return invalid()
+  return done()
+}
+
 async function reuseCachedBody<State>(
   ctx: Context<State>,
   next: Next<State>,
@@ -170,19 +199,40 @@ async function reuseCachedBody<State>(
   return next(ctx)
 }
 
-async function readJsonKnownLength<State>(
+function readTextKnownLength<State>(
   ctx: Context<State>,
   next: Next<State>,
   req: Request,
+  essence: string,
   limit: number,
   knownLength: number,
-): Promise<Response> {
-  let text: string
+): Response | Promise<Response> {
+  let pending: Promise<string>
   try {
-    text = await req.text()
+    pending = req.text()
   } catch {
     return invalid()
   }
+  const peeked = peekResult(pending)
+  if (peeked === REJECTED) return invalid()
+  if (peeked instanceof Promise) {
+    return peeked.then(
+      (text) => finishTextBody(ctx, next, req, text, essence, limit, knownLength),
+      () => invalid(),
+    )
+  }
+  return finishTextBody(ctx, next, req, peeked, essence, limit, knownLength)
+}
+
+function finishTextBody<State>(
+  ctx: Context<State>,
+  next: Next<State>,
+  req: Request,
+  text: string,
+  essence: string,
+  limit: number,
+  knownLength: number,
+): Response | Promise<Response> {
   if (text.length > limit) return tooLarge()
   if (text.length === 0) {
     ;(ctx.state as BodyState).body = cacheText(req, text, undefined)
@@ -193,7 +243,7 @@ async function readJsonKnownLength<State>(
   }
   let parsed: unknown
   try {
-    parsed = JSON.parse(text)
+    parsed = parseText(text, essence)
   } catch {
     return invalid()
   }
@@ -201,7 +251,7 @@ async function readJsonKnownLength<State>(
   return next(ctx)
 }
 
-async function readBody<State>(
+function readBody<State>(
   ctx: Context<State>,
   next: Next<State>,
   req: Request,
@@ -213,7 +263,7 @@ async function readBody<State>(
   raw: boolean,
   verify: BodyVerify<any> | undefined,
   knownLength: number | undefined,
-): Promise<Response> {
+): Response | Promise<Response> {
   // Known-length non-multipart bodies with no transforms can use Bun's
   // native text reader instead of a JS ReadableStream reader loop.
   if (
@@ -222,92 +272,194 @@ async function readBody<State>(
     !raw &&
     verify === undefined &&
     essence !== "multipart/form-data" &&
-    (essence === "application/json" ||
-      essence.endsWith("+json") ||
+    (essenceIsJson(essence) ||
       essence === "application/x-www-form-urlencoded" ||
       charset === undefined ||
-      charset.toLowerCase() === "utf-8" ||
-      charset.toLowerCase() === "utf8")
+      /^utf-?8$/i.test(charset))
   ) {
-    let text: string
-    try {
-      text = await req.text()
-    } catch {
-      return invalid()
-    }
-    if (text.length > limit) return tooLarge()
-    if (text.length === 0) {
-      ;(ctx.state as BodyState).body = cacheText(req, text, undefined)
-      return next(ctx)
-    }
-    if (text.includes("\uFFFD")) {
-      // TextDecoder replaced invalid UTF-8 bytes; compare against the
-      // declared length to distinguish that from a literal U+FFFD.
-      const bytes = ENCODER.encode(text).byteLength
-      if (bytes !== knownLength) return invalid()
-    }
-    let parsed: unknown
-    try {
-      parsed = parseText(text, essence)
-    } catch {
-      return invalid()
-    }
-    ;(ctx.state as BodyState).body = cacheText(req, text, parsed)
-    return next(ctx)
+    return readTextKnownLength(ctx, next, req, essence, limit, knownLength)
   }
 
-  let rawBytes: Uint8Array
-  try {
-    if (knownLength !== undefined) {
-      rawBytes = await req.bytes()
-      if (rawBytes.byteLength > limit) return tooLarge()
-    } else {
-      const read = await readLimited(req.body!, limit)
-      if (read === null) return tooLarge()
-      rawBytes = read
+  if (knownLength !== undefined) {
+    let pending: Promise<Uint8Array>
+    try {
+      pending = req.bytes()
+    } catch {
+      return invalid()
     }
+    const peeked = peekResult(pending)
+    if (peeked === REJECTED) return invalid()
+    if (peeked instanceof Promise) {
+      return peeked.then(
+        (rawBytes) =>
+          finishBytes(
+            ctx,
+            next,
+            req,
+            rawBytes,
+            essence,
+            charset,
+            boundary,
+            codings,
+            limit,
+            raw,
+            verify,
+          ),
+        () => invalid(),
+      )
+    }
+    return finishBytes(
+      ctx,
+      next,
+      req,
+      peeked,
+      essence,
+      charset,
+      boundary,
+      codings,
+      limit,
+      raw,
+      verify,
+    )
+  }
+
+  let pending: Promise<Uint8Array | null>
+  try {
+    pending = readLimited(req.body!, limit)
   } catch {
-    // Locked/aborted body stream.
     return invalid()
   }
+  return pending.then(
+    (rawBytes) => {
+      if (rawBytes === null) return tooLarge()
+      return finishBytes(
+        ctx,
+        next,
+        req,
+        rawBytes,
+        essence,
+        charset,
+        boundary,
+        codings,
+        limit,
+        raw,
+        verify,
+      )
+    },
+    () => invalid(),
+  )
+}
 
-  if (verify) {
-    try {
-      const result = await verify(rawBytes, ctx)
-      if (result === false) return invalid()
-    } catch {
-      return invalid()
-    }
+function finishBytes<State>(
+  ctx: Context<State>,
+  next: Next<State>,
+  req: Request,
+  rawBytes: Uint8Array,
+  essence: string,
+  charset: string | undefined,
+  boundary: string | undefined,
+  codings: RequestEncoding[],
+  limit: number,
+  raw: boolean,
+  verify: BodyVerify<any> | undefined,
+): Response | Promise<Response> {
+  if (rawBytes.byteLength > limit) return tooLarge()
+  if (verify !== undefined) {
+    return runVerify(verify, rawBytes, ctx, () =>
+      finishVerifiedBytes(
+        ctx,
+        next,
+        req,
+        rawBytes,
+        essence,
+        charset,
+        boundary,
+        codings,
+        limit,
+        raw,
+      ),
+    )
   }
+  return finishVerifiedBytes(
+    ctx,
+    next,
+    req,
+    rawBytes,
+    essence,
+    charset,
+    boundary,
+    codings,
+    limit,
+    raw,
+  )
+}
 
-  let buffer = rawBytes
-  if (codings.length > 0 && rawBytes.byteLength > 0) {
-    try {
-      const decoded = await decompressLimited(rawBytes, codings, limit)
-      if (decoded === null) return tooLarge()
-      buffer = decoded
-    } catch {
-      return invalid()
-    }
+function finishVerifiedBytes<State>(
+  ctx: Context<State>,
+  next: Next<State>,
+  req: Request,
+  rawBytes: Uint8Array,
+  essence: string,
+  charset: string | undefined,
+  boundary: string | undefined,
+  codings: RequestEncoding[],
+  limit: number,
+  raw: boolean,
+): Response | Promise<Response> {
+  if (codings.length === 0 || rawBytes.byteLength === 0) {
+    return finishParsedBytes(
+      ctx,
+      next,
+      req,
+      rawBytes,
+      rawBytes,
+      essence,
+      charset,
+      boundary,
+      raw,
+    )
   }
+  return decompressLimited(rawBytes, codings, limit).then(
+    (decoded) =>
+      decoded === null
+        ? tooLarge()
+        : finishParsedBytes(
+            ctx,
+            next,
+            req,
+            rawBytes,
+            decoded,
+            essence,
+            charset,
+            boundary,
+            raw,
+          ),
+    () => invalid(),
+  )
+}
 
-  if (buffer.byteLength === 0) {
-    BODY_CACHE.set(req, { r: rawBytes, p: undefined, d: 0 })
-    ;(ctx.state as BodyState).body = undefined
-    if (raw) (ctx.state as RawBodyState).rawBody = rawBytes
-    return next(ctx)
-  }
-
+function finishParsedBytes<State>(
+  ctx: Context<State>,
+  next: Next<State>,
+  req: Request,
+  rawBytes: Uint8Array,
+  buffer: Uint8Array,
+  essence: string,
+  charset: string | undefined,
+  boundary: string | undefined,
+  raw: boolean,
+): Response | Promise<Response> {
   let parsed: unknown
-  try {
-    parsed = parse(buffer, essence, charset, boundary)
-  } catch {
-    return invalid()
+  if (buffer.byteLength > 0) {
+    try {
+      parsed = parse(buffer, essence, charset, boundary)
+    } catch {
+      return invalid()
+    }
   }
   BODY_CACHE.set(req, { r: rawBytes, p: parsed, d: buffer.byteLength })
   ;(ctx.state as BodyState).body = parsed
   if (raw) (ctx.state as RawBodyState).rawBody = rawBytes
-
   return next(ctx)
 }
 
@@ -316,25 +468,8 @@ async function readLimited(
   limit: number,
 ): Promise<Uint8Array | null> {
   const reader = stream.getReader()
-  const first = await reader.read()
-  if (first.done) return new Uint8Array(0)
-  if (first.value.byteLength > limit) {
-    try {
-      await reader.cancel()
-    } catch {}
-    return null
-  }
-  const second = await reader.read()
-  if (second.done) return first.value
-
-  const chunks: Uint8Array[] = [first.value, second.value]
-  let total = first.value.byteLength + second.value.byteLength
-  if (total > limit) {
-    try {
-      await reader.cancel()
-    } catch {}
-    return null
-  }
+  const chunks: Uint8Array[] = []
+  let total = 0
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break
@@ -360,16 +495,16 @@ type RequestEncoding = "gzip" | "deflate" | "br"
 
 function parseContentEncoding(value: string | null): RequestEncoding[] | null {
   if (value === null) return []
-  const trimmed = value.trim()
-  if (trimmed === "") return []
   const codings: RequestEncoding[] = []
-  for (const part of trimmed.split(",")) {
+  for (const part of value.split(",")) {
     const token = part.trim().toLowerCase()
     if (token === "" || token === "identity") continue
-    if (token === "gzip" || token === "x-gzip") codings.push("gzip")
-    else if (token === "deflate") codings.push("deflate")
-    else if (token === "br") codings.push("br")
-    else return null
+    const coding = token === "x-gzip" ? "gzip" : token
+    if (coding === "gzip" || coding === "deflate" || coding === "br") {
+      codings.push(coding)
+    } else {
+      return null
+    }
   }
   return codings
 }
@@ -382,8 +517,8 @@ async function decompressLimited(
   let current = raw
   for (let i = codings.length - 1; i >= 0; i--) {
     const coding = codings[i]!
+    let result: Uint8Array | null
     if (coding === "deflate") {
-      let result: Uint8Array | null
       try {
         result = await decompressOne(current, "deflate", limit)
       } catch {
@@ -391,14 +526,15 @@ async function decompressLimited(
         // standard "deflate" token; accept it as a fallback.
         result = await decompressOne(current, "deflate-raw", limit)
       }
-      if (result === null) return null
-      current = result
     } else {
-      const format = coding === "br" ? "brotli" : "gzip"
-      const result = await decompressOne(current, format, limit)
-      if (result === null) return null
-      current = result
+      result = await decompressOne(
+        current,
+        coding === "br" ? "brotli" : "gzip",
+        limit,
+      )
     }
+    if (result === null) return null
+    current = result
   }
   return current
 }
@@ -408,16 +544,10 @@ async function decompressOne(
   format: "gzip" | "deflate" | "deflate-raw" | "brotli",
   limit: number,
 ): Promise<Uint8Array | null> {
-  const source = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(bytes)
-      controller.close()
-    },
-  })
   const decompressor = new DecompressionStream(
     format as ConstructorParameters<typeof DecompressionStream>[0],
   ) as unknown as TransformStream<Uint8Array, Uint8Array>
-  return readLimited(source.pipeThrough(decompressor), limit)
+  return readLimited(new Response(bytes).body!.pipeThrough(decompressor), limit)
 }
 
 const JSON_CONTENT_TYPE = { essence: "application/json" } as const
@@ -438,13 +568,13 @@ function parseContentType(contentType: string): {
   let i = semi + 1
   const length = contentType.length
   while (i < length) {
-    while (i < length && (contentType[i] === " " || contentType[i] === "\t")) i++
+    while (contentType[i] === " " || contentType[i] === "\t") i++
     const nameStart = i
     while (i < length && contentType[i] !== "=" && contentType[i] !== ";") i++
     const key = contentType.slice(nameStart, i).trim().toLowerCase()
     if (i < length && contentType[i] === "=") {
       i++
-      while (i < length && (contentType[i] === " " || contentType[i] === "\t")) i++
+      while (contentType[i] === " " || contentType[i] === "\t") i++
       let value: string
       if (i < length && contentType[i] === '"') {
         i++
@@ -458,7 +588,7 @@ function parseContentType(contentType: string): {
             i++
           }
         }
-        if (i < length && contentType[i] === '"') i++
+        if (contentType[i] === '"') i++
         while (i < length && contentType[i] !== ";") i++
       } else {
         const valueStart = i
@@ -468,7 +598,7 @@ function parseContentType(contentType: string): {
       if (key === "charset") charset = value
       else if (key === "boundary") boundary = value
     }
-    if (i < length && contentType[i] === ";") i++
+    if (contentType[i] === ";") i++
   }
   return { essence, charset, boundary }
 }
@@ -482,18 +612,13 @@ function parse(
   if (essence === "multipart/form-data") {
     return parseMultipart(buffer, boundary ?? "")
   }
-
-  if (essenceIsJson(essence)) {
-    // JSON exchanged between systems MUST be UTF-8 (RFC 8259 §8.1);
-    // invalid bytes are a 400, not silently replaced with U+FFFD.
-    return JSON.parse(decode(buffer, "utf-8"))
-  }
-
-  if (essence === "application/x-www-form-urlencoded") {
-    return parseFormText(decode(buffer, "utf-8"))
-  }
-
-  return decode(buffer, charset ?? "utf-8")
+  // JSON exchanged between systems MUST be UTF-8 (RFC 8259 §8.1);
+  // invalid bytes are a 400, not silently replaced with U+FFFD.
+  const label =
+    essenceIsJson(essence) || essence === "application/x-www-form-urlencoded"
+      ? "utf-8"
+      : charset ?? "utf-8"
+  return parseText(decode(buffer, label), essence)
 }
 
 function parseText(text: string, essence: string): unknown {
