@@ -2735,19 +2735,33 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
    * in-process.
    */
   async request(input: string | Request, init?: RequestInit): Promise<Response> {
-    const req =
-      typeof input === "string"
-        ? new Request(
-            // Treat a leading "//" as a path, not a protocol-relative URL:
-            // real Bun.serve() sees "//users" as a pathname, not host "users".
-            input.startsWith("//")
-              ? `http://localhost${input}`
-              : new URL(input, "http://localhost").href,
-            init,
-          )
-        : init
-          ? new Request(input, init)
-          : input
+    let req: Request
+    let knownPathname: string | undefined
+    if (typeof input === "string") {
+      let url: string
+      // Treat a leading "//" as a path, not a protocol-relative URL: real
+      // Bun.serve() sees "//users" as a pathname, not host "users". Common
+      // single-slash paths build the absolute URL directly when the WHATWG
+      // parser would leave them byte-for-byte unchanged; anything the parser
+      // normalizes (dot segments, backslashes, percent escapes, spaces, ...)
+      // falls back to `new URL()`.
+      if (input.charCodeAt(0) === 47 && input.charCodeAt(1) !== 47) {
+        const pathEnd = safeRelativePathEnd(input)
+        if (pathEnd !== -1) {
+          url = `http://localhost${input}`
+          knownPathname = input.slice(0, pathEnd)
+        } else {
+          url = new URL(input, "http://localhost").href
+        }
+      } else if (input.startsWith("//")) {
+        url = `http://localhost${input}`
+      } else {
+        url = new URL(input, "http://localhost").href
+      }
+      req = new Request(url, init)
+    } else {
+      req = init ? new Request(input, init) : input
+    }
     let plan = this.requestPlan
     if (!plan) {
       const { routes, fetch } = this.toBun()
@@ -2766,20 +2780,30 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       )
     }
     let pathname: string
-    const fast = fastPathname(req.url)
-    if (fast !== undefined) {
-      pathname = fast
+    if (knownPathname !== undefined) {
+      pathname = knownPathname
     } else {
-      try {
-        pathname = new URL(req.url).pathname
-      } catch {
-        pathname = req.url
+      const fast = fastPathname(req.url)
+      if (fast !== undefined) {
+        pathname = fast
+      } else {
+        try {
+          pathname = new URL(req.url).pathname
+        } catch {
+          pathname = req.url
+        }
       }
     }
-    const match = matchCompiledRoute(plan.matcher, req.method, pathname)
-    // makeContext() reads params off the request, as Bun's router sets them.
-    ;(req as Request & { params?: Record<string, string> }).params =
-      match?.params ?? {}
+    // Bun's router collapses repeated leading slashes when matching
+    // ("//users" matches "/users"), while interior double slashes stay
+    // distinct ("/a//b" is not "/a/b"). Normalize once here and cache it on
+    // the request so scoped middleware and the fallback reuse it.
+    while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
+      pathname = pathname.slice(1)
+    }
+    ;(req as Request & { [REQUEST_PATHNAME]?: string })[REQUEST_PATHNAME] =
+      pathname
+    const match = matchCompiledRoute(plan.matcher, req.method, pathname, req)
     const result = match
       ? invokeRouteValue(match.handler, req, match.pattern)
       : fetch(req)
@@ -3207,9 +3231,18 @@ const restoreReplacedContext: ContextRestorer = (ctx, c) => {
   if (!("state" in (c as any))) (c as any).state = ctx.state
 }
 
+const REQUEST_PATHNAME = Symbol("mushiki.requestPathname")
+
 function rootPathnameOf(ctx: Context<any>): string {
   const cached = (ctx as Record<symbol, string | undefined>)[PATHNAME]
   if (typeof cached === "string") return cached
+  const preset = (ctx.req as Request & { [REQUEST_PATHNAME]?: unknown })[
+    REQUEST_PATHNAME
+  ]
+  if (typeof preset === "string") {
+    ;(ctx as Record<symbol, string>)[PATHNAME] = preset
+    return preset
+  }
   const rawUrl = ctx.req.url
   const url = typeof rawUrl === "string" ? rawUrl : String(rawUrl)
   let pathname: string
@@ -3234,6 +3267,82 @@ function rootPathnameOf(ctx: Context<any>): string {
   }
   ;(ctx as Record<symbol, string>)[PATHNAME] = pathname
   return pathname
+}
+
+function isSafeRelativeUrlChar(code: number): boolean {
+  if (code >= 48 && code <= 57) return true // 0-9
+  if (code >= 65 && code <= 90) return true // A-Z
+  if (code >= 97 && code <= 122) return true // a-z
+  switch (code) {
+    case 33: // !
+    case 35: // #
+    case 36: // $
+    case 37: // %
+    case 38: // &
+    case 40: // (
+    case 41: // )
+    case 42: // *
+    case 43: // +
+    case 44: // ,
+    case 45: // -
+    case 46: // .
+    case 47: // /
+    case 58: // :
+    case 59: // ;
+    case 61: // =
+    case 63: // ?
+    case 64: // @
+    case 91: // [
+    case 93: // ]
+    case 95: // _
+    case 126: // ~
+      return true
+    default:
+      return false
+  }
+}
+
+function isDotSegment(input: string, start: number, end: number): boolean {
+  const length = end - start
+  if (length === 1) return input.charCodeAt(start) === 46
+  if (length === 2) {
+    return input.charCodeAt(start) === 46 && input.charCodeAt(start + 1) === 46
+  }
+  return false
+}
+
+/**
+ * Returns the pathname end offset when `http://localhost${input}` is exactly
+ * what `new URL(input, "http://localhost").href` would produce, or -1 to use
+ * the URL parser. Caller guarantees a single leading slash. Conservative:
+ * dot segments, backslashes, path percent escapes, whitespace/control/non-
+ * ASCII characters, and other percent-encoded bytes all take the fallback.
+ */
+function safeRelativePathEnd(input: string): number {
+  const length = input.length
+  let segmentStart = 1
+  let pathEnd = length
+  let inPath = true
+  for (let i = 1; i < length; i++) {
+    const code = input.charCodeAt(i)
+    if (inPath) {
+      if (code === 63 || code === 35) {
+        if (isDotSegment(input, segmentStart, i)) return -1
+        pathEnd = i
+        inPath = false
+        continue
+      }
+      if (code === 47) {
+        if (isDotSegment(input, segmentStart, i)) return -1
+        segmentStart = i + 1
+        continue
+      }
+      if (code === 37) return -1
+    }
+    if (!isSafeRelativeUrlChar(code)) return -1
+  }
+  if (inPath && isDotSegment(input, segmentStart, length)) return -1
+  return pathEnd
 }
 
 /**
@@ -3327,18 +3436,25 @@ function wrapDefaultFallback(
     if (lifecycle.rejecting()) return drainResponse()
     const epoch = lifecycle.beginRequest()
     let pathname: string
-    const fast = fastPathname(req.url)
-    if (fast !== undefined) {
-      pathname = fast
+    const preset = (req as Request & { [REQUEST_PATHNAME]?: unknown })[
+      REQUEST_PATHNAME
+    ]
+    if (typeof preset === "string") {
+      pathname = preset
     } else {
-      try {
-        pathname = new URL(req.url).pathname
-      } catch {
-        pathname = req.url
+      const fast = fastPathname(req.url)
+      if (fast !== undefined) {
+        pathname = fast
+      } else {
+        try {
+          pathname = new URL(req.url).pathname
+        } catch {
+          pathname = req.url
+        }
       }
-    }
-    while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
-      pathname = pathname.slice(1)
+      while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
+        pathname = pathname.slice(1)
+      }
     }
     const notAllowed = methodNotAllowedForPath(routeAllows, pathname)
     const response =
@@ -3704,16 +3820,9 @@ function staticTerminal<State>(value: StaticRouteValue, route: string): Next<Sta
 
 type SegmentKind = 0 | 1 | 2 // exact, param, wildcard
 
-type RouteMatch = {
-  pattern: string
-  handler: RouteHandler | StaticRouteValue
-  params: Record<string, string>
-  kinds: SegmentKind[]
-}
-
 type RouteAllowTable = {
   exact: Map<string, Method[]>
-  dynamic: Array<{ segments: string[]; methods: Method[] }>
+  dynamic: Array<{ segments: string[]; kinds: SegmentKind[]; methods: Method[] }>
   cache: Map<string, string | null>
 }
 
@@ -3732,15 +3841,21 @@ function compileRouteAllows(routes: Routes): RouteAllowTable {
     }
     if (methods.length === 0) continue
     const segments = pattern.split("/")
+    const kinds: SegmentKind[] = []
     let isDynamic = false
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i]!
-      if (segment.startsWith(":") || (segment === "*" && i === segments.length - 1)) {
+      if (segment === "*" && i === segments.length - 1) {
+        kinds.push(2)
         isDynamic = true
-        break
+      } else if (segment.startsWith(":")) {
+        kinds.push(1)
+        isDynamic = true
+      } else {
+        kinds.push(0)
       }
     }
-    if (isDynamic) dynamic.push({ segments, methods })
+    if (isDynamic) dynamic.push({ segments, kinds, methods })
     else exact.set(pattern, methods)
   }
   return { exact, dynamic, cache: new Map() }
@@ -3767,10 +3882,9 @@ function methodNotAllowedForPath(
   const exact = table.exact.get(pathname)
   if (exact !== undefined) allow = new Set(exact)
   if (table.dynamic.length > 0) {
-    const pathSegments = pathname.split("/")
     for (let i = 0; i < table.dynamic.length; i++) {
       const route = table.dynamic[i]!
-      if (!matchPattern(route.segments, pathSegments)) continue
+      if (!matchSegments(route.segments, route.kinds, pathname)) continue
       if (allow === undefined) allow = new Set()
       for (let j = 0; j < route.methods.length; j++) {
         allow.add(route.methods[j]!)
@@ -3793,24 +3907,37 @@ function methodNotAllowedForPath(
   })
 }
 
-type CompiledRequestRoute = {
+type CompiledRouteMatch = {
   pattern: string
+  handler: RouteHandler | StaticRouteValue
+}
+
+type CompiledDynamicRoute = CompiledRouteMatch & {
   segments: string[]
   kinds: SegmentKind[]
-  handlers: Partial<Record<Method, RouteHandler | StaticRouteValue>>
+  paramNames: Array<string | undefined>
+  order: number
 }
 
 type RequestMatcher = {
-  exact: Map<string, CompiledRequestRoute>
-  dynamic: CompiledRequestRoute[]
+  exactByMethod: Record<string, Map<string, CompiledRouteMatch>>
+  dynamicByMethod: Record<string, CompiledDynamicRoute[]>
 }
 
 function compileRequestMatcher(routes: Routes): RequestMatcher {
-  const exact = new Map<string, CompiledRequestRoute>()
-  const dynamic: CompiledRequestRoute[] = []
+  const exactByMethod = Object.create(null) as Record<
+    string,
+    Map<string, CompiledRouteMatch>
+  >
+  const dynamicByMethod = Object.create(null) as Record<
+    string,
+    CompiledDynamicRoute[]
+  >
+  let order = 0
   for (const [pattern, handlers] of Object.entries(routes)) {
     const segments = pattern.split("/")
     const kinds: SegmentKind[] = []
+    const paramNames: Array<string | undefined> = new Array(segments.length)
     let isDynamic = false
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i]!
@@ -3821,45 +3948,130 @@ function compileRequestMatcher(routes: Routes): RequestMatcher {
       } else if (segment.startsWith(":")) {
         kinds.push(1)
         isDynamic = true
+        const name = segment.slice(1)
+        if (name !== "") paramNames[i] = name
       } else {
         kinds.push(0)
       }
     }
-    const route: CompiledRequestRoute = { pattern, segments, kinds, handlers }
-    if (isDynamic) dynamic.push(route)
-    else exact.set(pattern, route)
+    for (const method of Object.keys(handlers)) {
+      const handler = handlers[method as Method]
+      if (handler === undefined) continue
+      const match: CompiledRouteMatch = { pattern, handler }
+      if (isDynamic) {
+        let list = dynamicByMethod[method]
+        if (list === undefined) {
+          list = []
+          dynamicByMethod[method] = list
+        }
+        list.push({
+          pattern,
+          handler,
+          segments,
+          kinds,
+          paramNames,
+          order,
+        })
+      } else {
+        let map = exactByMethod[method]
+        if (map === undefined) {
+          map = new Map()
+          exactByMethod[method] = map
+        }
+        map.set(pattern, match)
+      }
+    }
+    order++
   }
-  return { exact, dynamic }
+  // Sort once so the first matching dynamic route for a method is the
+  // winner: exact segments beat params beat a trailing wildcard, and an
+  // identical shape resolves to the later registration (as in Bun).
+  for (const method of Object.keys(dynamicByMethod)) {
+    dynamicByMethod[method]!.sort((a, b) => {
+      const kinds = compareKinds(a.kinds, b.kinds)
+      return kinds !== 0 ? kinds : b.order - a.order
+    })
+  }
+  return { exactByMethod, dynamicByMethod }
 }
 
-function matchCompiledPattern(
-  patternSegments: string[],
+/**
+ * Match a compiled pattern against a raw pathname without splitting it.
+ * Segments are compared in place so failed candidates allocate nothing.
+ */
+function matchSegments(
+  segments: string[],
   kinds: SegmentKind[],
-  pathSegments: string[],
-): Record<string, string> | undefined {
-  const length = patternSegments.length
-  let params: Record<string, string> | undefined
+  pathname: string,
+): boolean {
+  const length = segments.length
+  const pathLength = pathname.length
+  let start = 0
+  let exists = true
   for (let i = 0; i < length; i++) {
     const kind = kinds[i]!
     if (kind === 2) {
-      if (pathSegments.length <= i) return undefined
-      return params ?? {}
+      // Trailing wildcard: consumes the remaining segments, but at least
+      // one must be present — "/files/*" matches "/files/" (one empty
+      // segment) and "/files/a/b", never "/files".
+      return exists
     }
-    const actual = pathSegments[i]
-    if (actual === undefined) return undefined
+    if (!exists) return false
+    const slash = pathname.indexOf("/", start)
+    const end = slash === -1 ? pathLength : slash
     if (kind === 1) {
-      if (actual === "") return undefined
-      const name = patternSegments[i]!.slice(1)
-      if (name !== "") {
-        // Computed-key spread creates own data properties safely, including
-        // dangerous names such as "__proto__".
-        params = { ...(params ?? {}), [name]: decodeParam(actual) }
-      }
-    } else if (patternSegments[i] !== actual) {
-      return undefined
+      // A param matches exactly one non-empty segment.
+      if (end === start) return false
+    } else {
+      // Exact segments compare against the raw (percent-encoded) pathname,
+      // so a route registered as "/a%20b" matches "/a%20b", not "/a b".
+      const segment = segments[i]!
+      if (end - start !== segment.length) return false
+      if (segment.length !== 0 && !pathname.startsWith(segment, start)) return false
     }
+    if (slash === -1) exists = false
+    else start = slash + 1
   }
-  if (pathSegments.length !== length) return undefined
+  return !exists
+}
+
+function buildParams(
+  route: CompiledDynamicRoute,
+  pathname: string,
+): Record<string, string> {
+  const kinds = route.kinds
+  const paramNames = route.paramNames
+  const length = kinds.length
+  const pathLength = pathname.length
+  let start = 0
+  let params: Record<string, string> | undefined
+  for (let i = 0; i < length; i++) {
+    const kind = kinds[i]!
+    if (kind === 2) break
+    const slash = pathname.indexOf("/", start)
+    const end = slash === -1 ? pathLength : slash
+    if (kind === 1) {
+      const name = paramNames[i]
+      if (name !== undefined) {
+        if (params === undefined) params = {}
+        const value = decodeParam(pathname.slice(start, end))
+        if (name === "__proto__") {
+          // Define an own data property instead of invoking the prototype
+          // setter, so dangerous names cannot pollute Object.prototype.
+          Object.defineProperty(params, name, {
+            value,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          })
+        } else {
+          params[name] = value
+        }
+      }
+    }
+    if (slash === -1) break
+    start = slash + 1
+  }
   return params ?? {}
 }
 
@@ -3867,75 +4079,28 @@ function matchCompiledRoute(
   matcher: RequestMatcher,
   method: string,
   pathname: string,
-): RouteMatch | undefined {
-  // Bun's router collapses repeated leading slashes when matching
-  // ("//users" matches "/users"), while interior double slashes stay
-  // distinct ("/a//b" is not "/a/b").
-  while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
-    pathname = pathname.slice(1)
-  }
-  const exact = matcher.exact.get(pathname)
-  if (exact !== undefined) {
-    const handler = exact.handlers[method as Method]
-    if (handler !== undefined) {
-      return { pattern: exact.pattern, handler, params: {}, kinds: exact.kinds }
+  req: Request,
+): CompiledRouteMatch | undefined {
+  const reqWithParams = req as Request & { params?: Record<string, string> }
+  const exactMap = matcher.exactByMethod[method]
+  if (exactMap !== undefined) {
+    const exact = exactMap.get(pathname)
+    if (exact !== undefined) {
+      reqWithParams.params = {}
+      return exact
     }
   }
-  if (matcher.dynamic.length === 0) return undefined
-  const pathSegments = pathname.split("/")
-  let best: RouteMatch | undefined
-  for (let i = 0; i < matcher.dynamic.length; i++) {
-    const route = matcher.dynamic[i]!
-    const handler = route.handlers[method as Method]
-    if (handler === undefined) continue
-    const params = matchCompiledPattern(route.segments, route.kinds, pathSegments)
-    if (params === undefined) continue
-    // `<=` (not `<`): on an identical shape the later registration wins,
-    // matching both Bun's router and toBun()'s same-path overwrite.
-    if (!best || compareKinds(route.kinds, best.kinds) <= 0) {
-      best = { pattern: route.pattern, handler, params, kinds: route.kinds }
+  const dynamic = matcher.dynamicByMethod[method]
+  if (dynamic !== undefined) {
+    for (let i = 0; i < dynamic.length; i++) {
+      const route = dynamic[i]!
+      if (!matchSegments(route.segments, route.kinds, pathname)) continue
+      reqWithParams.params = buildParams(route, pathname)
+      return route
     }
   }
-  return best
-}
-
-function matchPattern(
-  patternSegments: string[],
-  pathSegments: string[],
-): { params: Record<string, string>; kinds: SegmentKind[] } | undefined {
-  let params: Record<string, string> = {}
-  const kinds: SegmentKind[] = []
-  for (let i = 0; i < patternSegments.length; i++) {
-    const segment = patternSegments[i]!
-    const isLast = i === patternSegments.length - 1
-    if (segment === "*" && isLast) {
-      // Trailing wildcard: consumes the remaining segments, but at least
-      // one must be present — "/files/*" matches "/files/" (one empty
-      // segment) and "/files/a/b", never "/files". Like Bun, the consumed
-      // rest is not exposed in params.
-      if (pathSegments.length <= i) return undefined
-      kinds.push(2)
-      return { params, kinds }
-    }
-    const actual = pathSegments[i]
-    if (actual === undefined) return undefined
-    if (segment.startsWith(":")) {
-      // A param is a whole segment starting with ":"; the name is the rest
-      // of the segment (Bun: "/:id.json" captures under "id.json"). It
-      // matches exactly one non-empty segment.
-      if (actual === "") return undefined
-      const name = segment.slice(1)
-      if (name !== "") params = { ...params, [name]: decodeParam(actual) }
-      kinds.push(1)
-    } else {
-      // Exact segments compare against the raw (percent-encoded) pathname,
-      // so a route registered as "/a%20b" matches "/a%20b", not "/a b".
-      if (segment !== actual) return undefined
-      kinds.push(0)
-    }
-  }
-  if (pathSegments.length !== patternSegments.length) return undefined
-  return { params, kinds }
+  reqWithParams.params = {}
+  return undefined
 }
 
 function compareKinds(a: SegmentKind[], b: SegmentKind[]): number {
