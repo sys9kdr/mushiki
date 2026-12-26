@@ -61,14 +61,16 @@ type BodyCache = {
   d: number
 }
 
-const BODY_CACHE = new WeakMap<Request, BodyCache>()
+const BODY_CACHE = Symbol("mushiki.bodyCache")
+
+type CachedRequest = Request & { [BODY_CACHE]?: BodyCache }
 
 function cachedRaw(cache: BodyCache): Uint8Array {
   return cache.r ?? (cache.r = ENCODER.encode(cache.t!))
 }
 
 function cacheText(req: Request, text: string, parsed: unknown): unknown {
-  BODY_CACHE.set(req, { t: text, p: parsed, d: text.length })
+  ;(req as CachedRequest)[BODY_CACHE] = { t: text, p: parsed, d: text.length }
   return parsed
 }
 
@@ -120,10 +122,12 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
   return markSingleNext((ctx, next) => {
     const req = ctx.req
     const headers = req.headers
-    const contentLength = Number(headers.get("content-length") ?? Number.NaN)
+    const rawLength = headers.get("content-length")
+    const contentLength = rawLength === null ? Number.NaN : Number(rawLength)
+    const finiteLength = Number.isFinite(contentLength)
     const knownLength =
-      Number.isFinite(contentLength) && contentLength >= 0 ? contentLength : undefined
-    const overLimit = Number.isFinite(contentLength) && contentLength > limit
+      finiteLength && contentLength >= 0 ? contentLength : undefined
+    const overLimit = finiteLength && contentLength > limit
     // A positive Content-Length with the simple fast path guarantees a body
     // exists for valid requests; skip the expensive req.body stream getter.
     const skipPresenceCheck =
@@ -147,7 +151,7 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     if (req.bodyUsed) {
       // Cache entries are only populated after the body has been consumed,
       // so skip the WeakMap lookup on the common first-parser path.
-      const cached = BODY_CACHE.get(req)
+      const cached = (req as CachedRequest)[BODY_CACHE]
       if (cached !== undefined) {
         return reuseCachedBody(ctx, next, cached, limit, raw, verify)
       }
@@ -164,7 +168,9 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     const rawEncoding = headers.get("content-encoding")
     const { essence, charset, boundary } = parseContentType(contentType)
     const customParser =
-      parsers?.get(essence) ?? parsers?.get("*/*") ?? parsers?.get("*")
+      parsers === undefined
+        ? undefined
+        : parsers.get(essence) ?? parsers.get("*/*") ?? parsers.get("*")
 
     if (
       customParser === undefined &&
@@ -530,7 +536,7 @@ function finishWithParsed<State>(
   decodedSize: number,
   raw: boolean,
 ): Response | Promise<Response> {
-  BODY_CACHE.set(req, { r: rawBytes, p: parsed, d: decodedSize })
+  ;(req as CachedRequest)[BODY_CACHE] = { r: rawBytes, p: parsed, d: decodedSize }
   ;(ctx.state as BodyState).body = parsed
   if (raw) (ctx.state as RawBodyState).rawBody = rawBytes
   return next(ctx)
@@ -543,14 +549,17 @@ function readLimited<T>(
   error: () => T | Promise<T>,
 ): Promise<T> {
   let reader!: any
-  const chunks: Uint8Array[] = []
+  let first: Uint8Array | undefined
+  let rest: Uint8Array[] | undefined
   let total = 0
   const take = (result: { done: boolean; value?: Uint8Array }): T | Promise<T> => {
     if (result.done) {
-      if (chunks.length === 1) return done(chunks[0]!)
+      if (first === undefined) return done(new Uint8Array(0))
+      if (rest === undefined) return done(first)
       const bytes = new Uint8Array(total)
-      let offset = 0
-      for (const chunk of chunks) {
+      bytes.set(first, 0)
+      let offset = first.byteLength
+      for (const chunk of rest) {
         bytes.set(chunk, offset)
         offset += chunk.byteLength
       }
@@ -562,7 +571,9 @@ function readLimited<T>(
       reader.cancel().catch(() => {})
       return done(null)
     }
-    chunks.push(value)
+    if (first === undefined) first = value
+    else if (rest === undefined) rest = [value]
+    else rest.push(value)
     return pump()
   }
   const pump = (): T | Promise<T> => {
@@ -571,13 +582,14 @@ function readLimited<T>(
     if (status === "pending") return pending.then(take, error)
     if (status === "rejected") {
       pending.catch(() => {})
-      return Promise.resolve(error())
+      return error()
     }
     return take(Bun.peek(pending))
   }
   try {
     reader = stream.getReader()
-    return Promise.resolve(pump())
+    const result = pump()
+    return result instanceof Promise ? result : Promise.resolve(result)
   } catch {
     return Promise.resolve(error())
   }
