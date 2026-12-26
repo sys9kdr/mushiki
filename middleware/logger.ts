@@ -96,6 +96,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
 
   const batchSize = typeof batch === "object" ? (batch.size ?? 100) : 0
   const flushMs = typeof batch === "object" ? batch.flushMs : undefined
+  const alwaysSample = sample >= 1
   let buffer: string[] | undefined = batchSize > 0 ? [] : undefined
   if (buffer && flushMs !== undefined) {
     const timer = setInterval(() => flush(), flushMs)
@@ -138,7 +139,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     incoming: string,
     start: number,
   ): boolean => {
-    const sampled = sample >= 1 || Math.random() < sample
+    const sampled = alwaysSample || Math.random() < sample
     const shouldLog = sampled || (sampleErrors && (status >= 400 || failed))
     if (!shouldLog) return false
     emit({
@@ -190,7 +191,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
 
   return markSingleNext((ctx, next) => {
     // Fast path: unsampled with no error interest — pure passthrough.
-    if (sample < 1 && !sampleErrors && Math.random() >= sample) {
+    if (!alwaysSample && !sampleErrors && Math.random() >= sample) {
       return next(ctx)
     }
 
@@ -242,14 +243,7 @@ function safePathname(url: string): string {
     const h = url.indexOf("#", start)
     if (h !== -1 && h < end) end = h
     const path = url.slice(start, end)
-    if (
-      !path.includes("/.") &&
-      !path.includes("\\") &&
-      !path.includes("%2e") &&
-      !path.includes("%2E")
-    ) {
-      return path
-    }
+    if (!/\/\.|\\|%2e/i.test(path)) return path
   }
   try {
     return new URL(url).pathname

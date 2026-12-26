@@ -195,18 +195,32 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   // Responses already processed by the middleware path are skipped by the
   // finalizer hook (which exists to cover errors/notFound that bypass it).
   const processed = new WeakSet<Response>()
+  // Precomputed header template for the common plain-200 empty-response case:
+  // constructing a Response from a Headers template copies once, avoiding a
+  // clone followed by a dozen has/set calls.
+  const defaultHeaders = toSet.length > 0 ? new Headers(toSet) : undefined
 
   const needsApply = (response: Response): boolean => {
     const headers = response.headers
     if (xPoweredBy && headers.has("x-powered-by")) return true
-    for (const [name] of toSet) {
-      if (!headers.has(name)) return true
+    for (let i = 0; i < toSet.length; i++) {
+      if (!headers.has(toSet[i]![0])) return true
     }
     return false
   }
 
   const apply = (response: Response): Response => {
     if (processed.has(response)) return response
+    if (
+      defaultHeaders !== undefined &&
+      response.status === 200 &&
+      response.statusText === "" &&
+      !hasAnyHeader(response.headers)
+    ) {
+      const out = new Response(response.body, { headers: defaultHeaders })
+      processed.add(out)
+      return out
+    }
     if (!needsApply(response)) {
       processed.add(response)
       return response
@@ -215,8 +229,9 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     // passed to the Response constructor; fall back to mutating in place.
     if (response.status < 200 || response.status > 599) {
       const headers = response.headers
-      for (const [name, value] of toSet) {
-        if (!headers.has(name)) headers.set(name, value)
+      for (let i = 0; i < toSet.length; i++) {
+        const entry = toSet[i]!
+        if (!headers.has(entry[0])) headers.set(entry[0], entry[1])
       }
       if (xPoweredBy && headers.has("x-powered-by")) headers.delete("x-powered-by")
       processed.add(response)
@@ -229,8 +244,9 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     // handler runs). Passing `response` as init copies headers once.
     const out = new Response(response.body, response)
     const headers = out.headers
-    for (const [name, value] of toSet) {
-      if (!headers.has(name)) headers.set(name, value)
+    for (let i = 0; i < toSet.length; i++) {
+      const entry = toSet[i]!
+      if (!headers.has(entry[0])) headers.set(entry[0], entry[1])
     }
     if (xPoweredBy && headers.has("x-powered-by")) headers.delete("x-powered-by")
     processed.add(out)
@@ -245,6 +261,11 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   // Register a finalizer hook so `app.use(helmet())` also covers responses
   // that never return through the middleware chain (errors, notFound).
   return markFinalizeHook(middleware, (_ctx, response) => apply(response))
+}
+
+function hasAnyHeader(headers: Headers): boolean {
+  for (const _ of headers) return true
+  return false
 }
 
 function checkBoolean(name: string, value: unknown) {

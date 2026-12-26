@@ -89,9 +89,31 @@ export function bearerToken(req: Request): string | null {
   // Auth scheme names are case-insensitive (RFC 9110 §11.1) and Bearer
   // allows 1*SP before the credential (RFC 6750 §2.1). The credential
   // itself must not contain whitespace.
-  const match = /^Bearer +(\S+)$/i.exec(header)
-  return match ? match[1]! : null
+  const length = header.length
+  if (length < 8) return null
+  if (
+    (header.charCodeAt(0) | 32) !== 98 ||
+    (header.charCodeAt(1) | 32) !== 101 ||
+    (header.charCodeAt(2) | 32) !== 97 ||
+    (header.charCodeAt(3) | 32) !== 114 ||
+    (header.charCodeAt(4) | 32) !== 101 ||
+    (header.charCodeAt(5) | 32) !== 114 ||
+    header.charCodeAt(6) !== 32
+  ) {
+    return null
+  }
+  let start = 7
+  while (start < length && header.charCodeAt(start) === 32) start++
+  if (start >= length) return null
+  for (let i = start; i < length; i++) {
+    const code = header.charCodeAt(i)
+    if (code === 32 || (code >= 9 && code <= 13)) return null
+    if (code > 127) return BEARER_TOKEN.exec(header)?.[1] ?? null
+  }
+  return header.slice(start)
 }
+
+const BEARER_TOKEN = /^Bearer +(\S+)$/i
 
 // --- basicAuth -------------------------------------------------------------
 

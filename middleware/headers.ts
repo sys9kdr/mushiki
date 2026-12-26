@@ -206,6 +206,36 @@ function rebuildResponse(response: Response, headers: Headers): Response {
  * `Transfer-Encoding`, `Content-Range`, `Content-MD5`, `Digest`) are skipped.
  */
 export function withHeaders(response: Response, patch: HeaderPatch): Response {
+  // Common single-header object patch: validate through a throwaway Headers
+  // (same rules/messages as normalizeHeaderPatch) and apply directly without
+  // allocating a Map and HeaderOp records.
+  if (patch !== null && typeof patch === "object" && !Array.isArray(patch) && !(patch instanceof Headers)) {
+    const keys = Object.keys(patch)
+    if (keys.length === 1) {
+      const name = keys[0]!
+      const descriptor = Object.getOwnPropertyDescriptor(patch, name)
+      if (descriptor !== undefined && "value" in descriptor && typeof descriptor.value === "string") {
+        const value = descriptor.value
+        new Headers().append(name, value)
+        const lower = name.toLowerCase()
+        const status = response.status
+        if ((status === 204 || status === 304) && BODY_FORBIDDEN_HEADERS.has(lower)) {
+          return response
+        }
+        const append = lower === "set-cookie"
+        try {
+          if (append) response.headers.append(name, value)
+          else response.headers.set(name, value)
+          return response
+        } catch {
+          const headers = cloneHeaders(response.headers)
+          if (append) headers.append(name, value)
+          else headers.set(name, value)
+          return rebuildResponse(response, headers)
+        }
+      }
+    }
+  }
   return withPreparedHeaders(response, normalizeHeaderPatch(patch))
 }
 
