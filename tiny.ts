@@ -130,6 +130,8 @@ type Route<State> = {
   h: Handler<State> | StaticRouteValue
 }
 
+const notFoundResponse = () => new Response("Not Found", { status: 404 })
+
 const defaultErrorHandler: ErrorHandler<any> = (error) => {
   console.error(error)
   const message =
@@ -173,7 +175,7 @@ export class App<State = {}> {
   ): this {
     const scoped = typeof scope === "string"
     if (scoped && middlewares.length === 0) {
-      throw new TypeError(`app.use("${scope}") requires at least one middleware`)
+      throw new TypeError("app.use requires middleware")
     }
     const normalized = scoped ? normalizeScope(scope) : undefined
     for (const middleware of scoped ? middlewares : [scope, ...middlewares]) {
@@ -446,7 +448,7 @@ export class App<State = {}> {
       if (!entry.OPTIONS) {
         entry.OPTIONS = wrapRoute(
           compose(
-            () => new Response("Not Found", { status: 404 }),
+            notFoundResponse,
             [...pathInfo.c, ...pathInfo.m],
             handleError,
             this.init,
@@ -462,7 +464,7 @@ export class App<State = {}> {
     const fetch = wrapRoute(
       compose(
         (ctx: Context<State>) =>
-          fallback ? fallback(ctx.req, ctx) : new Response("Not Found", { status: 404 }),
+          fallback ? fallback(ctx.req, ctx) : notFoundResponse(),
         fetchChain,
         handleError,
         this.init,

@@ -59,7 +59,7 @@ export type GenericIdentifiedPlugin<
   readonly dependsOn: readonly string[]
 }
 
-const PLUGIN_META = Symbol("mushiki.plugin")
+const PLUGIN_META = Symbol()
 
 type PluginMetadata = {
   i: string
@@ -122,10 +122,6 @@ export function definePlugin<
   return createDefinedPlugin<App<State>, Id, R>(definition)
 }
 
-function getPluginMetadata(plugin: unknown): PluginMetadata | undefined {
-  return (plugin as { [PLUGIN_META]?: PluginMetadata })[PLUGIN_META]
-}
-
 /**
  * Per-App plugin registration state. Kept in a small shared helper so the
  * root and tiny entries enforce the exact same dedupe, dependency, and
@@ -151,7 +147,7 @@ export class PluginRegistry {
     }
     this.run = (app, plugin) => {
       if (typeof plugin !== "function") throw new TypeError("plugin must be a function")
-      const meta = getPluginMetadata(plugin)
+      const meta = (plugin as { [PLUGIN_META]?: PluginMetadata })[PLUGIN_META]
       if (!meta) {
         invoke(app, plugin)
         return
@@ -167,7 +163,7 @@ export class PluginRegistry {
       if (existing) {
         if (mode === "error") {
           throw new TypeError(
-            `duplicate plugin id "${id}" (${existing.l} already registered, got ${meta.l})`,
+            `duplicate plugin id "${id}" (${existing.l}, ${meta.l})`,
           )
         }
         return
@@ -175,7 +171,7 @@ export class PluginRegistry {
 
       for (const dependency of meta.d) {
         if (dependency === id) {
-          throw new TypeError(`plugin "${id}" cannot depend on itself`)
+          throw new TypeError(`plugin ${id} cannot depend on itself`)
         }
         if (active.includes(dependency)) {
           const chain = [...active, id, dependency].join(" -> ")
