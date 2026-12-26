@@ -1,1 +1,1 @@
-{"extends": "../tsconfig.json", "include": ["index.test-d.ts", "tiny.test-d.ts", "meta.test-d.ts", "client.test-d.ts", "response.test-d.ts", "route-map-stress.test-d.ts", "jsx.test-d.tsx"]}
+{"extends": "../tsconfig.json", "include": ["index.test-d.ts", "tiny.test-d.ts", "meta.test-d.ts", "mcp-endpoint.test-d.ts", "client.test-d.ts", "response.test-d.ts", "route-map-stress.test-d.ts", "jsx.test-d.tsx"]}

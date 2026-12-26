@@ -1,0 +1,1218 @@
+import type { App } from "../index.ts"
+import type {
+  RouteInspection,
+  RouteOperationMeta,
+} from "./route-meta.ts"
+import { resolveOperationMeta } from "./route-meta.ts"
+import type { McpTool, McpToolsOptions } from "./mcp.ts"
+import { generateMcpTools } from "./mcp.ts"
+import {
+  pathParamNames,
+  resolveRequestBody,
+  schemaProperties,
+} from "./openapi-shared.ts"
+
+/**
+ * Minimal app shape needed by `createMcpHandler()`. Both the root `App` and
+ * the tiny `App` satisfy it.
+ */
+export type McpEndpointApp = {
+  inspect(): RouteInspection[]
+  request(input: string | Request, init?: RequestInit): Promise<Response>
+}
+
+/** MCP `serverInfo` advertised by `initialize`. */
+export type McpServerInfo = {
+  name: string
+  version: string
+  title?: string
+  websiteUrl?: string
+  icons?: ReadonlyArray<Record<string, unknown>>
+}
+
+/**
+ * Request header forwarding policy for in-process tool dispatch.
+ * - a list of header names (case-insensitive), or `true` to forward all safe
+ *   headers, or `false` to forward none;
+ * - or a predicate `(name, value) => boolean`.
+ * Hop-by-hop, body-framing, `content-type`, and MCP session/protocol headers
+ * are never forwarded.
+ */
+export type McpEndpointForwardHeaders =
+  | readonly string[]
+  | boolean
+  | ((name: string, value: string) => boolean)
+
+export type McpEndpointOptions = {
+  /** JSON-RPC POST endpoint path. Defaults to `"/mcp"`. */
+  path?: string
+  /**
+   * Optional additional JSON-only POST endpoint path registered by
+   * `mcpEndpoint()`. Useful when a proxy/client expects a `.json` path.
+   */
+  jsonPath?: string
+  /** Server name when `serverInfo.name` is omitted. */
+  name?: string
+  /** Server version when `serverInfo.version` is omitted. */
+  version?: string
+  serverInfo?: Partial<McpServerInfo>
+  /** Optional instructions included in the `initialize` result. */
+  instructions?: string
+  /** Preferred protocol version when the client does not request a supported one. */
+  protocolVersion?: string
+  includeHidden?: boolean
+  namePrefix?: string
+  filter?: McpToolsOptions["filter"]
+  /** Maximum incoming JSON-RPC body and generated target request body size. */
+  maxBodyBytes?: number
+  /** Maximum target response body size read into a tool result. */
+  maxResponseBytes?: number
+  forwardHeaders?: McpEndpointForwardHeaders
+}
+
+export type McpRequestContext = {
+  req: Request
+  /** Read as a pre-parsed body when earlier middleware consumed the request stream. */
+  state?: unknown
+}
+
+export type McpRequestHandler = (
+  input: Request | McpRequestContext,
+) => Promise<Response>
+
+type ResolvedOptions = {
+  path: string
+  jsonPath?: string
+  serverInfo: McpServerInfo
+  instructions?: string
+  protocolVersion: string
+  includeHidden: boolean
+  namePrefix?: string
+  filter?: McpToolsOptions["filter"]
+  maxBodyBytes: number
+  maxResponseBytes: number
+  forwardHeaders: McpEndpointForwardHeaders
+}
+
+type ToolEntry = {
+  tool: McpTool
+  inspection: RouteInspection
+  method: string
+  meta: RouteOperationMeta | undefined
+}
+
+type ToolIndex = {
+  tools: McpTool[]
+  entries: Map<string, ToolEntry>
+}
+
+type JsonRpcId = string | number | null
+
+type JsonRpcErrorObject = {
+  code: number
+  message: string
+  data?: unknown
+}
+
+const DEFAULT_PATH = "/mcp"
+const DEFAULT_MAX_BODY_BYTES = 1024 * 1024
+const DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+const SUPPORTED_PROTOCOL_VERSIONS = new Set([
+  "2025-06-18",
+  "2025-03-26",
+  "2024-11-05",
+])
+
+const DEFAULT_FORWARD_HEADERS = [
+  "authorization",
+  "cookie",
+  "origin",
+  "x-request-id",
+  "x-correlation-id",
+  "traceparent",
+  "tracestate",
+] as const
+
+const NEVER_FORWARD_HEADERS = new Set([
+  "accept-encoding",
+  "connection",
+  "content-length",
+  "content-type",
+  "host",
+  "keep-alive",
+  "last-event-id",
+  "mcp-protocol-version",
+  "mcp-session-id",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+])
+
+const JSON_HEADERS = {
+  "content-type": "application/json; charset=utf-8",
+  "cache-control": "no-store",
+}
+
+class McpInvalidParams extends Error {}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function assertEndpointPath(value: unknown, name: string): string {
+  if (typeof value !== "string" || !value.startsWith("/")) {
+    throw new TypeError(`${name} must be a string starting with "/"`)
+  }
+  return value
+}
+
+function assertOptionalString(
+  value: unknown,
+  name: string,
+  nonEmpty = false,
+): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "string" || (nonEmpty && value.length === 0)) {
+    throw new TypeError(`${name} must be ${nonEmpty ? "a non-empty " : "a "}string`)
+  }
+  return value
+}
+
+function assertByteLimit(value: unknown, name: string): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new TypeError(`${name} must be a non-negative finite number`)
+  }
+  return value
+}
+
+function assertForwardHeaders(value: unknown): McpEndpointForwardHeaders | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === "boolean" || typeof value === "function") {
+    return value as McpEndpointForwardHeaders
+  }
+  if (!Array.isArray(value)) {
+    throw new TypeError(
+      "forwardHeaders must be an array of header names, a boolean, or a function",
+    )
+  }
+  for (const name of value) {
+    if (typeof name !== "string" || name.length === 0) {
+      throw new TypeError("forwardHeaders entries must be non-empty strings")
+    }
+  }
+  return value.slice()
+}
+
+function resolveOptions(options: McpEndpointOptions | undefined): ResolvedOptions {
+  if (options === undefined) options = {}
+  if (!isRecord(options)) {
+    throw new TypeError("MCP endpoint options must be an object")
+  }
+  const path =
+    options.path === undefined
+      ? DEFAULT_PATH
+      : assertEndpointPath(options.path, "path")
+  const jsonPath =
+    options.jsonPath === undefined
+      ? undefined
+      : assertEndpointPath(options.jsonPath, "jsonPath")
+
+  const name = assertOptionalString(options.name, "name", true)
+  const version = assertOptionalString(options.version, "version", true)
+  if (options.serverInfo !== undefined && !isRecord(options.serverInfo)) {
+    throw new TypeError("serverInfo must be an object")
+  }
+  const rawServerInfo = options.serverInfo ?? {}
+  const serverName =
+    rawServerInfo.name === undefined
+      ? (name ?? "mushiki")
+      : assertOptionalString(rawServerInfo.name, "serverInfo.name", true)!
+  const serverVersion =
+    rawServerInfo.version === undefined
+      ? (version ?? "1.0.0")
+      : assertOptionalString(rawServerInfo.version, "serverInfo.version", true)!
+  const serverInfo: McpServerInfo = {
+    name: serverName,
+    version: serverVersion,
+  }
+  if (rawServerInfo.title !== undefined) {
+    serverInfo.title = assertOptionalString(rawServerInfo.title, "serverInfo.title")!
+  }
+  if (rawServerInfo.websiteUrl !== undefined) {
+    serverInfo.websiteUrl = assertOptionalString(
+      rawServerInfo.websiteUrl,
+      "serverInfo.websiteUrl",
+    )!
+  }
+  if (rawServerInfo.icons !== undefined) {
+    if (!Array.isArray(rawServerInfo.icons)) {
+      throw new TypeError("serverInfo.icons must be an array")
+    }
+    serverInfo.icons = rawServerInfo.icons.map((icon) => {
+      if (!isRecord(icon)) {
+        throw new TypeError("serverInfo.icons entries must be objects")
+      }
+      return { ...icon }
+    })
+  }
+
+  const instructions = assertOptionalString(options.instructions, "instructions")
+  const protocolVersion =
+    assertOptionalString(options.protocolVersion, "protocolVersion", true) ??
+    DEFAULT_PROTOCOL_VERSION
+
+  if (options.includeHidden !== undefined && typeof options.includeHidden !== "boolean") {
+    throw new TypeError("includeHidden must be a boolean")
+  }
+  const namePrefix = assertOptionalString(options.namePrefix, "namePrefix")
+  if (options.filter !== undefined && typeof options.filter !== "function") {
+    throw new TypeError("filter must be a function")
+  }
+
+  const maxBodyBytes =
+    assertByteLimit(options.maxBodyBytes, "maxBodyBytes") ?? DEFAULT_MAX_BODY_BYTES
+  const maxResponseBytes =
+    assertByteLimit(options.maxResponseBytes, "maxResponseBytes") ?? maxBodyBytes
+  const forwardHeaders =
+    assertForwardHeaders(options.forwardHeaders) ?? DEFAULT_FORWARD_HEADERS
+
+  const resolved: ResolvedOptions = {
+    path,
+    serverInfo,
+    protocolVersion,
+    includeHidden: options.includeHidden === true,
+    maxBodyBytes,
+    maxResponseBytes,
+    forwardHeaders,
+  }
+  if (jsonPath !== undefined) resolved.jsonPath = jsonPath
+  if (instructions !== undefined) resolved.instructions = instructions
+  if (namePrefix !== undefined) resolved.namePrefix = namePrefix
+  if (options.filter !== undefined) resolved.filter = options.filter
+  return resolved
+}
+
+function rpcResult(id: JsonRpcId, result: unknown): Record<string, unknown> {
+  return { jsonrpc: "2.0", id, result }
+}
+
+function rpcError(
+  id: JsonRpcId,
+  code: number,
+  message: string,
+  data?: unknown,
+): Record<string, unknown> {
+  const error: JsonRpcErrorObject = { code, message }
+  if (data !== undefined) error.data = data
+  return { jsonrpc: "2.0", id, error }
+}
+
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
+  const headers = new Headers(JSON_HEADERS)
+  if (extraHeaders) {
+    for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value)
+  }
+  return new Response(JSON.stringify(body), { status, headers })
+}
+
+function textToBytes(text: string): number {
+  return new TextEncoder().encode(text).byteLength
+}
+
+async function readLimitedText(
+  body: ReadableStream<Uint8Array> | null,
+  contentLength: string | null,
+  maxBytes: number,
+): Promise<
+  | { ok: true; text: string }
+  | { ok: false; reason: "too_large" | "read_error" }
+> {
+  if (contentLength !== null) {
+    const length = Number(contentLength)
+    if (Number.isFinite(length) && length > maxBytes) {
+      if (body) {
+        try {
+          await body.cancel()
+        } catch {
+          // The body may already be locked or closed; the limit still wins.
+        }
+      }
+      return { ok: false, reason: "too_large" }
+    }
+  }
+  if (body === null) return { ok: true, text: "" }
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        try {
+          await reader.cancel()
+        } catch {
+          // Ignore cancellation failures after the limit is exceeded.
+        }
+        return { ok: false, reason: "too_large" }
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+    text += decoder.decode()
+    return { ok: true, text }
+  } catch {
+    try {
+      await reader.cancel()
+    } catch {
+      // Ignore cleanup errors; report the read failure below.
+    }
+    return { ok: false, reason: "read_error" }
+  }
+}
+
+function buildToolIndex(app: McpEndpointApp, options: ResolvedOptions): ToolIndex {
+  const excluded = new Set<string>([options.path])
+  if (options.jsonPath !== undefined) excluded.add(options.jsonPath)
+
+  const included: Array<{
+    inspection: RouteInspection
+    method: string
+    meta: RouteOperationMeta | undefined
+  }> = []
+  const wrapperInspections: RouteInspection[] = []
+
+  for (const inspection of app.inspect()) {
+    if (excluded.has(inspection.path)) continue
+    const methods: RouteInspection["methods"] = []
+    for (const method of inspection.methods) {
+      const meta = resolveOperationMeta(inspection.meta, method)
+      if (meta?.hidden && !options.includeHidden) continue
+      if (meta?.mcp?.enabled === false) continue
+      if (options.filter && !options.filter(inspection, method, meta)) continue
+      included.push({ inspection, method, meta })
+      methods.push(method)
+    }
+    if (methods.length > 0) {
+      wrapperInspections.push({ ...inspection, methods })
+    }
+  }
+
+  const toolsOptions: McpToolsOptions = { includeHidden: true }
+  if (options.namePrefix !== undefined) toolsOptions.namePrefix = options.namePrefix
+  const tools = generateMcpTools(
+    { inspect: () => wrapperInspections },
+    toolsOptions,
+  )
+
+  const entries = new Map<string, ToolEntry>()
+  for (let i = 0; i < included.length; i++) {
+    const tool = tools[i]
+    const item = included[i]
+    if (!tool || !item) continue
+    entries.set(tool.name, {
+      tool,
+      inspection: item.inspection,
+      method: item.method,
+      meta: item.meta,
+    })
+  }
+  return { tools, entries }
+}
+
+function scalarToString(value: unknown): string {
+  if (typeof value === "string") return value
+  if (
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint"
+  ) {
+    return String(value)
+  }
+  if (value === null) return ""
+  return JSON.stringify(value)
+}
+
+function appendQueryParam(
+  params: URLSearchParams,
+  name: string,
+  value: unknown,
+): void {
+  if (value === undefined || value === null) return
+  if (Array.isArray(value)) {
+    for (const item of value) appendQueryParam(params, name, item)
+    return
+  }
+  params.append(name, scalarToString(value))
+}
+
+function appendFormValue(
+  params: URLSearchParams,
+  name: string,
+  value: unknown,
+): void {
+  if (value === undefined || value === null) return
+  if (Array.isArray(value)) {
+    for (const item of value) appendFormValue(params, name, item)
+    return
+  }
+  params.append(name, scalarToString(value))
+}
+
+function serializeForm(value: unknown): string {
+  if (!isRecord(value)) return value === undefined ? "" : scalarToString(value)
+  const params = new URLSearchParams()
+  for (const [name, entry] of Object.entries(value)) {
+    appendFormValue(params, name, entry)
+  }
+  return params.toString()
+}
+
+function headerValue(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (Array.isArray(value)) {
+    const parts: string[] = []
+    for (const item of value) {
+      const text = headerValue(item)
+      if (text !== undefined) parts.push(text)
+    }
+    return parts.join(", ")
+  }
+  return scalarToString(value)
+}
+
+function cookiePairs(value: Record<string, unknown>): string[] {
+  const pairs: string[] = []
+  for (const [name, entry] of Object.entries(value)) {
+    if (entry === undefined || entry === null) continue
+    const text = Array.isArray(entry)
+      ? entry.map((item) => scalarToString(item)).join(".")
+      : scalarToString(entry)
+    pairs.push(`${name}=${encodeURIComponent(text)}`)
+  }
+  return pairs
+}
+
+function mergeCookies(headers: Headers, pairs: readonly string[]): void {
+  if (pairs.length === 0) return
+  const existing = headers.get("cookie")
+  headers.set(
+    "cookie",
+    existing && existing.length > 0 ? `${existing}; ${pairs.join("; ")}` : pairs.join("; "),
+  )
+}
+
+function buildForwardHeaders(
+  source: Headers,
+  option: McpEndpointForwardHeaders,
+): Headers {
+  const target = new Headers()
+  if (option === false) return target
+  const copy = (name: string, value: string) => {
+    const lower = name.toLowerCase()
+    if (NEVER_FORWARD_HEADERS.has(lower)) return
+    target.set(lower, value)
+  }
+  if (option === true) {
+    source.forEach((value, name) => copy(name, value))
+    return target
+  }
+  if (typeof option === "function") {
+    source.forEach((value, name) => {
+      if (option(name, value)) copy(name, value)
+    })
+    return target
+  }
+  for (const name of option) {
+    const value = source.get(name)
+    if (value !== null) copy(name, value)
+  }
+  return target
+}
+
+function buildTargetPath(
+  routePath: string,
+  pathNames: readonly string[],
+  values: Record<string, unknown>,
+): string {
+  const segments = routePath.split("/")
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i]!
+    if (segment.startsWith(":") && segment.length > 1) {
+      const name = segment.slice(1)
+      if (pathNames.includes(name)) {
+        const value = values[name]
+        if (value === undefined || value === null) {
+          throw new McpInvalidParams(`Missing required path parameter: ${name}`)
+        }
+        segments[i] = encodeURIComponent(scalarToString(value))
+      }
+    } else if (segment === "*" && i === segments.length - 1) {
+      const value = values.wildcard ?? values["*"]
+      if (value === undefined || value === null) {
+        throw new McpInvalidParams("Missing required path parameter: wildcard")
+      }
+      segments[i] = scalarToString(value)
+        .split("/")
+        .map((part) => encodeURIComponent(part))
+        .join("/")
+    }
+  }
+  return segments.join("/")
+}
+
+function responseEssence(contentType: string | null): string | undefined {
+  if (!contentType) return undefined
+  const semicolon = contentType.indexOf(";")
+  return (semicolon === -1 ? contentType : contentType.slice(0, semicolon))
+    .trim()
+    .toLowerCase()
+}
+
+function isJsonEssence(essence: string | undefined): boolean {
+  return essence === "application/json" || (essence?.endsWith("+json") ?? false)
+}
+
+function toolErrorResult(code: string, message: string): Record<string, unknown> {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({ error: { code, message } }),
+      },
+    ],
+  }
+}
+
+async function responseToToolResult(
+  response: Response,
+  options: ResolvedOptions,
+): Promise<Record<string, unknown>> {
+  const read = await readLimitedText(
+    response.body,
+    response.headers.get("content-length"),
+    options.maxResponseBytes,
+  )
+  if (!read.ok) {
+    if (read.reason === "too_large") {
+      return toolErrorResult(
+        "response_too_large",
+        `Response body exceeds ${options.maxResponseBytes} bytes`,
+      )
+    }
+    return toolErrorResult("response_read_failed", "Failed to read response body")
+  }
+
+  const essence = responseEssence(response.headers.get("content-type"))
+  let parsed: unknown
+  let isJson = false
+  if (isJsonEssence(essence) && read.text.trim().length > 0) {
+    try {
+      parsed = JSON.parse(read.text)
+      isJson = true
+    } catch {
+      isJson = false
+    }
+  }
+
+  const ok = response.status >= 200 && response.status < 300
+  const result: Record<string, unknown> = {
+    content: [
+      {
+        type: "text",
+        text: isJson ? JSON.stringify(parsed) : read.text,
+      },
+    ],
+  }
+  if (ok && isJson && isRecord(parsed)) result.structuredContent = parsed
+  if (!ok) result.isError = true
+  return result
+}
+
+async function callTool(
+  app: McpEndpointApp,
+  options: ResolvedOptions,
+  entry: ToolEntry,
+  args: Record<string, unknown>,
+  outerReq: Request,
+): Promise<Record<string, unknown>> {
+  const validations = entry.inspection.validations
+  const pathNames = pathParamNames(entry.inspection.path)
+  const queryKeys = new Set<string>()
+  const headerKeys = new Set<string>()
+  const cookieKeys = new Set<string>()
+  const bodyKeys = new Set<string>()
+  let nestedQuery = false
+  let nestedHeaders = false
+  let nestedCookie = false
+  let nestedBody = false
+
+  for (const validation of validations) {
+    if (validation.source === "params") continue
+    const schema = validation.jsonSchema ?? { type: "object" }
+    const keys = Object.keys(schemaProperties(schema).properties)
+    if (validation.source === "query") {
+      if (keys.length > 0) for (const key of keys) queryKeys.add(key)
+      else nestedQuery = true
+    } else if (validation.source === "headers") {
+      if (keys.length > 0) for (const key of keys) headerKeys.add(key)
+      else nestedHeaders = true
+    } else if (validation.source === "cookie") {
+      if (keys.length > 0) for (const key of keys) cookieKeys.add(key)
+      else nestedCookie = true
+    }
+  }
+
+  const bodyMeta = resolveRequestBody(entry.meta, validations)
+  if (bodyMeta !== undefined) {
+    const keys = Object.keys(schemaProperties(bodyMeta.schema).properties)
+    if (keys.length > 0) for (const key of keys) bodyKeys.add(key)
+    else nestedBody = true
+  }
+
+  const knownKeys = new Set<string>([
+    ...pathNames,
+    ...queryKeys,
+    ...headerKeys,
+    ...cookieKeys,
+    ...bodyKeys,
+  ])
+  const consumed = new Set<string>()
+
+  let nestedParams: Record<string, unknown> | undefined
+  if (
+    pathNames.length > 0 &&
+    !pathNames.includes("params") &&
+    !knownKeys.has("params") &&
+    isRecord(args.params)
+  ) {
+    nestedParams = args.params
+    consumed.add("params")
+  }
+
+  const pathValues: Record<string, unknown> = {}
+  for (const name of pathNames) {
+    if (Object.hasOwn(args, name) && args[name] !== undefined && args[name] !== null) {
+      pathValues[name] = args[name]
+      consumed.add(name)
+    } else if (nestedParams && Object.hasOwn(nestedParams, name)) {
+      pathValues[name] = nestedParams[name]
+    }
+  }
+  if (
+    pathNames.includes("wildcard") &&
+    pathValues.wildcard === undefined &&
+    Object.hasOwn(args, "*")
+  ) {
+    pathValues.wildcard = args["*"]
+    consumed.add("*")
+  }
+  const targetPath = buildTargetPath(entry.inspection.path, pathNames, pathValues)
+
+  const query = new URLSearchParams()
+  const addQueryObject = (value: Record<string, unknown>) => {
+    for (const [name, item] of Object.entries(value)) {
+      appendQueryParam(query, name, item)
+    }
+  }
+
+  if (nestedQuery) {
+    if (Object.hasOwn(args, "query")) {
+      const value = args.query
+      if (!isRecord(value)) {
+        throw new McpInvalidParams("Invalid params: query must be an object")
+      }
+      addQueryObject(value)
+      consumed.add("query")
+    }
+  }
+  for (const name of queryKeys) {
+    if (!Object.hasOwn(args, name) || consumed.has(name)) continue
+    appendQueryParam(query, name, args[name])
+    consumed.add(name)
+  }
+  if (
+    !nestedQuery &&
+    !knownKeys.has("query") &&
+    !consumed.has("query") &&
+    isRecord(args.query)
+  ) {
+    addQueryObject(args.query)
+    consumed.add("query")
+  }
+
+  const headers = buildForwardHeaders(outerReq.headers, options.forwardHeaders)
+  const setHeader = (name: string, value: unknown) => {
+    const text = headerValue(value)
+    if (text === undefined) return
+    try {
+      headers.set(name, text)
+    } catch {
+      throw new McpInvalidParams(`Invalid header value for ${name}`)
+    }
+  }
+  const addHeaderObject = (value: Record<string, unknown>) => {
+    for (const [name, item] of Object.entries(value)) setHeader(name, item)
+  }
+
+  if (nestedHeaders && Object.hasOwn(args, "headers")) {
+    const value = args.headers
+    if (!isRecord(value)) {
+      throw new McpInvalidParams("Invalid params: headers must be an object")
+    }
+    addHeaderObject(value)
+    consumed.add("headers")
+  }
+  for (const name of headerKeys) {
+    if (!Object.hasOwn(args, name) || consumed.has(name)) continue
+    setHeader(name, args[name])
+    consumed.add(name)
+  }
+  if (
+    !nestedHeaders &&
+    !knownKeys.has("headers") &&
+    !consumed.has("headers") &&
+    isRecord(args.headers)
+  ) {
+    addHeaderObject(args.headers)
+    consumed.add("headers")
+  }
+
+  const cookiePairsList: string[] = []
+  const addCookieObject = (value: Record<string, unknown>) => {
+    cookiePairsList.push(...cookiePairs(value))
+  }
+
+  if (nestedCookie) {
+    for (const name of ["cookie", "cookies"] as const) {
+      if (!Object.hasOwn(args, name)) continue
+      const value = args[name]
+      if (!isRecord(value)) {
+        throw new McpInvalidParams("Invalid params: cookie must be an object")
+      }
+      addCookieObject(value)
+      consumed.add(name)
+    }
+  }
+  for (const name of cookieKeys) {
+    if (!Object.hasOwn(args, name) || consumed.has(name)) continue
+    const value = args[name]
+    if (value !== undefined && value !== null) {
+      cookiePairsList.push(
+        `${name}=${encodeURIComponent(scalarToString(value))}`,
+      )
+    }
+    consumed.add(name)
+  }
+  if (!nestedCookie) {
+    for (const name of ["cookie", "cookies"] as const) {
+      if (knownKeys.has(name) || consumed.has(name)) continue
+      if (isRecord(args[name])) {
+        addCookieObject(args[name] as Record<string, unknown>)
+        consumed.add(name)
+      }
+    }
+  }
+  mergeCookies(headers, cookiePairsList)
+
+  const method = entry.method.toUpperCase()
+  const allowsBody = method !== "GET" && method !== "HEAD"
+  let hasNestedBody = false
+  let nestedBodyValue: unknown
+  const bodyFlat: Record<string, unknown> = {}
+  const hasBodySchema = bodyMeta !== undefined || nestedBody || bodyKeys.size > 0
+
+  if (nestedBody && Object.hasOwn(args, "body")) {
+    hasNestedBody = true
+    nestedBodyValue = args.body
+    consumed.add("body")
+  }
+  for (const name of bodyKeys) {
+    if (!Object.hasOwn(args, name) || consumed.has(name)) continue
+    bodyFlat[name] = args[name]
+    consumed.add(name)
+  }
+  if (
+    !nestedBody &&
+    !knownKeys.has("body") &&
+    !consumed.has("body") &&
+    allowsBody &&
+    Object.hasOwn(args, "body")
+  ) {
+    hasNestedBody = true
+    nestedBodyValue = args.body
+    consumed.add("body")
+  }
+
+  const hasQueryValidation = validations.some(
+    (validation) => validation.source === "query",
+  )
+  for (const key of Object.keys(args)) {
+    if (consumed.has(key)) continue
+    const value = args[key]
+    if (allowsBody && (hasBodySchema || (!hasQueryValidation && method !== "DELETE"))) {
+      bodyFlat[key] = value
+    } else if (
+      hasQueryValidation ||
+      method === "GET" ||
+      method === "HEAD" ||
+      method === "DELETE" ||
+      !allowsBody
+    ) {
+      appendQueryParam(query, key, value)
+    } else {
+      bodyFlat[key] = value
+    }
+    consumed.add(key)
+  }
+
+  let hasBody = false
+  let bodyValue: unknown
+  const flatBodyKeys = Object.keys(bodyFlat)
+  if (hasNestedBody) {
+    hasBody = true
+    if (flatBodyKeys.length > 0 && isRecord(nestedBodyValue)) {
+      bodyValue = { ...nestedBodyValue, ...bodyFlat }
+    } else {
+      bodyValue = nestedBodyValue
+    }
+  } else if (flatBodyKeys.length > 0) {
+    hasBody = true
+    bodyValue = bodyFlat
+  }
+
+  let bodyText: string | undefined
+  if (hasBody && allowsBody && bodyValue !== undefined) {
+    const contentType = bodyMeta?.contentType ?? "application/json"
+    const essence = responseEssence(contentType)
+    if (isJsonEssence(essence) || essence === undefined) {
+      const serialized = JSON.stringify(bodyValue)
+      if (serialized === undefined) {
+        throw new McpInvalidParams("Invalid params: body is not JSON-serializable")
+      }
+      bodyText = serialized
+    } else if (essence === "application/x-www-form-urlencoded") {
+      bodyText = serializeForm(bodyValue)
+    } else if (typeof bodyValue === "string") {
+      bodyText = bodyValue
+    } else if (
+      typeof bodyValue === "number" ||
+      typeof bodyValue === "boolean"
+    ) {
+      bodyText = String(bodyValue)
+    } else {
+      bodyText = JSON.stringify(bodyValue)
+    }
+    if (bodyText !== undefined) {
+      if (textToBytes(bodyText) > options.maxBodyBytes) {
+        throw new McpInvalidParams(
+          `Request body exceeds ${options.maxBodyBytes} bytes`,
+        )
+      }
+      headers.set("content-type", contentType)
+    }
+  }
+
+  const queryString = query.toString()
+  const targetUrl = queryString ? `${targetPath}?${queryString}` : targetPath
+  const init: RequestInit = { method, headers }
+  if (bodyText !== undefined && allowsBody) init.body = bodyText
+  if (outerReq.signal) init.signal = outerReq.signal
+
+  try {
+    const response = await app.request(targetUrl, init)
+    return await responseToToolResult(response, options)
+  } catch (error) {
+    if (error instanceof McpInvalidParams) throw error
+    const message = error instanceof Error ? error.message : String(error)
+    return toolErrorResult("internal_error", message)
+  }
+}
+
+async function handleMcpRequest(
+  app: McpEndpointApp,
+  options: ResolvedOptions,
+  req: Request,
+  preParsed?: { value: unknown },
+): Promise<Response> {
+  if (req.method !== "POST") {
+    return jsonResponse(
+      rpcError(null, -32600, `Method not allowed: ${req.method}`),
+      405,
+      { allow: "POST" },
+    )
+  }
+
+  let message: unknown
+  if (preParsed !== undefined) {
+    const contentLength = req.headers.get("content-length")
+    if (contentLength !== null) {
+      const length = Number(contentLength)
+      if (Number.isFinite(length) && length > options.maxBodyBytes) {
+        return jsonResponse(
+          rpcError(null, -32600, `Request body exceeds ${options.maxBodyBytes} bytes`),
+          413,
+        )
+      }
+    }
+    const value = preParsed.value
+    if (typeof value === "string") {
+      if (textToBytes(value) > options.maxBodyBytes) {
+        return jsonResponse(
+          rpcError(null, -32600, `Request body exceeds ${options.maxBodyBytes} bytes`),
+          413,
+        )
+      }
+      try {
+        message = JSON.parse(value)
+      } catch {
+        return jsonResponse(rpcError(null, -32700, "Parse error"), 400)
+      }
+    } else if (value === undefined) {
+      return jsonResponse(rpcError(null, -32700, "Parse error"), 400)
+    } else {
+      const serialized = JSON.stringify(value)
+      if (serialized !== undefined && textToBytes(serialized) > options.maxBodyBytes) {
+        return jsonResponse(
+          rpcError(null, -32600, `Request body exceeds ${options.maxBodyBytes} bytes`),
+          413,
+        )
+      }
+      message = value
+    }
+  } else {
+    const read = await readLimitedText(
+      req.body,
+      req.headers.get("content-length"),
+      options.maxBodyBytes,
+    )
+    if (!read.ok) {
+      if (read.reason === "too_large") {
+        return jsonResponse(
+          rpcError(null, -32600, `Request body exceeds ${options.maxBodyBytes} bytes`),
+          413,
+        )
+      }
+      return jsonResponse(rpcError(null, -32700, "Parse error"), 400)
+    }
+    try {
+      message = JSON.parse(read.text)
+    } catch {
+      return jsonResponse(rpcError(null, -32700, "Parse error"), 400)
+    }
+  }
+  if (Array.isArray(message)) {
+    return jsonResponse(
+      rpcError(null, -32600, "Batch requests are not supported"),
+      400,
+    )
+  }
+  if (!isRecord(message)) {
+    return jsonResponse(rpcError(null, -32600, "Invalid Request"), 400)
+  }
+
+  const hasId = Object.hasOwn(message, "id")
+  let id: JsonRpcId = null
+  if (hasId) {
+    const rawId = message.id
+    if (typeof rawId === "string" || typeof rawId === "number" || rawId === null) {
+      id = rawId
+    } else {
+      return jsonResponse(rpcError(null, -32600, "Invalid Request"), 400)
+    }
+  }
+  if (
+    message.jsonrpc !== "2.0" ||
+    typeof message.method !== "string" ||
+    message.method.length === 0
+  ) {
+    return jsonResponse(rpcError(hasId ? id : null, -32600, "Invalid Request"), 400)
+  }
+  const method = message.method
+
+  if (!hasId) {
+    return new Response(null, {
+      status: 202,
+      headers: { "cache-control": "no-store" },
+    })
+  }
+
+  let params: Record<string, unknown> | undefined
+  if (message.params !== undefined && message.params !== null) {
+    if (!isRecord(message.params)) {
+      return jsonResponse(rpcError(id, -32602, "Invalid params"), 200)
+    }
+    params = message.params
+  }
+
+  if (method === "initialize") {
+    const requested = params?.protocolVersion
+    const protocolVersion =
+      typeof requested === "string" && SUPPORTED_PROTOCOL_VERSIONS.has(requested)
+        ? requested
+        : options.protocolVersion
+    const result: Record<string, unknown> = {
+      protocolVersion,
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: options.serverInfo,
+    }
+    if (options.instructions !== undefined) result.instructions = options.instructions
+    return jsonResponse(rpcResult(id, result))
+  }
+
+  if (method === "notifications/initialized") {
+    return jsonResponse(rpcResult(id, {}))
+  }
+
+  if (method === "ping") {
+    return jsonResponse(rpcResult(id, {}))
+  }
+
+  if (method === "tools/list") {
+    const { tools } = buildToolIndex(app, options)
+    return jsonResponse(
+      rpcResult(id, {
+        tools: tools.map((tool) => {
+          const entry: Record<string, unknown> = {
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          }
+          if (tool.outputSchema !== undefined) entry.outputSchema = tool.outputSchema
+          return entry
+        }),
+      }),
+    )
+  }
+
+  if (method === "tools/call") {
+    const name = params?.name
+    if (typeof name !== "string" || name.length === 0) {
+      return jsonResponse(
+        rpcError(id, -32602, "Invalid params: tool name is required"),
+        200,
+      )
+    }
+    let args: Record<string, unknown> = {}
+    const rawArgs = params?.arguments
+    if (rawArgs !== undefined && rawArgs !== null) {
+      if (!isRecord(rawArgs)) {
+        return jsonResponse(
+          rpcError(id, -32602, "Invalid params: arguments must be an object"),
+          200,
+        )
+      }
+      args = rawArgs
+    }
+    const { entries } = buildToolIndex(app, options)
+    const entry = entries.get(name)
+    if (!entry) {
+      return jsonResponse(rpcError(id, -32602, `Unknown tool: ${name}`), 200)
+    }
+    try {
+      const result = await callTool(app, options, entry, args, req)
+      return jsonResponse(rpcResult(id, result))
+    } catch (error) {
+      if (error instanceof McpInvalidParams) {
+        return jsonResponse(rpcError(id, -32602, error.message), 200)
+      }
+      return jsonResponse(
+        rpcError(
+          id,
+          -32603,
+          error instanceof Error ? error.message : "Internal error",
+        ),
+        200,
+      )
+    }
+  }
+
+  return jsonResponse(rpcError(id, -32601, `Method not found: ${method}`), 200)
+}
+
+function makeHandler(
+  app: McpEndpointApp,
+  options: ResolvedOptions,
+): McpRequestHandler {
+  return async (input) => {
+    let req: Request
+    let preParsed: { value: unknown } | undefined
+    if (input instanceof Request) {
+      req = input
+    } else {
+      if (!input || !(input.req instanceof Request)) {
+        throw new TypeError("MCP handler requires a Request or Context")
+      }
+      req = input.req
+      if (req.bodyUsed) {
+        const state = input.state
+        if (isRecord(state) && Object.hasOwn(state, "body")) {
+          preParsed = { value: state.body }
+        }
+      }
+    }
+    return handleMcpRequest(app, options, req, preParsed)
+  }
+}
+
+/**
+ * Create a standalone MCP Streamable HTTP JSON-RPC handler for manual
+ * mounting on a route or raw fetch entry point. The handler accepts either a
+ * `Request` or a Mushiki `Context` (using `ctx.req`).
+ */
+export function createMcpHandler(
+  app: McpEndpointApp,
+  options: McpEndpointOptions = {},
+): McpRequestHandler {
+  if (
+    !app ||
+    typeof app !== "object" ||
+    typeof app.inspect !== "function" ||
+    typeof app.request !== "function"
+  ) {
+    throw new TypeError("createMcpHandler requires an app with inspect() and request()")
+  }
+  return makeHandler(app, resolveOptions(options))
+}
+
+/**
+ * Register an MCP Streamable HTTP JSON-RPC endpoint on an app. The endpoint is
+ * excluded from generated tools (marked hidden and `mcp.enabled: false`) to
+ * prevent recursion; route/global middleware (auth, validation, finalizers)
+ * still applies to the endpoint itself.
+ */
+export function mcpEndpoint(
+  options: McpEndpointOptions = {},
+): (app: App<any>) => void {
+  const resolved = resolveOptions(options)
+  return (app) => {
+    const handler = makeHandler(app, resolved)
+    const register = (path: string) => {
+      const before = app.inspect().length
+      app.post(path, handler)
+      const after = app.inspect()
+      const actualPath =
+        after.length > before ? after[after.length - 1]!.path : path
+      app.describe(actualPath, {
+        hidden: true,
+        mcp: { enabled: false },
+      })
+    }
+    register(resolved.path)
+    if (resolved.jsonPath !== undefined && resolved.jsonPath !== resolved.path) {
+      register(resolved.jsonPath)
+    }
+  }
+}
