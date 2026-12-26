@@ -311,15 +311,15 @@ function runFinalizers(scope: RequestScope, response: Response): Response {
 }
 
 function withErrorNoStore(response: Response): Response {
-  if (!(response instanceof Response)) return response
   if (response.status < 400) return response
-  if (response.headers.has("cache-control")) return response
+  const headers = response.headers
+  if (headers.has("cache-control")) return response
   // Error responses are fresh per request in the common path. Setting the
   // header in place avoids cloning the response body (a measurable cost on
   // 4xx/5xx hot paths); fall back to a rebuilt response for immutable
   // headers (e.g. Response.redirect()/fetch() responses).
   try {
-    response.headers.set("cache-control", "no-store")
+    headers.set("cache-control", "no-store")
     return response
   } catch {
     try {
@@ -421,21 +421,29 @@ export function finishRouteResponseSync(
   route: string | undefined,
   epoch: number,
   response: Response,
+  alreadyNormalized = false,
 ): Response {
   const slot = slotOf(req)
-  if (isLiveScope(slot)) return attachResponseBoundary(slot, response)
-  if (slot === ENDED) return withErrorNoStore(response)
+  if (slot !== undefined) {
+    if (slot !== ENDED) return attachResponseBoundary(slot, response)
+    if (!(response instanceof Response) || alreadyNormalized) return response
+    return withErrorNoStore(response)
+  }
   if (runtime.draining() && !runtime.shutdownSignal().aborted) {
     const scope = createRequestScope(req, runtime, route, epoch)
     return attachResponseBoundary(scope, response)
   }
-  if (response instanceof Response && response.status < 400) {
+  if (response instanceof Response) {
+    if (response.status < 400 || alreadyNormalized) {
+      runtime.endRequest(epoch)
+      return response
+    }
+    const out = withErrorNoStore(response)
     runtime.endRequest(epoch)
-    return response
+    return out
   }
-  const out = withErrorNoStore(response)
   runtime.endRequest(epoch)
-  return out
+  return response
 }
 
 /** Fast-path failure cleanup for a rejected handler/middleware chain. */
