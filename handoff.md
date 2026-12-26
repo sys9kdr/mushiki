@@ -29,9 +29,7 @@ State as of `159b36e` on `main` (working tree clean).
     dedupe/duplicate policy/atomicity); typed `plugin()` route-map inference
     only works for expression-returning plugins/`defineRoutes`.
   - **route-map limits**: block-style `group` callbacks and void plugins do
-    not widen the route map; `basePath` is not baked into route-map keys;
-    `wsRoute`/websocket not represented in the route map; route middleware
-    overloads remain max 3.
+    not widen the route map.
   - **validateResponse polish**: Standard Schema only (JSON Schema fallback
     is `{}`); `describe({ responses })` status-class keys are case-sensitive
     (`"2xx"` vs `"2XX"`).

@@ -185,7 +185,7 @@ describe("mushiki/tiny", () => {
   test("validation and plugin behavior match the core API", () => {
     expect(() => createApp().get("no-slash", () => new Response())).toThrow(TypeError)
     expect(() =>
-      (createApp() as { get: (...args: unknown[]) => unknown }).get("/missing"),
+      (createApp() as unknown as { get: (...args: unknown[]) => unknown }).get("/missing"),
     ).toThrow(TypeError)
     expect(() =>
       (createApp() as { use: (...args: unknown[]) => unknown }).use("/api"),
