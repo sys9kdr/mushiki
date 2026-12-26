@@ -238,12 +238,15 @@ const STATE_VALUE = Symbol("mushiki.state")
 function lazyAccessor(
   slot: symbol,
   init: (ctx: any) => any,
+  allowUndefined = false,
 ): PropertyDescriptor {
   return {
     enumerable: true,
     configurable: true,
     get(this: any) {
-      if (slot in this) return this[slot]
+      const value = this[slot]
+      if (value !== undefined) return value
+      if (allowUndefined && slot in this) return undefined
       return (this[slot] = init(this))
     },
     set(this: any, value: any) {
@@ -254,27 +257,31 @@ function lazyAccessor(
 
 const CONTEXT_ACCESSORS: PropertyDescriptorMap = {
   signal: lazyAccessor(RESOLVED_SIGNAL, (ctx) => ctx.req.signal),
-  clientIp: lazyAccessor(CLIENT_IP_VALUE, (ctx) => {
-    let value: string | undefined
-    try {
-      const address = ctx.server?.requestIP(ctx.req)?.address
-      if (typeof address === "string" && address) value = address
-    } catch {
-      // A server-like object without a working requestIP (tests, adapters)
-      // must not break request handling; clientIp stays undefined.
-    }
-    return value
-  }),
+  clientIp: lazyAccessor(
+    CLIENT_IP_VALUE,
+    (ctx) => {
+      let value: string | undefined
+      try {
+        const address = ctx.server?.requestIP(ctx.req)?.address
+        if (typeof address === "string" && address) value = address
+      } catch {
+        // A server-like object without a working requestIP (tests, adapters)
+        // must not break request handling; clientIp stays undefined.
+      }
+      return value
+    },
+    true,
+  ),
   params: lazyAccessor(PARAMS_VALUE, EMPTY_INITIAL_STATE),
   state: lazyAccessor(STATE_VALUE, EMPTY_INITIAL_STATE),
 }
 
 export class RequestContext<State> {
-  req: Request
+  declare req: Request
   declare params: Record<string, string>
   declare state: State
-  route: string | undefined
-  server: Bun.Server<any> | undefined
+  declare route: string | undefined
+  declare server: Bun.Server<any> | undefined
   declare signal: AbortSignal
   declare clientIp: string | undefined
 
@@ -286,10 +293,10 @@ export class RequestContext<State> {
     route: string | undefined,
   ) {
     this.req = req
-    if (params !== null) (this as any)[PARAMS_VALUE] = params
-    if (state !== null) (this as any)[STATE_VALUE] = state
     this.route = route
     this.server = server
+    if (params !== null) (this as any)[PARAMS_VALUE] = params
+    if (state !== null) (this as any)[STATE_VALUE] = state
   }
 }
 

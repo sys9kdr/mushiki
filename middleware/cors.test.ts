@@ -134,6 +134,43 @@ describe("cors", () => {
     expect(await res.text()).toBe("ok")
   })
 
+  test("wildcard fast path overwrites downstream headers and rejects joined origins", async () => {
+    const mw = cors()
+    const downstream = new Response("ok", {
+      headers: {
+        "access-control-allow-origin": "https://evil.example",
+        "access-control-allow-credentials": "true",
+        "access-control-expose-headers": "x-keep",
+      },
+    })
+    const allowed = await mw(
+      { req: new Request("http://x/", { headers: { origin: "https://ok.example" } }) } as any,
+      async () => downstream,
+    )
+    expect(allowed.headers.get("access-control-allow-origin")).toBe("*")
+    expect(allowed.headers.get("access-control-allow-credentials")).toBeNull()
+    expect(allowed.headers.get("access-control-expose-headers")).toBe("x-keep")
+
+    const denied = await mw(
+      {
+        req: new Request("http://x/", {
+          headers: { origin: "https://a.example, https://b.example" },
+        }),
+      } as any,
+      async () =>
+        new Response("ok", {
+          headers: {
+            "access-control-allow-origin": "https://evil.example",
+            "access-control-allow-credentials": "true",
+            "access-control-expose-headers": "x-keep",
+          },
+        }),
+    )
+    expect(denied.headers.get("access-control-allow-origin")).toBeNull()
+    expect(denied.headers.get("access-control-allow-credentials")).toBeNull()
+    expect(denied.headers.get("access-control-expose-headers")).toBeNull()
+  })
+
   test("does not run on preflight when origin is disallowed", async () => {
     await withCors(
       async (base) => {

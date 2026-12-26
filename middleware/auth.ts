@@ -27,12 +27,13 @@ export function authenticate<User = unknown>(
 
   return markSingleNext((ctx, next) => {
     try {
-      const token = getToken(ctx.req)
+      const req = ctx.req
+      const token = getToken(req)
       if (!token) return unauthorized()
 
       // Contract: an invalid token is signalled by returning null/undefined.
       // A throwing verify() is a server-side failure and propagates as a 500.
-      const user = verify(token, ctx.req)
+      const user = verify(token, req)
       if (user instanceof Promise) {
         return user.then((resolved) => {
           if (resolved === null || resolved === undefined) return unauthorized()
@@ -68,10 +69,11 @@ export function authorize(
     try {
       // null is "no authenticated user" just like undefined (optional-auth
       // middleware commonly sets state.user = null for anonymous requests).
-      if (ctx.state.user === null || ctx.state.user === undefined) {
+      const user = ctx.state.user
+      if (user === null || user === undefined) {
         return unauthorized()
       }
-      const allowed = check(ctx.state.user)
+      const allowed = check(user)
       if (allowed instanceof Promise) {
         return allowed.then((ok) => (ok ? next(ctx) : forbidden()))
       }
@@ -203,7 +205,8 @@ export function basicAuth<User>(
 
   return markSingleNext((ctx, next) => {
     try {
-      const credentials = parseBasicCredentials(ctx.req)
+      const req = ctx.req
+      const credentials = parseBasicCredentials(req)
       if (!credentials) return unauthorized()
 
       if (staticCredentials) {
@@ -216,7 +219,7 @@ export function basicAuth<User>(
         return next(ctx)
       }
 
-      const user = verify!(credentials.username, credentials.password, ctx.req)
+      const user = verify!(credentials.username, credentials.password, req)
       if (user instanceof Promise) {
         return user.then((resolved) => {
           if (resolved === null || resolved === undefined) return unauthorized()
@@ -388,7 +391,8 @@ export function apiKey(
 
   return markSingleNext((ctx, next) => {
     try {
-      const candidate = extractKey(ctx.req)
+      const req = ctx.req
+      const candidate = extractKey(req)
       if (candidate === null) return unauthorized()
 
       if (keys.length > 0) {
@@ -403,7 +407,7 @@ export function apiKey(
         return next(ctx)
       }
 
-      const user = options.verify!(candidate, ctx.req)
+      const user = options.verify!(candidate, req)
       if (user instanceof Promise) {
         return user.then((resolved) => {
           if (resolved === null || resolved === undefined) return unauthorized()

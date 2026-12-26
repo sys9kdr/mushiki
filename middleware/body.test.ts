@@ -482,4 +482,38 @@ describe("body request-scoped cache", () => {
     )
     expect(limited.status).toBe(413)
   })
+
+  test("unknown-length buffered JSON stays async, consumes the body, and reuses cache", async () => {
+    const req = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"a":1}',
+    })
+    const ctx: any = { req, params: {}, state: {} }
+    const firstResult = body()(ctx, (c: any) => {
+      expect(c.req.bodyUsed).toBe(true)
+      return new Response("ok")
+    })
+    expect(firstResult instanceof Promise).toBe(true)
+    expect((await firstResult).status).toBe(200)
+    expect(ctx.state.body).toEqual({ a: 1 })
+
+    const ctx2: any = { req, params: {}, state: {} }
+    const seen: string[] = []
+    const secondResult = body({
+      raw: true,
+      verify: (raw) => {
+        seen.push(decoder.decode(raw))
+        return true
+      },
+    })(ctx2, (c: any) =>
+      Response.json({ body: c.state.body, raw: decoder.decode(c.state.rawBody) }),
+    )
+    const secondRes = await secondResult
+    expect(await secondRes.json()).toEqual({
+      body: { a: 1 },
+      raw: '{"a":1}',
+    })
+    expect(seen).toEqual(['{"a":1}'])
+  })
 })

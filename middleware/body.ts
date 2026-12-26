@@ -82,11 +82,13 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
       if (raw) (ctx.state as RawBodyState).rawBody = new Uint8Array(0)
       return next(ctx)
     }
-    const cached = BODY_CACHE.get(req)
-    if (cached !== undefined) {
-      return reuseCachedBody(ctx, next, cached, limit, raw, verify)
-    }
     if (req.bodyUsed) {
+      // Cache entries are only populated after the body has been consumed,
+      // so skip the WeakMap lookup on the common first-parser path.
+      const cached = BODY_CACHE.get(req)
+      if (cached !== undefined) {
+        return reuseCachedBody(ctx, next, cached, limit, raw, verify)
+      }
       // Already consumed. If an earlier parser filled state.body (e.g.
       // body() applied twice), keep it; otherwise the body is locked or
       // was read upstream and cannot be parsed here.
@@ -280,6 +282,22 @@ function readBody<State>(
     return readTextKnownLength(ctx, next, req, essence, limit, knownLength)
   }
 
+  const finish = (rawBytes: Uint8Array | null) =>
+    rawBytes === null
+      ? tooLarge()
+      : finishBytes(
+          ctx,
+          next,
+          req,
+          rawBytes,
+          essence,
+          charset,
+          boundary,
+          codings,
+          limit,
+          raw,
+          verify,
+        )
   if (knownLength !== undefined) {
     let pending: Promise<Uint8Array>
     try {
@@ -289,65 +307,11 @@ function readBody<State>(
     }
     const peeked = peekResult(pending)
     if (peeked === REJECTED) return invalid()
-    if (peeked instanceof Promise) {
-      return peeked.then(
-        (rawBytes) =>
-          finishBytes(
-            ctx,
-            next,
-            req,
-            rawBytes,
-            essence,
-            charset,
-            boundary,
-            codings,
-            limit,
-            raw,
-            verify,
-          ),
-        () => invalid(),
-      )
-    }
-    return finishBytes(
-      ctx,
-      next,
-      req,
-      peeked,
-      essence,
-      charset,
-      boundary,
-      codings,
-      limit,
-      raw,
-      verify,
-    )
+    if (peeked instanceof Promise) return peeked.then(finish, () => invalid())
+    return finish(peeked)
   }
 
-  let pending: Promise<Uint8Array | null>
-  try {
-    pending = readLimited(req.body!, limit)
-  } catch {
-    return invalid()
-  }
-  return pending.then(
-    (rawBytes) => {
-      if (rawBytes === null) return tooLarge()
-      return finishBytes(
-        ctx,
-        next,
-        req,
-        rawBytes,
-        essence,
-        charset,
-        boundary,
-        codings,
-        limit,
-        raw,
-        verify,
-      )
-    },
-    () => invalid(),
-  )
+  return readLimited(req.body!, limit, finish, invalid)
 }
 
 function finishBytes<State>(
@@ -463,32 +427,51 @@ function finishParsedBytes<State>(
   return next(ctx)
 }
 
-async function readLimited(
+function readLimited<T>(
   stream: ReadableStream<Uint8Array>,
   limit: number,
-): Promise<Uint8Array | null> {
-  const reader = stream.getReader()
+  done: (bytes: Uint8Array | null) => T | Promise<T>,
+  error: () => T | Promise<T>,
+): Promise<T> {
+  let reader!: any
   const chunks: Uint8Array[] = []
   let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
+  const take = (result: { done: boolean; value?: Uint8Array }): T | Promise<T> => {
+    if (result.done) {
+      if (chunks.length === 1) return done(chunks[0]!)
+      const bytes = new Uint8Array(total)
+      let offset = 0
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+      return done(bytes)
+    }
+    const value = result.value!
     total += value.byteLength
     if (total > limit) {
-      try {
-        await reader.cancel()
-      } catch {}
-      return null
+      reader.cancel().catch(() => {})
+      return done(null)
     }
     chunks.push(value)
+    return pump()
   }
-  const buffer = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    buffer.set(chunk, offset)
-    offset += chunk.byteLength
+  const pump = (): T | Promise<T> => {
+    const pending = reader.read()
+    const status = Bun.peek.status(pending)
+    if (status === "pending") return pending.then(take, error)
+    if (status === "rejected") {
+      pending.catch(() => {})
+      return Promise.resolve(error())
+    }
+    return take(Bun.peek(pending))
   }
-  return buffer
+  try {
+    reader = stream.getReader()
+    return Promise.resolve(pump())
+  } catch {
+    return Promise.resolve(error())
+  }
 }
 
 type RequestEncoding = "gzip" | "deflate" | "br"
@@ -498,13 +481,10 @@ function parseContentEncoding(value: string | null): RequestEncoding[] | null {
   const codings: RequestEncoding[] = []
   for (const part of value.split(",")) {
     const token = part.trim().toLowerCase()
-    if (token === "" || token === "identity") continue
+    if (!token || token === "identity") continue
     const coding = token === "x-gzip" ? "gzip" : token
-    if (coding === "gzip" || coding === "deflate" || coding === "br") {
-      codings.push(coding)
-    } else {
-      return null
-    }
+    if (coding !== "gzip" && coding !== "deflate" && coding !== "br") return null
+    codings.push(coding)
   }
   return codings
 }
@@ -547,7 +527,12 @@ async function decompressOne(
   const decompressor = new DecompressionStream(
     format as ConstructorParameters<typeof DecompressionStream>[0],
   ) as unknown as TransformStream<Uint8Array, Uint8Array>
-  return readLimited(new Response(bytes).body!.pipeThrough(decompressor), limit)
+  return readLimited(
+    new Response(bytes).body!.pipeThrough(decompressor),
+    limit,
+    (bytes) => bytes,
+    () => Promise.reject(new Error("failed to read decompressed body")),
+  )
 }
 
 const JSON_CONTENT_TYPE = { essence: "application/json" } as const
@@ -568,27 +553,21 @@ function parseContentType(contentType: string): {
   let i = semi + 1
   const length = contentType.length
   while (i < length) {
-    while (contentType[i] === " " || contentType[i] === "\t") i++
     const nameStart = i
     while (i < length && contentType[i] !== "=" && contentType[i] !== ";") i++
     const key = contentType.slice(nameStart, i).trim().toLowerCase()
-    if (i < length && contentType[i] === "=") {
+    if (contentType[i] === "=") {
       i++
       while (contentType[i] === " " || contentType[i] === "\t") i++
       let value: string
-      if (i < length && contentType[i] === '"') {
+      if (contentType[i] === '"') {
         i++
         value = ""
         while (i < length && contentType[i] !== '"') {
-          if (contentType[i] === "\\" && i + 1 < length) {
-            value += contentType[i + 1]
-            i += 2
-          } else {
-            value += contentType[i]
-            i++
-          }
+          if (contentType[i] === "\\" && i + 1 < length) i++
+          value += contentType[i++]
         }
-        if (contentType[i] === '"') i++
+        contentType[i] === '"' && i++
         while (i < length && contentType[i] !== ";") i++
       } else {
         const valueStart = i
@@ -598,7 +577,7 @@ function parseContentType(contentType: string): {
       if (key === "charset") charset = value
       else if (key === "boundary") boundary = value
     }
-    if (contentType[i] === ";") i++
+    contentType[i] === ";" && i++
   }
   return { essence, charset, boundary }
 }
@@ -636,8 +615,7 @@ function parseFormText(text: string): Record<string, string | string[]> {
   for (const [key, value] of new URLSearchParams(text)) {
     // hasOwn, not out[key] === undefined: out["__proto__"] would read
     // Object.prototype and the duplicate branch would assign to it.
-    const existing = Object.hasOwn(out, key) ? out[key] : undefined
-    if (existing === undefined) {
+    if (!Object.hasOwn(out, key)) {
       if (key === "__proto__") {
         // defineProperty so "__proto__" becomes an own property.
         Object.defineProperty(out, key, {
@@ -649,30 +627,28 @@ function parseFormText(text: string): Record<string, string | string[]> {
       } else {
         out[key] = value
       }
-    } else if (Array.isArray(existing)) {
-      existing.push(value)
+    } else if (Array.isArray(out[key])) {
+      ;(out[key] as string[]).push(value)
     } else {
-      out[key] = [existing, value]
+      out[key] = [out[key]!, value]
     }
   }
   return out
 }
 
-const decoders = new Map<string, TextDecoder>()
 const utf8Fatal = new TextDecoder("utf-8", { fatal: true })
 
 function decode(buffer: Uint8Array, label: string): string {
-  if (label === "utf-8") return utf8Fatal.decode(buffer)
-  let decoder = decoders.get(label)
-  if (!decoder) {
-    // The label is a client-supplied charset: unknown labels must throw
-    // here (the caller maps that to 400), so cast past the lib type that
-    // only lists known encodings.
-    const encoding = label as ConstructorParameters<typeof TextDecoder>[0]
-    decoder = new TextDecoder(encoding, { fatal: true })
-    if (decoders.size < 16) decoders.set(label, decoder)
-  }
-  return decoder.decode(buffer)
+  // The label is a client-supplied charset: unknown labels must throw here
+  // (the caller maps that to 400), so cast past the lib type that only lists
+  // known encodings.
+  return (
+    label === "utf-8"
+      ? utf8Fatal
+      : new TextDecoder(label as ConstructorParameters<typeof TextDecoder>[0], {
+          fatal: true,
+        })
+  ).decode(buffer)
 }
 
 function invalid() {
