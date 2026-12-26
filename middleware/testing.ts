@@ -64,6 +64,29 @@ type StoredCookie = {
 
 type CookieSetOptions = SetCookieOptions & { url?: string }
 
+const CLIENT_ROUTES_BRAND = Symbol.for("mushiki.routes")
+const NATIVE_GET_SET_COOKIE =
+  typeof (Headers.prototype as Headers & { getSetCookie?: unknown }).getSetCookie ===
+  "function"
+const SET_COOKIE_SPLIT_RE = /,(?=\s*[^;,=\s]+=)/
+
+function hasClientRoutesBrand(value: object): boolean {
+  return Boolean((value as any)[CLIENT_ROUTES_BRAND])
+}
+
+function readSetCookieHeaders(response: Response): string[] {
+  const headers = response.headers as Headers & { getSetCookie?: () => string[] }
+  if (NATIVE_GET_SET_COOKIE && headers instanceof Headers) {
+    return headers.getSetCookie()
+  }
+  if (typeof headers.getSetCookie === "function") {
+    return headers.getSetCookie()
+  }
+  const raw = headers.get("set-cookie")
+  if (!raw) return []
+  return raw.split(SET_COOKIE_SPLIT_RE)
+}
+
 function defaultCookiePath(pathname: string): string {
   if (!pathname.startsWith("/")) return "/"
   const last = pathname.lastIndexOf("/")
@@ -112,15 +135,7 @@ export class CookieJar {
   /** Parse and store all `Set-Cookie` headers from a response. */
   addFromResponse(response: Response, requestUrl: string): void {
     const url = safeUrl(requestUrl)
-    const headers = response.headers as Headers & { getSetCookie?: () => string[] }
-    const values =
-      typeof headers.getSetCookie === "function"
-        ? headers.getSetCookie()
-        : (() => {
-            const raw = response.headers.get("set-cookie")
-            if (!raw) return []
-            return raw.split(/,(?=\s*[^;,=\s]+=)/)
-          })()
+    const values = readSetCookieHeaders(response)
     for (const value of values) this.addSetCookie(value, url)
   }
 
@@ -448,19 +463,22 @@ export function createTestClient(
     ) {
       throw new TypeError("createTestClient routes must be an object")
     }
+    if (
+      maybeOptions === null ||
+      typeof maybeOptions !== "object" ||
+      Array.isArray(maybeOptions)
+    ) {
+      throw new TypeError("createTestClient options must be an object")
+    }
     options = maybeOptions
-  } else if (
-    optionsOrRoutes !== null &&
-    typeof optionsOrRoutes === "object" &&
-    !Array.isArray(optionsOrRoutes) &&
-    looksLikeRoutes(optionsOrRoutes)
-  ) {
+  } else if (optionsOrRoutes === undefined || optionsOrRoutes === null) {
+    options = {}
+  } else if (typeof optionsOrRoutes !== "object" || Array.isArray(optionsOrRoutes)) {
+    throw new TypeError("createTestClient options must be an object")
+  } else if (hasClientRoutesBrand(optionsOrRoutes) || looksLikeRoutes(optionsOrRoutes)) {
     options = {}
   } else {
-    options = (optionsOrRoutes as TestClientOptions | undefined) ?? {}
-  }
-  if (options === null || typeof options !== "object" || Array.isArray(options)) {
-    throw new TypeError("createTestClient options must be an object")
+    options = optionsOrRoutes as TestClientOptions
   }
   const jar = resolveJar(options.cookies)
   const maxHops = resolveRedirectLimit(options.followRedirects)

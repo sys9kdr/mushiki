@@ -21,6 +21,7 @@ import {
   type RenderStreamOptions,
   type SuspenseProps,
   type SyncNode,
+  type VoidHTMLAttributes,
 } from "../jsx/index.ts"
 import {
   Fragment as RuntimeFragment,
@@ -135,3 +136,44 @@ const badStyle = <div style={1} />
 const badProps = <Greeting name={1} />
 void badStyle
 void badProps
+
+// Intrinsic element attribute typing: void elements, raw HTML exclusivity, and
+// custom elements.
+const voidElementAttrs: VoidHTMLAttributes = { className: "x", "data-x": 1 }
+const voidElements = (
+  <>
+    <br />
+    <img src="/x.png" alt="x" />
+    <input disabled value="v" />
+    <hr className="sep" />
+  </>
+)
+const rawHtmlElement = <div dangerouslySetInnerHTML={{ __html: "<b>trusted</b>" }} />
+const childrenElement = <div className="box">text</div>
+const customElement = <my-widget data-x="1">child</my-widget>
+const customRawElement = <my-widget dangerouslySetInnerHTML={{ __html: "<b>x</b>" }} />
+void voidElementAttrs
+void voidElements
+void rawHtmlElement
+void childrenElement
+void customElement
+void customRawElement
+
+// @ts-expect-error void elements cannot have children
+const badVoidChildren = <br>child</br>
+// @ts-expect-error void elements cannot have raw HTML children
+const badVoidRawChild = <input>{raw("<b>x</b>")}</input>
+// @ts-expect-error void elements cannot use dangerouslySetInnerHTML
+const badVoidRaw = <img dangerouslySetInnerHTML={{ __html: "x" }} />
+// @ts-expect-error children and dangerouslySetInnerHTML are mutually exclusive
+const badRawAndChildren = <div dangerouslySetInnerHTML={{ __html: "x" }}>child</div>
+// @ts-expect-error dangerouslySetInnerHTML requires a string __html value
+const badRawShape = <div dangerouslySetInnerHTML={{ __html: 1 }} />
+// @ts-expect-error raw HTML branch still checks known attribute types
+const badRawStyle = <div dangerouslySetInnerHTML={{ __html: "x" }} style={1} />
+void badVoidChildren
+void badVoidRawChild
+void badVoidRaw
+void badRawAndChildren
+void badRawShape
+void badRawStyle

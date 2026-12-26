@@ -144,6 +144,21 @@ describe("mushiki/testing", () => {
     expect(deleted).toEqual({ deleted: "6" })
   })
 
+  test("uses the defineClientRoutes brand before route/options heuristics", async () => {
+    const app = makeApp()
+    const routes = defineClientRoutes({
+      cookies: { get: {} },
+      "/users/:id": { get: {}, delete: {} },
+    })
+    const client = createTestClient(app, routes)
+    expect(
+      await client.get("/users/:id", { params: { id: "3" }, parse: "json" }),
+    ).toEqual({ id: "3" })
+    expect(
+      await client.delete("/users/:id", { params: { id: "4" }, parse: "json" }),
+    ).toEqual({ deleted: "4" })
+  })
+
   test("accepts a custom fetch override and rejects non-app values", async () => {
     const app = makeApp()
     const seen: string[] = []

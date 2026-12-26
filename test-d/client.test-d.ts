@@ -379,6 +379,18 @@ void reusable
 const routesValue: ClientRoutes = routes
 void routesValue
 
+// defineClientRoutes preserves the exact literal route-map type while branding
+// it at runtime.
+const brandedInput = {
+  "/branded": { get: {} },
+} as const satisfies ClientRoutes
+const brandedRoutes = defineClientRoutes(brandedInput)
+type _BrandedRoutesPreserved = Expect<Equal<typeof brandedRoutes, typeof brandedInput>>
+const brandedClient = createClient(brandedRoutes, { baseUrl: "https://api.test" })
+void (await brandedClient.get("/branded"))
+const brandedTestClient = createTestClient(createApp(), brandedRoutes)
+void (await brandedTestClient.get("/branded"))
+
 // --- Response helpers and ClientError --------------------------------------
 
 const parsedWithHelper: { ok: boolean } = await parseResponse<{ ok: boolean }>(
