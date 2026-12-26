@@ -106,6 +106,7 @@ const SUBPATHS: Record<string, string> = {
   timeout: "timeout",
   validate: "validate",
   "validate-response": "validateResponse",
+  "validate-request": "validateRequest",
   derive: "derive",
   plugin: "definePlugin",
 }

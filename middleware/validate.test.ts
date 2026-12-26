@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, body, validate, type App, type StandardSchemaV1 } from "../index.ts"
+import {
+  body,
+  createApp,
+  validate,
+  validateResponse,
+  withJsonSchema,
+  type App,
+  type StandardSchemaV1,
+} from "../index.ts"
+import { getResponseValidationMeta, getValidationMeta } from "./route-meta.ts"
+import { getAttachedJsonSchema } from "./validate.ts"
+import { generateOpenApi } from "./openapi.ts"
+import { generateMcpTools } from "./mcp.ts"
 
 function objectSchema(fields: Record<string, (v: unknown) => boolean>): StandardSchemaV1<unknown, Record<string, unknown>> {
   return {
@@ -302,5 +314,136 @@ describe("validate", () => {
       const bad = await fetch(base + "/list?page=abc")
       expect(bad.status).toBe(400)
     })
+  })
+})
+
+describe("withJsonSchema", () => {
+  const jsonSchema = {
+    type: "object",
+    properties: { name: { type: "string" } },
+    required: ["name"],
+  }
+  const responseJsonSchema = {
+    type: "object",
+    properties: { id: { type: "number" } },
+  }
+  const responseSchema = objectSchema({ id: (v) => typeof v === "number" })
+
+  test("attaches metadata while preserving ~standard validate/version/vendor/types", () => {
+    const original: StandardSchemaV1<{ name: string }, { name: string }> = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (value) => ({ value: value as { name: string } }),
+        types: { input: {} as { name: string }, output: {} as { name: string } },
+      },
+    }
+    const attached = withJsonSchema(original, jsonSchema)
+    expect(attached).not.toBe(original)
+    expect(attached["~standard"]).toBe(original["~standard"])
+    expect(attached["~standard"].version).toBe(1)
+    expect(attached["~standard"].vendor).toBe("test")
+    expect(attached["~standard"].validate({ name: "alice" })).toEqual({
+      value: { name: "alice" },
+    })
+    expect(attached["~standard"].types).toBe(original["~standard"].types)
+    expect(getAttachedJsonSchema(attached)).toBe(jsonSchema)
+    expect(getAttachedJsonSchema(original)).toBeUndefined()
+
+    expect(() => withJsonSchema(null as any, jsonSchema)).toThrow(TypeError)
+    expect(() =>
+      withJsonSchema({ "~standard": { version: 2, vendor: "x", validate: () => ({ value: 1 }) } } as any, jsonSchema),
+    ).toThrow(TypeError)
+    expect(() => withJsonSchema(original, null as any)).toThrow(TypeError)
+    expect(() => withJsonSchema(original, [] as any)).toThrow(TypeError)
+    expect(() => withJsonSchema(original, "nope" as any)).toThrow(TypeError)
+    expect(() => withJsonSchema(original, true)).not.toThrow()
+  })
+
+  test("validate() reads attached metadata and explicit jsonSchema overrides it", () => {
+    const attached = withJsonSchema(userSchema, jsonSchema)
+    expect(getValidationMeta(validate(attached))?.jsonSchema).toBe(jsonSchema)
+    const override = { type: "string" }
+    expect(
+      getValidationMeta(validate(attached, { jsonSchema: override }))?.jsonSchema,
+    ).toBe(override)
+  })
+
+  test("validateResponse() reads attached metadata per status and explicit jsonSchema overrides it", () => {
+    const attached = withJsonSchema(userSchema, jsonSchema)
+    const single = validateResponse(attached)
+    expect(getResponseValidationMeta(single)?.jsonSchema).toEqual({
+      "200": jsonSchema,
+    })
+
+    const otherJson = { type: "array", items: { type: "string" } }
+    const other = withJsonSchema(responseSchema, otherJson)
+    const mapped = validateResponse({ 200: attached, "4xx": other })
+    expect(getResponseValidationMeta(mapped)?.jsonSchema).toEqual({
+      "200": jsonSchema,
+      "4xx": otherJson,
+    })
+
+    const override = { type: "string" }
+    expect(
+      getResponseValidationMeta(
+        validateResponse(attached, { jsonSchema: override }),
+      )?.jsonSchema,
+    ).toEqual({ "200": override })
+
+    const partialOverride = { type: "number" }
+    expect(
+      getResponseValidationMeta(
+        validateResponse(
+          { 200: attached, "4xx": other },
+          { jsonSchema: { 200: partialOverride } },
+        ),
+      )?.jsonSchema,
+    ).toEqual({ "200": partialOverride, "4xx": otherJson })
+  })
+
+  test("OpenAPI and MCP use attached JSON Schema metadata", async () => {
+    const attachedBody = withJsonSchema(userSchema, jsonSchema)
+    const attachedResponse = withJsonSchema(responseSchema, responseJsonSchema)
+    const app = createApp()
+      .use(body())
+      .post(
+        "/users",
+        validate(attachedBody, { responseSchema: attachedResponse }),
+        () => Response.json({ id: 1 }),
+      )
+    const document = generateOpenApi(app)
+    const operation = document.paths["/users"]!.post!
+    expect(operation.requestBody?.content["application/json"]?.schema).toEqual(
+      jsonSchema,
+    )
+    expect(operation.responses["200"]?.content?.["application/json"]?.schema).toEqual(
+      responseJsonSchema,
+    )
+    const tools = generateMcpTools(app)
+    expect(tools[0]?.inputSchema.properties?.name).toEqual({ type: "string" })
+    expect(tools[0]?.outputSchema).toEqual(responseJsonSchema)
+
+    const responseApp = createApp().get(
+      "/response",
+      validateResponse(attachedResponse),
+      () => Response.json({ id: 1 }),
+    )
+    const responseDocument = generateOpenApi(responseApp)
+    expect(
+      responseDocument.paths["/response"]!.get!.responses["200"]?.content?.[
+        "application/json"
+      ]?.schema,
+    ).toEqual(responseJsonSchema)
+    expect(generateMcpTools(responseApp)[0]?.outputSchema).toEqual(
+      responseJsonSchema,
+    )
+
+    const res = await app.request("/users", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "alice", age: 30 }),
+    })
+    expect(res.status).toBe(200)
   })
 })

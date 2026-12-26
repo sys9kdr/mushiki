@@ -4534,7 +4534,7 @@ export type {
 } from "./middleware/body.ts"
 export { logger } from "./middleware/logger.ts"
 export type { LogEntry, LoggerOptions, LoggerState } from "./middleware/logger.ts"
-export { validate } from "./middleware/validate.ts"
+export { validate, withJsonSchema } from "./middleware/validate.ts"
 export type {
   OutputOf,
   StandardIssue,
@@ -4555,6 +4555,17 @@ export type {
   ValidateResponseOptions,
   ValidateResponseParse,
 } from "./middleware/validate-response.ts"
+export { validateRequest } from "./middleware/validate-request.ts"
+export type {
+  ValidateRequestBodyOption,
+  ValidateRequestMiddleware,
+  ValidateRequestOptions,
+  ValidateRequestResponse,
+  ValidateRequestResponseMap,
+  ValidateRequestResponseStatus,
+  ValidateRequestSource,
+  ValidateRequestState,
+} from "./middleware/validate-request.ts"
 export { derive } from "./middleware/derive.ts"
 export type { DeriveCallback } from "./middleware/derive.ts"
 export { accepts, parseAccept } from "./middleware/accepts.ts"
