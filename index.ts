@@ -3990,6 +3990,10 @@ function invokeRouteValue(
 }
 
 
+type HeadRead = { done: boolean; value?: Uint8Array }
+
+const MAX_HEAD_SETTLE_STEPS = 8
+
 /**
  * Bun strips HEAD response bodies on the wire while preserving headers,
  * including a `content-length` describing the body a GET would have sent.
@@ -3999,27 +4003,37 @@ async function stripHeadBody(response: Response): Promise<Response> {
   if (!(response instanceof Response) || response.body === null) return response
   const headers = new Headers(response.headers)
   if (!headers.has("content-length")) {
-    // Read only a synchronously available body. Buffered Responses finish in
-    // microtasks; a live stream stays pending, so cancel it and omit the
-    // length instead of hanging the HEAD request forever.
     const reader = response.body.getReader()
     let total = 0
     let complete = false
+    let settleSteps = 0
     try {
       while (true) {
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const timeout = new Promise<"timeout">((resolve) => {
-          timer = setTimeout(() => resolve("timeout"), 0)
-        })
-        const result = await Promise.race([reader.read(), timeout])
-        clearTimeout(timer!)
-        if (result === "timeout") break
+        const pending = reader.read()
+        let result = Bun.peek(pending) as HeadRead | Promise<HeadRead>
+        if (result instanceof Promise) {
+          // No synchronously available bytes: a live stream. Buffered
+          // Responses can deliver chunks synchronously and close on a later
+          // microtask, so give those a bounded number of microtask settles.
+          if (total === 0 || settleSteps >= MAX_HEAD_SETTLE_STEPS) {
+            pending.catch(() => {})
+            break
+          }
+          settleSteps++
+          await Promise.resolve()
+          await Promise.resolve()
+          result = Bun.peek(pending) as HeadRead | Promise<HeadRead>
+          if (result instanceof Promise) {
+            pending.catch(() => {})
+            break
+          }
+        }
         if (result.done) {
           complete = true
           headers.set("content-length", String(total))
           break
         }
-        total += result.value.byteLength
+        total += result.value!.byteLength
       }
     } finally {
       if (!complete) {

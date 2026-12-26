@@ -46,6 +46,58 @@ describe("cookie", () => {
     })
   })
 
+  test("parses cookies lazily on first access and caches the parsed map", async () => {
+    let cookieReads = 0
+    const headers = {
+      get(name: string) {
+        if (name !== "cookie") return null
+        cookieReads++
+        return "session=abc; theme=dark"
+      },
+    }
+    const ctx: any = { req: { headers }, params: {}, state: {} }
+    const res = await cookie()(ctx, () => new Response("ok"))
+    expect(res.status).toBe(200)
+    expect(cookieReads).toBe(0)
+    expect(Object.keys(ctx.state)).toContain("cookies")
+    expect(cookieReads).toBe(0)
+
+    expect(ctx.state.cookies).toEqual({ session: "abc", theme: "dark" })
+    expect(cookieReads).toBe(1)
+    expect(ctx.state.cookies.session).toBe("abc")
+    expect(cookieReads).toBe(1)
+  })
+
+  test("lazy cookies stay enumerable and support overwrite, spread, and repeated cookie()", async () => {
+    let cookieReads = 0
+    const headers = {
+      get(name: string) {
+        if (name !== "cookie") return null
+        cookieReads++
+        return "a=1"
+      },
+    }
+    const state: any = {}
+    const ctx: any = { req: { headers }, params: {}, state }
+    await cookie()(ctx, () => new Response("ok"))
+    expect(Object.getOwnPropertyDescriptor(state, "cookies")?.enumerable).toBe(true)
+    const spread = { ...state }
+    expect(cookieReads).toBe(1)
+    expect(spread.cookies.a).toBe("1")
+
+    state.cookies = { custom: "yes" }
+    expect(state.cookies).toEqual({ custom: "yes" })
+    expect(cookieReads).toBe(1)
+
+    const state2: any = { cookies: { stale: "yes" } }
+    const ctx2: any = { req: { headers }, params: {}, state: state2 }
+    await cookie()(ctx2, () => new Response("ok"))
+    state2.cookies = { assigned: "before-read" }
+    expect(state2.cookies).toEqual({ assigned: "before-read" })
+    await cookie()(ctx2, () => new Response("ok"))
+    expect(state2.cookies.a).toBe("1")
+  })
+
   test("setCookie appends a set-cookie header", async () => {
     const app = createApp().get("/", (_ctx) => {
       const res = new Response("ok")
