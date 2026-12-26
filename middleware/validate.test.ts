@@ -40,6 +40,14 @@ const userSchema = objectSchema({
   age: (v) => typeof v === "number" && v > 0,
 })
 
+function customThenable<T>(value: T): Promise<T> {
+  return {
+    then(onFulfilled?: ((value: T) => unknown) | null) {
+      return Promise.resolve(onFulfilled ? onFulfilled(value) : value)
+    },
+  } as unknown as Promise<T>
+}
+
 async function withApp<State>(app: App<State>, fn: (base: string) => Promise<void>) {
   const server = Bun.serve({ port: 0, ...app.toBun() })
   try {
@@ -315,6 +323,58 @@ describe("validate", () => {
       expect(bad.status).toBe(400)
     })
   })
+
+  test("thenable schema results and onError responses resolve like promises", async () => {
+    const thenableSchema: StandardSchemaV1<unknown, { name: string }> = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (value) =>
+          customThenable({
+            value: { name: (value as { name: string }).name },
+          }),
+      },
+    }
+    const app = createApp<{ body?: { name: string } }>()
+      .use(body())
+      .post(
+        "/thenable",
+        validate(thenableSchema),
+        ({ state }) => Response.json(state.body),
+      )
+    const ok = await app.request("/thenable", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "alice" }),
+    })
+    expect(ok.status).toBe(200)
+    expect(await ok.json()).toEqual({ name: "alice" })
+
+    const seen: unknown[] = []
+    const failingSchema: StandardSchemaV1 = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: () => customThenable({ issues: [{ message: "bad" }] }),
+      },
+    }
+    const failed = createApp().post(
+      "/fail",
+      validate(failingSchema, {
+        onError: (issues) => {
+          seen.push(issues)
+          return customThenable(
+            Response.json({ custom: true }, { status: 422 }),
+          )
+        },
+      }),
+      () => new Response("ok"),
+    )
+    const failRes = await failed.request("/fail", { method: "POST" })
+    expect(failRes.status).toBe(422)
+    expect(await failRes.json()).toEqual({ custom: true })
+    expect(seen).toEqual([[{ message: "bad" }]])
+  })
 })
 
 describe("withJsonSchema", () => {
@@ -358,6 +418,77 @@ describe("withJsonSchema", () => {
     expect(() => withJsonSchema(original, [] as any)).toThrow(TypeError)
     expect(() => withJsonSchema(original, "nope" as any)).toThrow(TypeError)
     expect(() => withJsonSchema(original, true)).not.toThrow()
+  })
+
+  test("preserves class instances, getters, and non-enumerable descriptors", async () => {
+    const standard = {
+      version: 1 as const,
+      vendor: "class",
+      validate: (value: unknown) => ({ value: value as { id: number } }),
+      types: { input: {} as unknown, output: {} as { id: number } },
+    }
+    class ClassSchema {
+      get "~standard"() {
+        return standard
+      }
+    }
+    const instance = new ClassSchema()
+    const attachedClass = withJsonSchema(instance, jsonSchema)
+    expect(attachedClass).not.toBe(instance)
+    expect(attachedClass).toBeInstanceOf(ClassSchema)
+    expect(Object.getPrototypeOf(attachedClass)).toBe(ClassSchema.prototype)
+    expect(attachedClass["~standard"]).toBe(standard)
+    expect(getAttachedJsonSchema(attachedClass)).toBe(jsonSchema)
+    expect(getAttachedJsonSchema(instance)).toBeUndefined()
+    const reattached = withJsonSchema(attachedClass, { type: "string" })
+    expect(getAttachedJsonSchema(reattached)).toEqual({ type: "string" })
+    expect(getAttachedJsonSchema(attachedClass)).toBe(jsonSchema)
+
+    const getter = () => standard
+    const getterSchema = Object.defineProperty({}, "~standard", {
+      get: getter,
+      enumerable: true,
+      configurable: true,
+    }) as StandardSchemaV1
+    const attachedGetter = withJsonSchema(getterSchema, jsonSchema)
+    expect(Object.getOwnPropertyDescriptor(attachedGetter, "~standard")?.get).toBe(
+      getter,
+    )
+    expect(attachedGetter["~standard"]).toBe(standard)
+    expect(getAttachedJsonSchema(attachedGetter)).toBe(jsonSchema)
+    expect(getAttachedJsonSchema(getterSchema)).toBeUndefined()
+
+    const nonEnumerable: Record<PropertyKey, unknown> = {}
+    Object.defineProperty(nonEnumerable, "~standard", {
+      value: standard,
+      enumerable: false,
+      configurable: true,
+    })
+    const attachedNonEnumerable = withJsonSchema(
+      nonEnumerable as unknown as StandardSchemaV1,
+      jsonSchema,
+    )
+    expect(attachedNonEnumerable["~standard"]).toBe(standard)
+    expect(
+      Object.getOwnPropertyDescriptor(attachedNonEnumerable, "~standard")
+        ?.enumerable,
+    ).toBe(false)
+    expect(getAttachedJsonSchema(attachedNonEnumerable)).toBe(jsonSchema)
+    expect(getValidationMeta(validate(attachedNonEnumerable))?.jsonSchema).toBe(
+      jsonSchema,
+    )
+    const res = await createApp()
+      .use(body())
+      .post("/class-schema", validate(attachedNonEnumerable), ({ state }) =>
+        Response.json(state.body),
+      )
+      .request("/class-schema", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: 7 }),
+      })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ id: 7 })
   })
 
   test("validate() reads attached metadata and explicit jsonSchema overrides it", () => {

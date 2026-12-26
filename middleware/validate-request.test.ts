@@ -447,6 +447,44 @@ describe("validateRequest", () => {
     ).toEqual(responseJson)
   })
 
+  test("single JSON Schema with top-level default keyword stays a single schema", () => {
+    const responseJson = { type: "string", default: "x" }
+    const middleware = validateRequest({ response: responseJson })
+    const meta = getResponseValidationMeta(middleware)!
+    expect(meta.jsonSchema).toEqual({ "200": responseJson })
+    expect(Object.keys(meta.responses)).toEqual(["200"])
+    const placeholder = meta.responses["200"]!
+    expect(placeholder).not.toBe(responseJson)
+    expect(placeholder["~standard"].version).toBe(1)
+    expect(typeof placeholder["~standard"].validate).toBe("function")
+    expect(() => placeholder["~standard"].validate("x")).not.toThrow()
+    expect(() => validateRequest({ response: { default: "fallback" } })).not.toThrow()
+
+    const app = createApp().get(
+      "/json-default",
+      middleware,
+      () => new Response("x", { headers: { "content-type": "text/plain" } }),
+    )
+    const document = generateOpenApi(app)
+    expect(
+      document.paths["/json-default"]!.get!.responses["200"]?.content?.[
+        "application/json"
+      ]?.schema,
+    ).toEqual(responseJson)
+    expect(generateMcpTools(app)[0]?.outputSchema).toEqual(responseJson)
+  })
+
+  test("validates limit, raw, verify, and onError eagerly even without body", () => {
+    for (const limit of [-1, Number.NaN, "5" as any]) {
+      expect(() => validateRequest({ limit })).toThrow(TypeError)
+      expect(() => validateRequest({ query: pageSchema, limit })).toThrow(TypeError)
+    }
+    expect(() => validateRequest({ raw: "yes" as any })).toThrow(TypeError)
+    expect(() => validateRequest({ verify: "nope" as any })).toThrow(TypeError)
+    expect(() => validateRequest({ onError: "nope" as any })).toThrow(TypeError)
+    expect(() => validateRequest({ limit: 10, raw: true, verify: () => true })).not.toThrow()
+  })
+
   test("response-only middleware attaches response metadata through existing paths", () => {
     const responseSchema = objectSchema({ name: (v) => typeof v === "string" })
     const responseJson = {
@@ -487,6 +525,18 @@ describe("validateRequest", () => {
       generateMcpTools(app).find((tool) => tool.name === "getJsonOnly")
         ?.outputSchema,
     ).toEqual(responseJson)
+  })
+
+  test("response maps ignore explicit undefined values", () => {
+    const middleware = validateRequest({
+      response: { 200: userSchema, 201: undefined },
+    })
+    expect(getResponseValidationMeta(middleware)?.responses).toEqual({
+      "200": userSchema,
+    })
+    expect(() =>
+      validateRequest({ response: { 200: undefined } }),
+    ).toThrow(TypeError)
   })
 
   test("empty options passes through and exposes metadata helpers", async () => {

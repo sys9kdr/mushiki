@@ -33,6 +33,14 @@ const userSchema = schema<{ name: string }>((value) => {
   return { value: { name: record.name } }
 })
 
+function customThenable<T>(value: T): Promise<T> {
+  return {
+    then(onFulfilled?: ((value: T) => unknown) | null) {
+      return Promise.resolve(onFulfilled ? onFulfilled(value) : value)
+    },
+  } as unknown as Promise<T>
+}
+
 async function invoke(
   middleware: Middleware,
   response: Response,
@@ -156,7 +164,7 @@ describe("validateResponse", () => {
       )
       .get(
         "/default",
-        validateResponse({ DEFAULT: userSchema } as any),
+        validateResponse({ DEFAULT: userSchema }),
         () => Response.json({ name: "fallback" }, { status: 400 }),
       )
     expect(await (await app.request("/class")).json()).toEqual({ name: "created" })
@@ -498,7 +506,7 @@ describe("validateResponse", () => {
       ),
     ).toThrow(TypeError)
     expect(() =>
-      validateResponse({ "2xx": userSchema }, { jsonSchema: { "6xx": {} } as any }),
+      validateResponse({ "2xx": userSchema }, { jsonSchema: { "6xx": {} } }),
     ).toThrow(TypeError)
     expect(() =>
       validateResponse({ "2xx": userSchema }, { jsonSchema: { "404": {} } }),
@@ -537,7 +545,7 @@ describe("validateResponse", () => {
 
     const upperDefault = validateResponse(
       { default: userSchema },
-      { jsonSchemaByStatus: { DEFAULT: { type: "object" } } as any },
+      { jsonSchemaByStatus: { DEFAULT: { type: "object" } } },
     )
     expect(getResponseValidationMeta(upperDefault)?.jsonSchema).toEqual({
       default: { type: "object" },
@@ -588,7 +596,7 @@ describe("validateResponse", () => {
     expect(() => validateResponse(userSchema, { jsonSchemaByStatus: [] as any })).toThrow(TypeError)
     expect(() => validateResponse(userSchema, { jsonSchemaByStatus: true as any })).toThrow(TypeError)
     expect(() => validateResponse(userSchema, { jsonSchemaByStatus: "nope" as any })).toThrow(TypeError)
-    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: {} as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: {} })).toThrow(TypeError)
     expect(() => validateResponse(userSchema, { jsonSchemaByStatus: { abc: true } as any })).toThrow(TypeError)
     expect(() => validateResponse(userSchema, { jsonSchemaByStatus: { "6xx": true } as any })).toThrow(TypeError)
     expect(() => validateResponse(userSchema, { jsonSchemaByStatus: { 200: null as any } })).toThrow(TypeError)
@@ -597,7 +605,7 @@ describe("validateResponse", () => {
     expect(() =>
       validateResponse(
         { "2xx": userSchema },
-        { jsonSchemaByStatus: { "2xx": true, "2XX": false } as any },
+        { jsonSchemaByStatus: { "2xx": true, "2XX": false } },
       ),
     ).toThrow(TypeError)
     expect(() =>
@@ -606,6 +614,109 @@ describe("validateResponse", () => {
         jsonSchemaByStatus: { 200: true },
       }),
     ).toThrow(TypeError)
+  })
+
+  test("string status keys, mixed-case selectors, and explicit undefined values", async () => {
+    const stringKeys = validateResponse({
+      "200": userSchema,
+      "2xX": userSchema,
+      dEfAuLt: userSchema,
+    })
+    expect(getResponseValidationMeta(stringKeys)?.responses).toEqual({
+      "200": userSchema,
+      "2xx": userSchema,
+      default: userSchema,
+    })
+    const stringKeyRes = await invoke(
+      validateResponse({ "200": userSchema }),
+      Response.json({ name: "alice" }),
+    )
+    expect(await stringKeyRes.json()).toEqual({ name: "alice" })
+
+    const withUndefined = validateResponse({
+      200: userSchema,
+      201: undefined,
+      "2XX": undefined,
+    })
+    expect(Object.keys(getResponseValidationMeta(withUndefined)?.responses ?? {})).toEqual([
+      "200",
+    ])
+    expect(() => validateResponse({ 200: undefined })).toThrow(TypeError)
+
+    const jsonWithUndefined = validateResponse(
+      { 200: userSchema, "4xx": userSchema },
+      {
+        jsonSchemaByStatus: {
+          200: { type: "object" },
+          "4XX": undefined,
+        },
+      },
+    )
+    expect(getResponseValidationMeta(jsonWithUndefined)?.jsonSchema).toEqual({
+      "200": { type: "object" },
+    })
+    expect(() =>
+      validateResponse(userSchema, {
+        jsonSchemaByStatus: { 200: undefined },
+      }),
+    ).toThrow(TypeError)
+    expect(() =>
+      validateResponse(userSchema, {
+        jsonSchemaByStatus: { 200: undefined, 201: undefined },
+      }),
+    ).toThrow(TypeError)
+
+    const legacyWithUndefined = validateResponse(
+      { 200: userSchema, 201: userSchema },
+      { jsonSchema: { 200: { type: "string" }, 201: undefined } },
+    )
+    expect(getResponseValidationMeta(legacyWithUndefined)?.jsonSchema).toEqual({
+      "200": { type: "string" },
+    })
+    expect(() =>
+      validateResponse(userSchema, { jsonSchema: { 200: undefined } }),
+    ).toThrow(TypeError)
+
+    const defaultOnly = validateResponse(
+      { 200: userSchema, "4xx": userSchema },
+      { jsonSchema: { default: "fallback" } },
+    )
+    expect(getResponseValidationMeta(defaultOnly)?.jsonSchema).toEqual({
+      "200": { default: "fallback" },
+      "4xx": { default: "fallback" },
+    })
+  })
+
+  test("thenable schema results, middleware results, and onError responses resolve", async () => {
+    const thenableSchema = schema<{ name: string }>(() =>
+      customThenable({ value: { name: "alice" } }),
+    )
+    const validated = await invoke(
+      validateResponse(thenableSchema),
+      Response.json({ name: "ignored" }),
+    )
+    expect(await validated.json()).toEqual({ name: "alice" })
+
+    const middleware = validateResponse(userSchema)
+    const ctx = testContext({
+      req: new Request("http://test.local/"),
+    })
+    const fromThenableNext = await middleware(ctx, (() =>
+      customThenable(Response.json({ name: "bob" }))) as any)
+    expect(await fromThenableNext.json()).toEqual({ name: "bob" })
+
+    const failingSchema = schema(() =>
+      customThenable({ issues: [{ message: "bad" }] }),
+    )
+    const customError = await invoke(
+      validateResponse(failingSchema, {
+        onError: () =>
+          customThenable(new Response("custom", { status: 503 })),
+      }),
+      Response.json({ name: "alice" }),
+    )
+    expect(customError.status).toBe(503)
+    expect(await customError.text()).toBe("custom")
   })
 
   test("jsonSchemaByStatus metadata flows to OpenAPI and MCP output", () => {

@@ -17,7 +17,8 @@ import {
 import {
   isResponseStatusKey,
   validateResponse,
-  type ResponseStatusClass,
+  type ResponseValidationMap,
+  type ResponseValidationSelector,
 } from "./validate-response.ts"
 import {
   isJsonSchema,
@@ -33,16 +34,85 @@ export type ValidateRequestSource = ValidationSource
 
 export type ValidateRequestBodyOption = StandardSchemaV1
 
-export type ValidateRequestResponseStatus = number | ResponseStatusClass
+export type ValidateRequestResponseStatus = ResponseValidationSelector
 
 export type ValidateRequestResponseMap = Partial<
-  Record<ValidateRequestResponseStatus, StandardSchemaV1>
+  Record<Exclude<ValidateRequestResponseStatus, number>, StandardSchemaV1>
 >
+
+type NonDefaultStatusSelector<S extends string> = S extends string
+  ? Lowercase<S> extends "default"
+    ? never
+    : S
+  : never
+
+type ForbiddenJsonSchemaKey = NonDefaultStatusSelector<
+  Extract<ValidateRequestResponseStatus, string>
+>
+
+type ValidateRequestJsonSchemaObject = Record<string, unknown> & {
+  [K in ForbiddenJsonSchemaKey]?: never
+} & { [key: `${number}`]: never }
 
 export type ValidateRequestResponse =
   | StandardSchemaV1
-  | JsonSchema
+  | boolean
+  | ValidateRequestJsonSchemaObject
   | ValidateRequestResponseMap
+
+type AllValuesStandardSchema<R> = false extends {
+  [K in keyof R]: R[K] extends StandardSchemaV1 | undefined ? true : false
+}[keyof R]
+  ? false
+  : true
+
+type HasNonDefaultSelectorKey<R> = true extends {
+  [K in keyof R]: K extends string
+    ? Lowercase<K> extends "default"
+      ? false
+      : true
+    : true
+}[keyof R]
+  ? true
+  : false
+
+type AllKeysStatusSelectors<R> = [
+  Exclude<keyof R, ValidateRequestResponseStatus>,
+] extends [never]
+  ? true
+  : false
+
+type CheckValidateRequestResponse<R> = R extends undefined
+  ? R
+  : R extends StandardSchemaV1
+    ? R
+    : R extends boolean
+      ? R
+      : R extends readonly unknown[]
+        ? never
+        : R extends object
+          ? [keyof R] extends [never]
+            ? R
+            : AllKeysStatusSelectors<R> extends true
+              ? HasNonDefaultSelectorKey<R> extends true
+                ? AllValuesStandardSchema<R> extends true
+                  ? R
+                  : never
+                : AllValuesStandardSchema<R> extends true
+                  ? R
+                  : R extends ValidateRequestJsonSchemaObject
+                    ? R
+                    : never
+              : AllValuesStandardSchema<R> extends true
+                ? never
+                : R extends ValidateRequestJsonSchemaObject
+                  ? R
+                  : never
+          : never
+
+type ValidateRequestResponseCheck<O> = "response" extends keyof O
+  ? { response?: CheckValidateRequestResponse<O["response"]> }
+  : {}
 
 export type ValidateRequestOptions = {
   params?: StandardSchemaV1
@@ -90,9 +160,11 @@ type ValidateRequestSourcesState<O> = {
     : ValidateRequestStateMap[K]]?: OutputOf<SourceSchemaOf<O, K>>
 }
 
-type HasRawBody<O> = "raw" extends keyof O
-  ? [true] extends [O["raw"]]
-    ? true
+type HasRawBody<O> = "body" extends keyof O
+  ? "raw" extends keyof O
+    ? [true] extends [O["raw"]]
+      ? true
+      : false
     : false
   : false
 
@@ -156,6 +228,40 @@ export type ValidateRequestMiddleware<
     }
 
 const SOURCES = ["params", "query", "headers", "cookie"] as const
+const JSON_SCHEMA_RESPONSE_SCHEMA: StandardSchemaV1 = {
+  "~standard": {
+    version: 1,
+    vendor: "mushiki",
+    validate: () => ({
+      issues: [{ message: "Documentation-only JSON Schema response" }],
+    }),
+  },
+}
+
+function singleJsonSchemaResponse(
+  jsonSchema: JsonSchema,
+): ResponseValidationMetadata {
+  return {
+    responses: { "200": JSON_SCHEMA_RESPONSE_SCHEMA },
+    jsonSchema: { "200": jsonSchema },
+    parse: "auto",
+    maxSize: 1024 * 1024,
+  }
+}
+
+function isResponseMapShape(response: Record<string, unknown>): boolean {
+  const rawEntries = Object.entries(response)
+  if (!rawEntries.length) return false
+  const entries = rawEntries.filter(([, value]) => value !== undefined)
+  if (entries.length > 0 && entries.every(([, value]) => isStandardSchema(value))) {
+    return true
+  }
+  return (
+    rawEntries.every(([key]) => isResponseStatusKey(key)) &&
+    rawEntries.some(([key]) => key.toLowerCase() !== "default")
+  )
+}
+
 /**
  * Validate multiple request sources with Standard Schema V1 in one middleware.
  *
@@ -169,7 +275,7 @@ const SOURCES = ["params", "query", "headers", "cookie"] as const
  * documentation-only.
  */
 export function validateRequest<const O extends ValidateRequestOptions>(
-  options: O,
+  options: O & ValidateRequestResponseCheck<O>,
 ): ValidateRequestMiddleware<O> {
   if (options === null || typeof options !== "object" || Array.isArray(options)) {
     throw new TypeError("bad options")
@@ -178,6 +284,22 @@ export function validateRequest<const O extends ValidateRequestOptions>(
   const steps: Middleware<any>[] = []
   const validationList: ValidationMetadata[] = []
   const onError = options.onError
+  if (onError !== undefined && typeof onError !== "function") {
+    throw new TypeError("bad onError")
+  }
+  const { limit, raw, verify } = options
+  if (
+    limit !== undefined &&
+    (typeof limit !== "number" || Number.isNaN(limit) || limit < 0)
+  ) {
+    throw new TypeError("bad limit")
+  }
+  if (raw !== undefined && typeof raw !== "boolean") {
+    throw new TypeError("bad raw")
+  }
+  if (verify !== undefined && typeof verify !== "function") {
+    throw new TypeError("bad verify")
+  }
 
   for (const source of SOURCES) {
     const schema = options[source]
@@ -199,9 +321,9 @@ export function validateRequest<const O extends ValidateRequestOptions>(
     })
     validationList.push(getValidationMeta(bodyValidate)!)
     const parserOptions: BodyParserOptions = {
-      limit: options.limit,
-      raw: options.raw,
-      verify: options.verify,
+      limit,
+      raw,
+      verify,
     }
     steps.push(body(parserOptions), bodyValidate)
   }
@@ -211,24 +333,16 @@ export function validateRequest<const O extends ValidateRequestOptions>(
     const response = options.response
     if (isStandardSchema(response)) {
       responseValidation = getResponseValidationMeta(validateResponse(response))!
+    } else if (typeof response === "boolean") {
+      responseValidation = singleJsonSchemaResponse(response)
     } else if (!isJsonSchema(response)) {
       throw new TypeError("bad response")
-    } else if (
-      typeof response === "boolean" ||
-      !(
-        Object.keys(response).length > 0 &&
-        (Object.keys(response).some((key) => isResponseStatusKey(key)) ||
-          Object.values(response).every((value) => isStandardSchema(value)))
-      )
-    ) {
-      responseValidation = {
-        responses: { "200": response as unknown as StandardSchemaV1 },
-        jsonSchema: { "200": response },
-        parse: "auto",
-        maxSize: 1024 * 1024,
-      }
+    } else if (isResponseMapShape(response as Record<string, unknown>)) {
+      responseValidation = getResponseValidationMeta(
+        validateResponse(response as unknown as ResponseValidationMap),
+      )!
     } else {
-      responseValidation = getResponseValidationMeta(validateResponse(response as any))!
+      responseValidation = singleJsonSchemaResponse(response)
     }
   }
 

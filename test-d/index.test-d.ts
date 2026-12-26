@@ -1695,18 +1695,43 @@ const requestOptions: ValidateRequestOptions = {
   body: typedSchema,
   limit: 1024,
   raw: true,
-  response: { 200: typedSchema, 404: { type: "object" } },
+  response: { 200: typedSchema, 404: withJsonSchema(typedSchema, { type: "object" }) },
   onError: () => new Response(null, { status: 400 }),
 }
 void requestOptions
 const requestBodyOption: ValidateRequestBodyOption = typedSchema
 const requestResponse: ValidateRequestResponse = { 200: typedSchema }
-const requestResponseMap: ValidateRequestResponseMap = { 200: typedSchema }
+const requestResponseMap: ValidateRequestResponseMap = {
+  200: typedSchema,
+  "201": typedSchema,
+  "2XX": typedSchema,
+  DEFAULT: typedSchema,
+}
+const requestResponseStringMap: ValidateRequestResponseMap = {
+  "200": typedSchema,
+}
+const requestResponseMapWithUndefined: ValidateRequestResponseMap = {
+  200: typedSchema,
+  201: undefined,
+}
+const requestResponseJsonDefault: ValidateRequestResponse = {
+  type: "string",
+  default: "x",
+}
 const requestSource: ValidateRequestSource = "cookie"
 void requestBodyOption
 void requestResponse
 void requestResponseMap
+void requestResponseStringMap
+void requestResponseMapWithUndefined
+void requestResponseJsonDefault
 void requestSource
+// @ts-expect-error validateRequest response map keys must be valid selectors
+const badRequestResponseKey: ValidateRequestResponse = { 99: typedSchema }
+// @ts-expect-error validateRequest response map values must be Standard Schema
+const badRequestResponseValue: ValidateRequestResponse = { 200: "nope" }
+void badRequestResponseKey
+void badRequestResponseValue
 
 const requestResponseApp = createApp().post(
   "/request-response",
@@ -1723,7 +1748,7 @@ const requestResponseMapApp = createApp().post(
   "/request-response-map",
   validateRequest({
     body: typedSchema,
-    response: { 200: typedSchema, 404: { type: "object" } },
+    response: { 200: typedSchema, 404: typedSchema },
   }),
   () => new Response("ok"),
 )
@@ -1738,6 +1763,22 @@ const requestResponseJsonApp = createApp().post(
   validateRequest({ body: typedSchema, response: { type: "object" } }),
   () => new Response("ok"),
 )
+const requestResponseJsonDefaultApp = createApp().post(
+  "/request-response-json-default",
+  validateRequest({ body: typedSchema, response: { type: "string", default: "x" } }),
+  () => new Response("ok"),
+)
+void requestResponseJsonDefaultApp
+const requestRawOnly = validateRequest({ raw: true })
+type _RequestRawOnly = Expect<Equal<typeof requestRawOnly, Middleware<{}>>>
+const requestQueryRaw = validateRequest({ query: typedSchema, raw: true })
+type _RequestQueryRaw = Expect<
+  Equal<typeof requestQueryRaw, Middleware<{ query?: { name: string } }>>
+>
+const rawOnlyState: ValidateRequestState<{ raw: true }> = {}
+// @ts-expect-error rawBody requires a body option
+rawOnlyState.rawBody
+
 type RequestResponseJsonRoutes = RoutesOf<typeof requestResponseJsonApp>
 type RequestResponseJsonSchema =
   RequestResponseJsonRoutes["/request-response-json"]["post"]["response"]
@@ -1771,6 +1812,12 @@ validateRequest({ query: "nope" })
 validateRequest({ body: { schema: "nope" } })
 // @ts-expect-error validateRequest response must be a schema, JSON Schema, or status map
 validateRequest({ response: 123 })
+// @ts-expect-error validateRequest response map keys must be valid selectors
+validateRequest({ response: { 99: typedSchema } })
+// @ts-expect-error validateRequest response map values must be Standard Schema
+validateRequest({ response: { 200: "nope" } })
+// @ts-expect-error validateRequest response map values must be Standard Schema
+validateRequest({ response: { "200": "nope" } })
 
 
 // --- response validation and derive ----------------------------------------
@@ -1795,8 +1842,12 @@ const responseValidateOptions: ValidateResponseOptions = {
 const responseParse: ValidateResponseParse = "auto"
 const responseStatusClass: ResponseStatusClass = "2xx"
 const responseSelector: ResponseValidationSelector = 201
+const responseSelectorString: ResponseValidationSelector = "201"
 const responseSelectorUpperClass: ResponseValidationSelector = "2XX"
+const responseSelectorMixedClass: ResponseValidationSelector = "2xX"
 const responseSelectorDefault: ResponseValidationSelector = "default"
+const responseSelectorDefaultUpper: ResponseValidationSelector = "DEFAULT"
+const responseSelectorDefaultMixed: ResponseValidationSelector = "dEfAuLt"
 const arbitraryStatus: number = 200
 // @ts-expect-error exact response status codes must be 100-599
 const responseSelectorTooLow: ResponseValidationSelector = 99
@@ -1811,6 +1862,15 @@ const responseMap: ResponseValidationMap = {
   "2xx": typedSchema,
   default: typedSchema,
 }
+const responseStringMap: ResponseValidationMap = {
+  "200": typedSchema,
+  "2XX": typedSchema,
+  DEFAULT: typedSchema,
+}
+const responseMapWithUndefined: ResponseValidationMap = {
+  200: typedSchema,
+  201: undefined,
+}
 // @ts-expect-error response map status codes must be 100-599
 const invalidResponseMap: ResponseValidationMap = { 600: typedSchema }
 const responseJsonSchemaMap: ResponseJsonSchemaMap = {
@@ -1818,6 +1878,14 @@ const responseJsonSchemaMap: ResponseJsonSchemaMap = {
   "2XX": true,
   "4xx": false,
   default: { type: "string" },
+}
+const responseJsonSchemaStringMap: ResponseJsonSchemaMap = {
+  "200": { type: "object" },
+  DEFAULT: false,
+}
+const responseJsonSchemaMapWithUndefined: ResponseJsonSchemaMap = {
+  200: { type: "object" },
+  201: undefined,
 }
 const responseValidateMap = validateResponse(responseMap, responseValidateOptions)
 const responseValidateByStatus = validateResponse(
@@ -1837,8 +1905,16 @@ void responseJsonSchemaMap
 void responseParse
 void responseStatusClass
 void responseSelector
+void responseSelectorString
 void responseSelectorUpperClass
+void responseSelectorMixedClass
 void responseSelectorDefault
+void responseSelectorDefaultUpper
+void responseSelectorDefaultMixed
+void responseStringMap
+void responseMapWithUndefined
+void responseJsonSchemaStringMap
+void responseJsonSchemaMapWithUndefined
 void responseSelectorTooLow
 void responseSelectorTooHigh
 void responseSelectorArbitrary

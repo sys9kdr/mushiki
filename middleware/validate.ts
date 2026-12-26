@@ -3,6 +3,7 @@ import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
 import { parseCookies } from "./cookie.ts"
 import { markValidationMeta, type JsonSchema } from "./route-meta.ts"
+import { isThenable } from "./thenable.ts"
 
 export interface StandardSchemaV1<Input = unknown, Output = Input> {
   readonly "~standard": {
@@ -139,7 +140,12 @@ export function withJsonSchema<S extends StandardSchemaV1>(
 ): S {
   if (!isStandardSchema(schema)) throw new TypeError("bad withJsonSchema schema")
   if (!isJsonSchema(jsonSchema)) throw new TypeError("bad withJsonSchema jsonSchema")
-  const copy = { ...schema }
+  const descriptors = Object.getOwnPropertyDescriptors(schema) as Record<
+    PropertyKey,
+    PropertyDescriptor
+  >
+  delete descriptors[JSON_SCHEMA_META]
+  const copy = Object.create(Object.getPrototypeOf(schema), descriptors)
   Object.defineProperty(copy, JSON_SCHEMA_META, { value: jsonSchema })
   return copy
 }
@@ -160,7 +166,7 @@ export function validate(
   schema: StandardSchemaV1,
   options: ValidateOptions = {},
 ): Middleware<any> {
-  if (options === null || typeof options !== "object") {
+  if (options === null || typeof options !== "object" || Array.isArray(options)) {
     throw new TypeError("bad options")
   }
   const { source = "body", onError } = options
@@ -197,12 +203,12 @@ export function validate(
     try {
       const value = extract(ctx)
       const result = standard.validate(value)
-      if (result instanceof Promise) {
-        return result.then((resolved) =>
-          finish(resolved, ctx, next, stateKey, onError),
-        )
+      if (isThenable(result)) {
+        return Promise.resolve(
+          result as PromiseLike<StandardResult<unknown>>,
+        ).then((resolved) => finish(resolved, ctx, next, stateKey, onError))
       }
-      return finish(result, ctx, next, stateKey, onError)
+      return finish(result as StandardResult<unknown>, ctx, next, stateKey, onError)
     } catch (error) {
       return Promise.reject(error)
     }
@@ -262,8 +268,8 @@ function finish<State>(
     }
     if (onError) {
       const response = onError(issues)
-      if (response instanceof Promise) {
-        return response.then((resolved) => {
+      if (isThenable(response)) {
+        return Promise.resolve(response).then((resolved) => {
           if (!(resolved instanceof Response)) {
             throw new TypeError("bad onError response")
           }
