@@ -102,6 +102,45 @@ type _ResponseOfValidation = Expect<
   Equal<ResponseOfValidation<{ responseSchema: OutputOnlySchema }>, { ok: boolean }>
 >
 
+type MetaLowerClass = {
+  responses: {
+    "2xx": { schema: OutputOnlySchema }
+  }
+}
+type MetaUpperClass = {
+  responses: {
+    "2XX": { schema: OutputOnlySchema }
+  }
+}
+type MetaMixedClass = {
+  responses: {
+    "2Xx": { schema: OutputOnlySchema }
+  }
+}
+type MetaNumericSuccess = {
+  responses: {
+    200: { schema: OutputOnlySchema }
+  }
+}
+type MetaErrorOnly = {
+  responses: {
+    "4XX": { schema: OutputOnlySchema }
+  }
+}
+type _ResponseOfMetaLowerClass = Expect<
+  Equal<ResponseOfRouteMeta<MetaLowerClass>, { ok: boolean }>
+>
+type _ResponseOfMetaUpperClass = Expect<
+  Equal<ResponseOfRouteMeta<MetaUpperClass>, { ok: boolean }>
+>
+type _ResponseOfMetaMixedClass = Expect<
+  Equal<ResponseOfRouteMeta<MetaMixedClass>, { ok: boolean }>
+>
+type _ResponseOfMetaNumericSuccess = Expect<
+  Equal<ResponseOfRouteMeta<MetaNumericSuccess>, { ok: boolean }>
+>
+type _ResponseOfMetaErrorOnly = Expect<Equal<ResponseOfRouteMeta<MetaErrorOnly>, unknown>>
+
 declare const userResponseSchema: StandardSchemaV1<unknown, { id: string; name: string }>
 declare const createBodySchema: StandardSchemaV1<
   { name: string; age?: number },
@@ -426,6 +465,19 @@ const aliasBody: { id: string; name: string } = await routeMetaClient.get("/alia
   parse: "json",
 })
 void aliasBody
+
+// Case-insensitive status-class metadata merges deterministically (patch wins).
+declare const stringResponseSchema: StandardSchemaV1<unknown, { id: string }>
+declare const numberResponseSchema: StandardSchemaV1<unknown, { id: number }>
+const caseMergedApp = createApp()
+  .describe("/case", { responses: { "2xx": { schema: stringResponseSchema } } })
+  .describe("/case", { responses: { "2XX": { schema: numberResponseSchema } } })
+  .get("/case", () => new Response("ok"))
+const caseMergedClient = createClient<typeof caseMergedApp>({
+  baseUrl: "https://api.test",
+})
+const caseMergedBody = await caseMergedClient.get("/case", { parse: "json" })
+type _CaseMergedResponse = Expect<Equal<typeof caseMergedBody, { id: number }>>
 
 // Typed handler responses flow into the route map when no schema/meta exists.
 const typedHandlerApp = createApp().get("/typed", () => {

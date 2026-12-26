@@ -7,11 +7,15 @@ import {
   validate,
   validateResponse,
   type JsonSchema,
+  type ResponseJsonSchemaMap,
+  type ResponseStatusClass,
+  type ResponseValidationMap,
   type ResponseValidationMetadata,
   type RouteInspection,
   type RouteMeta,
   type RouteResponseValidation,
   type StandardSchemaV1,
+  type ValidateResponseJsonSchema,
 } from "../index.ts"
 import { createApp as createTinyApp } from "../tiny.ts"
 import { generateOpenApi, type OpenApiDocument, type OpenApiOptions } from "../middleware/openapi.ts"
@@ -93,12 +97,52 @@ void responseValidationMeta
 type _ResponseValidationParse = Expect<
   Equal<ResponseValidationMetadata["parse"], "auto" | "json" | "text">
 >
+type _ResponseValidationJsonSchema = Expect<
+  Equal<
+    ResponseValidationMetadata["jsonSchema"],
+    Readonly<Record<string, JsonSchema>> | undefined
+  >
+>
 type _InspectResponseValidations = Expect<
   Equal<RouteInspection["responseValidations"], RouteResponseValidation[]>
 >
+type _ResponseStatusClassUpper = Expect<Equal<"2XX" extends ResponseStatusClass ? true : false, true>>
+const upperResponseMap: ResponseValidationMap = {
+  200: schema,
+  "2XX": schema,
+  "4xx": schema,
+  default: schema,
+}
+void upperResponseMap
+const responseJsonSchemaMap: ResponseJsonSchemaMap = {
+  200: jsonSchema,
+  "2XX": jsonSchema,
+  "4xx": true,
+  default: jsonSchema,
+}
+const responseJsonSchema: ValidateResponseJsonSchema = responseJsonSchemaMap
+const responseJsonSchemaSingle: ValidateResponseJsonSchema = jsonSchema
+void responseJsonSchema
+void responseJsonSchemaSingle
+const responseWithJsonSchemaMeta: ResponseValidationMetadata = {
+  responses: { "200": schema },
+  jsonSchema: { "200": jsonSchema },
+  parse: "auto",
+  maxSize: 1024,
+}
+void responseWithJsonSchemaMeta
+validateResponse(schema, { jsonSchema })
+validateResponse(schema, { jsonSchema: true })
+validateResponse(
+  { "2xx": schema, "4XX": schema, default: schema },
+  { jsonSchema: { "2XX": jsonSchema, "4xx": true, default: jsonSchema } },
+)
 const responseValidatedApp = createApp().get(
   "/validated-response",
-  validateResponse({ 200: schema, "4xx": schema, default: schema }),
+  validateResponse(
+    { 200: schema, "4xx": schema, default: schema },
+    { jsonSchema: { 200: jsonSchema, "4XX": jsonSchema, default: true } },
+  ),
   () => Response.json({ name: "ok" }),
 )
 const responseValidatedInspection: RouteResponseValidation[] =
@@ -106,6 +150,10 @@ const responseValidatedInspection: RouteResponseValidation[] =
 void responseValidatedInspection
 // @ts-expect-error validateResponse parse mode is restricted
 validateResponse(schema, { parse: "xml" })
+// @ts-expect-error jsonSchema must be a JSON Schema or status map
+validateResponse(schema, { jsonSchema: "nope" })
+// @ts-expect-error jsonSchema cannot be null
+validateResponse(schema, { jsonSchema: null })
 
 const directInspect = inspectRoutes({
   app,

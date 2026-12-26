@@ -101,6 +101,7 @@ import { serveStaticDirRoute } from "./middleware/static-dir.ts"
 import {
   inspectRoutes,
   setRouteMeta,
+  type CanonicalResponseStatusKey,
   type RouteInspection,
   type RouteMeta,
 } from "./middleware/route-meta.ts"
@@ -332,21 +333,41 @@ type RoutePathMeta<RouteMap extends ClientRoutes, P extends string> = "meta" ext
   ? NonNullable<RoutePathEntry<RouteMap, P>["meta"]>
   : never
 
+type CanonicalizeResponseMap<R> = {
+  [K in keyof R as CanonicalResponseStatusKey<K>]: R[K]
+}
+
+type MergeResponseMaps<A, B> = Omit<
+  CanonicalizeResponseMap<A>,
+  keyof CanonicalizeResponseMap<B>
+> &
+  CanonicalizeResponseMap<B>
+
+type CanonicalizeRouteMeta<M> = M extends object
+  ? "responses" extends keyof M
+    ? Omit<M, "responses"> & {
+        responses: CanonicalizeResponseMap<NonNullable<M["responses"]>>
+      }
+    : M
+  : M
+
 type MergeRouteMetaTypes<A, B> = [A] extends [never]
-  ? B
+  ? CanonicalizeRouteMeta<B>
   : A extends object
     ? B extends object
-      ? Omit<A, keyof B> &
-          B &
-          ("responses" extends keyof A
-            ? "responses" extends keyof B
-              ? {
-                  responses: NonNullable<A["responses"]> & NonNullable<B["responses"]>
-                }
-              : {}
-            : {})
-      : B
-    : B
+      ? Omit<A, keyof B | "responses"> &
+          Omit<B, "responses"> &
+          ("responses" extends keyof B
+            ? {
+                responses: "responses" extends keyof A
+                  ? MergeResponseMaps<NonNullable<A["responses"]>, NonNullable<B["responses"]>>
+                  : CanonicalizeResponseMap<NonNullable<B["responses"]>>
+              }
+            : "responses" extends keyof A
+              ? { responses: CanonicalizeResponseMap<NonNullable<A["responses"]>> }
+              : {})
+      : CanonicalizeRouteMeta<B>
+    : CanonicalizeRouteMeta<B>
 
 type MiddlewareResponseSchema<M> = M extends {
   readonly __mushikiResponseSchema?: infer R
@@ -440,7 +461,7 @@ type AddPathMeta<
   M extends RouteMeta,
 > = string extends P
   ? RouteMap
-  : RouteMap & {
+  : Omit<RouteMap, P> & {
       [K in P]: {
         meta: MergeRouteMetaTypes<RoutePathMeta<RouteMap, P>, M>
       } & {
@@ -3440,10 +3461,12 @@ export type {
 } from "./middleware/validate.ts"
 export { validateResponse } from "./middleware/validate-response.ts"
 export type {
+  ResponseJsonSchemaMap,
   ResponseStatusClass,
   ResponseValidationMap,
   ResponseValidationSelector,
   ValidateResponseError,
+  ValidateResponseJsonSchema,
   ValidateResponseOptions,
   ValidateResponseParse,
 } from "./middleware/validate-response.ts"

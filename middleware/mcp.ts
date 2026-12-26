@@ -6,6 +6,7 @@ import type {
 import { resolveOperationMeta } from "./route-meta.ts"
 import {
   FALLBACK_OBJECT_SCHEMA,
+  collectResponseValidationSchemas,
   mergeValidationProperties,
   operationIdFor,
   pathParamNames,
@@ -122,17 +123,21 @@ function buildInputSchema(
   return inputSchema
 }
 
-function pickSuccessKey(responses: Record<string, unknown>): string | undefined {
-  if ("200" in responses) return "200"
+function pickSuccessKeyFromKeys(keys: Iterable<string>): string | undefined {
   let cls: string | undefined
   let other: string | undefined
   let def: string | undefined
-  for (const key in responses) {
+  for (const key of keys) {
+    if (key === "200") return key
     if (/^2xx$/i.test(key)) cls ??= key
     else if (/^2\d\d$/.test(key)) other ??= key
     else if (/^default$/i.test(key)) def = key
   }
   return cls ?? other ?? def
+}
+
+function pickSuccessKey(responses: Record<string, unknown>): string | undefined {
+  return pickSuccessKeyFromKeys(Object.keys(responses))
 }
 
 function responseSchemaOf(value: unknown): JsonSchema | undefined {
@@ -158,7 +163,12 @@ function resolveOutputSchema(
       if (schema !== undefined) return schema
     }
   }
-  if (inspection.responseValidations.some((v) => pickSuccessKey(v.responses))) return {}
+  const derived = collectResponseValidationSchemas(inspection.responseValidations)
+  const derivedKey = pickSuccessKeyFromKeys(derived.keys())
+  if (derivedKey !== undefined) {
+    const entry = derived.get(derivedKey)!
+    return entry.jsonSchema ?? toJsonSchema(entry.schema, {})
+  }
   for (let i = inspection.validations.length - 1; i >= 0; i--) {
     const schema = inspection.validations[i]!.responseSchema
     if (schema !== undefined) return toJsonSchema(schema, {})

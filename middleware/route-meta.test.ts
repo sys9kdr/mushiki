@@ -144,6 +144,69 @@ describe("route metadata", () => {
     expect(resolveOperationMeta(undefined, "GET")).toBeUndefined()
   })
 
+  test("describe response status-class keys are case-insensitive and canonicalized", () => {
+    const app = createApp()
+      .describe("/users", {
+        responses: {
+          "2xx": { description: "lower class" },
+          "4XX": { description: "upper class" },
+          DEFAULT: { description: "upper default" },
+          "200": { description: "exact" },
+        },
+        operations: {
+          GET: { responses: { "3xx": { description: "redirect lower" } } },
+        },
+      })
+      .routeMeta("/users", {
+        responses: {
+          "2XX": { description: "patched class" },
+          "5xx": { description: "server lower" },
+          default: { description: "lower default" },
+        },
+        operations: {
+          GET: { responses: { "3XX": { description: "redirect patched" } } },
+        },
+      })
+      .get("/users", () => new Response("ok"))
+
+    const [route] = app.inspect()
+    expect(route!.meta.responses).toEqual({
+      "200": { description: "exact" },
+      "2XX": { description: "patched class" },
+      "4XX": { description: "upper class" },
+      "5XX": { description: "server lower" },
+      default: { description: "lower default" },
+    })
+    expect(route!.meta.operations?.GET?.responses).toEqual({
+      "3XX": { description: "redirect patched" },
+    })
+    expect(resolveOperationMeta(route!.meta, "GET")?.responses).toEqual({
+      "200": { description: "exact" },
+      "2XX": { description: "patched class" },
+      "3XX": { description: "redirect patched" },
+      "4XX": { description: "upper class" },
+      "5XX": { description: "server lower" },
+      default: { description: "lower default" },
+    })
+
+    const [sameCall] = createApp()
+      .describe("/same", {
+        responses: {
+          "2xx": { description: "first" },
+          "2XX": { description: "second" },
+        },
+      })
+      .get("/same", () => new Response("ok"))
+      .inspect()
+    expect(sameCall!.meta.responses).toEqual({ "2XX": { description: "second" } })
+
+    const merged = mergeRouteMeta(
+      { responses: { "2xx": { description: "base" } } },
+      { responses: { "2XX": { description: "patch" } } },
+    )
+    expect(merged.responses).toEqual({ "2XX": { description: "patch" } })
+  })
+
   test("inspect reports duplicate, ambiguous, and duplicate operationId diagnostics", () => {
     const app = createApp()
       .get("/users/:id", () => new Response("a"))
@@ -365,6 +428,68 @@ describe("route metadata", () => {
     })
     // Response validation metadata is not mixed into request validations.
     expect(users.validations).toEqual([])
+  })
+
+  test("validateResponse jsonSchema metadata is attached, normalized, and collected by inspect", () => {
+    const responseSchema: StandardSchemaV1<unknown, { ok: boolean }> = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (value) => ({ value: value as { ok: boolean } }),
+      },
+    }
+    const singleJson = { type: "object", properties: { ok: { type: "boolean" } } }
+    const single = validateResponse(responseSchema, { jsonSchema: singleJson })
+    expect(getResponseValidationMeta(single)?.jsonSchema).toEqual({ "200": singleJson })
+    expect(getResponseValidationMeta(validateResponse(responseSchema))?.jsonSchema).toBeUndefined()
+
+    const mapped = validateResponse(
+      { "2xx": responseSchema, "4xx": bodySchema, default: bodySchema },
+      {
+        jsonSchema: {
+          "2XX": singleJson,
+          "4XX": { type: "object" },
+          DEFAULT: { type: "string" },
+        } as any,
+      },
+    )
+    expect(getResponseValidationMeta(mapped)?.jsonSchema).toEqual({
+      "2xx": singleJson,
+      "4xx": { type: "object" },
+      default: { type: "string" },
+    })
+
+    const singleForMap = validateResponse(
+      { 201: bodySchema, 200: responseSchema },
+      { jsonSchema: true },
+    )
+    expect(getResponseValidationMeta(singleForMap)?.jsonSchema).toEqual({
+      "201": true,
+      "200": true,
+    })
+
+    const app = createApp()
+      .get(
+        "/single",
+        validateResponse(responseSchema, { jsonSchema: singleJson }),
+        () => new Response("ok"),
+      )
+      .get(
+        "/mapped",
+        mapped,
+        () => new Response("ok"),
+      )
+    const routes = app.inspect()
+    expect(routes[0]!.responseValidations[0]!.jsonSchema).toEqual({ "200": singleJson })
+    expect(routes[1]!.responseValidations[0]!.jsonSchema).toEqual({
+      "2xx": singleJson,
+      "4xx": { type: "object" },
+      default: { type: "string" },
+    })
+    // Returned metadata is cloned rather than sharing the internal map.
+    const cloned = routes[0]!.responseValidations[0]!.jsonSchema!
+    ;(cloned as Record<string, unknown>)["200"] = { type: "string" }
+    expect(getResponseValidationMeta(single)?.jsonSchema).toEqual({ "200": singleJson })
   })
 
   test("inspectRoutes accepts direct route descriptors and preserves scope matching rules", () => {
