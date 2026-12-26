@@ -669,6 +669,164 @@ describe("app.request API", () => {
   })
 })
 
+describe("app.request URL resolution equivalence", () => {
+  const inputs = [
+    "/",
+    "/users/42",
+    "/users/42?x=1",
+    "/users/42?x=1#frag",
+    "/users/42#frag",
+    "/a//b",
+    "/a/./b",
+    "/a/../b",
+    "/a/.",
+    "/a/..",
+    "/.?x=1",
+    "/a/%2e/b",
+    "/a/%2e%2e/b",
+    "/a%20b",
+    "/a%2Fb",
+    "/a%zz",
+    "/a?x=%20&y=a+b",
+    "/a?x=1#y",
+    "/a b",
+    "/a'b",
+    "/a?x=a b",
+    "/a#x y",
+    "/a\\b",
+    "/\\host",
+    "//host/path",
+    "//",
+    "echo",
+    "echo?x=1",
+    "?x=1",
+    "",
+    "https://example.com/echo?x=1",
+    "http://user:pass@example.com/a/../b?q=%20#h",
+  ]
+
+  const app = createApp().all("/*", async ({ req }) =>
+    Response.json({
+      url: req.url,
+      method: req.method,
+      header: req.headers.get("x-test"),
+      body: await req.text(),
+    }),
+  )
+
+  function expectedRequest(input: string, init?: RequestInit): Request {
+    const resolved = input.startsWith("//")
+      ? `http://localhost${input}`
+      : new URL(input, "http://localhost").href
+    return new Request(resolved, init)
+  }
+
+  test("matches URL/Request resolution for common and edge inputs", async () => {
+    for (const input of inputs) {
+      const expected = expectedRequest(input)
+      const res = await app.request(input)
+      expectStatus(res, 200)
+      expect(await res.json()).toEqual({
+        url: expected.url,
+        method: expected.method,
+        header: expected.headers.get("x-test"),
+        body: await expected.text(),
+      })
+    }
+  })
+
+  test("init applies identically on fast and fallback inputs", async () => {
+    const init: RequestInit = {
+      method: "POST",
+      headers: { "x-test": "yes" },
+      body: "payload",
+    }
+    for (const input of [
+      "/users/42?x=1",
+      "/a/../b",
+      "//host/path",
+      "echo",
+      "https://example.com/echo",
+    ]) {
+      const expected = expectedRequest(input, init)
+      const res = await app.request(input, init)
+      expectStatus(res, 200)
+      expect(await res.json()).toEqual({
+        url: expected.url,
+        method: expected.method,
+        header: expected.headers.get("x-test"),
+        body: await expected.text(),
+      })
+    }
+  })
+
+  test("normalized paths route like Bun", async () => {
+    const routed = createApp().get("/a/b", ({ req }) => new Response(req.url))
+    await expectText(
+      await routed.request("/a/b?x=1#y"),
+      "http://localhost/a/b?x=1#y",
+    )
+    await expectText(await routed.request("/a/./b"), "http://localhost/a/b")
+    await expectText(await routed.request("/a/../a/b"), "http://localhost/a/b")
+    await expectText(await routed.request("/a/%2e/b"), "http://localhost/a/b")
+    await expectText(await routed.request("/a\\b"), "http://localhost/a/b")
+    await expectText(await routed.request("//a/b"), "http://localhost//a/b")
+  })
+})
+
+describe("compiled dynamic route matching", () => {
+  test("multi-param and param-plus-wildcard routes decode params", async () => {
+    const app = createApp()
+      .get("/org/:org/users/:id", ({ params }) => Response.json(params))
+      .get("/org/:org/files/:name/*", ({ params }) => Response.json(params))
+    await expectJson(await app.request("/org/acme/users/a%20b"), {
+      org: "acme",
+      id: "a b",
+    })
+    await expectJson(await app.request("/org/acme/users/a%2Fb"), {
+      org: "acme",
+      id: "a/b",
+    })
+    await expectJson(await app.request("/org/acme/files/a%2Fb/rest/here"), {
+      org: "acme",
+      name: "a/b",
+    })
+  })
+
+  test("dangerous names are own params when other params are present", async () => {
+    const app = createApp().get("/p/:__proto__/:id", ({ params }) =>
+      Response.json({
+        own: Object.hasOwn(params, "__proto__"),
+        value: params["__proto__"] ?? null,
+        id: params.id,
+        prototype: Object.getPrototypeOf(params) === Object.prototype,
+      }),
+    )
+    await expectJson(await app.request("/p/value/7"), {
+      own: true,
+      value: "value",
+      id: "7",
+      prototype: true,
+    })
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+  })
+
+  test("identical dynamic shapes resolve to the later registration per method", async () => {
+    const app = createApp()
+      .get("/u/:a", ({ params }) => Response.json({ who: "get-first", params }))
+      .post("/u/:b", ({ params }) => Response.json({ who: "post", params }))
+      .get("/u/:c", ({ params }) => Response.json({ who: "get-second", params }))
+    await expectJson(await app.request("/u/9"), {
+      who: "get-second",
+      params: { c: "9" },
+    })
+    await expectJson(await app.request("/u/9", { method: "POST" }), {
+      who: "post",
+      params: { b: "9" },
+    })
+  })
+})
+
 describe("notFound context", () => {
   test("global middleware state and the original request reach the fallback", async () => {
     const app = createApp<{ tenant?: string; locale?: string }>()
