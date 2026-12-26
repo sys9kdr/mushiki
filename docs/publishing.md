@@ -55,6 +55,52 @@ temporary project it:
 
 `bun run verify` includes `pack:check`, and CI runs it in the `verify` job.
 
+## npm name restriction and fallback distribution
+
+Publishing `mushiki` to npm currently fails with `403 Forbidden` because npm's
+similarity check compares it to the unrelated package `shiki`:
+
+```text
+403 Forbidden - PUT https://registry.npmjs.org/mushiki
+Package name too similar to existing package shiki;
+try renaming your package to '@sys9kdr/mushiki' and publishing with
+'npm publish --access=public' instead
+```
+
+Do **not** rename the package/brand to work around this. Keep
+`package.json#name` as `mushiki` and try these options in order:
+
+1. **Ask npm support for a manual review/exception.** Send the ready-to-edit
+   request in [`.github/npm-name-support-request.md`](../.github/npm-name-support-request.md)
+   to `support@npmjs.com`. `shiki` is an unrelated syntax highlighter, the
+   project is a Bun middleware framework, and the request asks for a manual
+   name exception rather than a rename. Do not rename `package.json` while
+   this is pending.
+2. **Distribute the tarball through GitHub Releases.** If npm support refuses
+   or takes too long, run the guarded release workflow with
+   `github_release: true` (and `publish: false`) to pack the tarball and attach
+   it to a `v<version>` GitHub Release. Users can install it without an npm
+   name change:
+
+   ```sh
+   bun add https://github.com/sys9kdr/mushiki/releases/download/v0.2.0/mushiki-0.2.0.tgz
+   # or from the repository directly:
+   bun add github:sys9kdr/mushiki
+   ```
+
+   `package.json#name` stays `mushiki`, so imports remain
+   `import { createApp } from "mushiki"`. Locally,
+   `bun run pack` produces the same tarball (`mushiki-<version>.tgz`) for
+   manual upload.
+3. **Last-resort scoped fallback (only with maintainer approval).** Publish
+   `@sys9kdr/mushiki` (or an org scope) with `--access public`. Keep the
+   GitHub repository and brand as Mushiki; document an npm alias if desired so
+   imports can stay `mushiki`. This is distribution-only and must not silently
+   change the package identity.
+
+Do not use `mushiki-bun`/`mushiki-server` as a silent rename. Keep
+`pack:check` validating the tarball install/import contract in every case.
+
 ## Release checklist
 
 1. Start from a clean `main` checkout with dependencies installed.
@@ -67,12 +113,15 @@ temporary project it:
 6. Publish through the guarded `.github/workflows/release.yml` workflow
    (`workflow_dispatch` with `publish: true`, protected `npm` environment) or,
    for an authorized maintainer release from CI, `npm publish --access public
-   --provenance`. The workflow runs verification first and defaults to a dry
-   run when `publish` is false.
+   --provenance`. If the npm name is still blocked, use `github_release: true`
+   instead to attach the tarball to the GitHub Release. The workflow runs
+   verification first and defaults to a dry run when neither option is set;
+   the two publish options are mutually exclusive.
 7. Confirm with `npm view mushiki version` and a fresh `pack:check`
-   against the published version when practical.
+   against the published version when practical (or verify the GitHub Release
+   asset and `bun add` the tarball URL).
 
-Local packing: `bun run pack` creates `sys9kdr-mushiki-<version>.tgz` (gitignored).
+Local packing: `bun run pack` creates `mushiki-<version>.tgz` (gitignored).
 Do not commit tarballs or `dist/`.
 
 ## Rollback

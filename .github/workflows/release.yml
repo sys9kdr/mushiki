@@ -18,13 +18,18 @@ on:
         required: true
         default: false
         type: boolean
+      github_release:
+        description: "Attach the packed tarball to a GitHub Release (fallback if npm name is blocked; do not combine with publish)"
+        required: true
+        default: false
+        type: boolean
 
 concurrency:
   group: release-npm
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 jobs:
@@ -47,11 +52,33 @@ jobs:
       - run: bun run verify
       - run: bun run coverage:gate
       - run: bun run soak
+      - name: Validate release inputs
+        run: |
+          if [ "${{ inputs.publish }}" = "true" ] && [ "${{ inputs.github_release }}" = "true" ]; then
+            echo "Set either publish=true or github_release=true, not both." >&2
+            exit 1
+          fi
       - name: Pack dry run
-        if: ${{ !inputs.publish }}
+        if: ${{ !inputs.publish && !inputs.github_release }}
         run: npm pack --dry-run
       - name: Publish to npm
         if: ${{ inputs.publish }}
         run: npm publish --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Pack GitHub Release tarball
+        if: ${{ inputs.github_release }}
+        run: |
+          mkdir -p release-artifacts
+          npm pack --pack-destination release-artifacts
+      - name: Publish GitHub Release tarball
+        if: ${{ inputs.github_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          TARBALL="$(ls release-artifacts/*.tgz | head -n 1)"
+          gh release create "$TAG" "$TARBALL" \
+            --title "$TAG" \
+            --target "${{ inputs.ref }}" \
+            --generate-notes
