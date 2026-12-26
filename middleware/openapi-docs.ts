@@ -2,6 +2,7 @@ import type { Handler } from "./core.ts"
 import type { OpenApiDocument, OpenApiOptions } from "./openapi.ts"
 import { generateOpenApi } from "./openapi.ts"
 import { inspectionRevision } from "./openapi-shared.ts"
+import { combineRoutePrefixes, joinRoutePath } from "./internal.ts"
 import type { RouteInspection, RouteMeta } from "./route-meta.ts"
 
 /** App surface required by the OpenAPI docs plugin (root and tiny apps). */
@@ -338,6 +339,20 @@ function findCollision(inspections: readonly RouteInspection[], path: string): b
   return inspections.some((inspection) => inspection.path === path)
 }
 
+type PrefixInternals = {
+  basePathPrefix?: unknown
+  groupPrefix?: unknown
+}
+
+function plannedRoutePath(app: OpenApiDocsApp, path: string): string {
+  const internals = app as OpenApiDocsApp & PrefixInternals
+  const basePath =
+    typeof internals.basePathPrefix === "string" ? internals.basePathPrefix : ""
+  const groupPath =
+    typeof internals.groupPrefix === "string" ? internals.groupPrefix : ""
+  return joinRoutePath(combineRoutePrefixes(basePath, groupPath), path)
+}
+
 function collision(name: "path" | "jsonPath", value: string): TypeError {
   return new TypeError(
     `openApiDocs ${name} ${JSON.stringify(value)} collides with an existing route`,
@@ -411,8 +426,14 @@ export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin
 
   return (app) => {
     const existing = app.inspect()
-    if (findCollision(existing, path)) throw collision("path", path)
-    if (findCollision(existing, jsonPath)) throw collision("jsonPath", jsonPath)
+    const plannedPath = plannedRoutePath(app, path)
+    const plannedJsonPath = plannedRoutePath(app, jsonPath)
+    if (findCollision(existing, path) || findCollision(existing, plannedPath)) {
+      throw collision("path", path)
+    }
+    if (findCollision(existing, jsonPath) || findCollision(existing, plannedJsonPath)) {
+      throw collision("jsonPath", jsonPath)
+    }
 
     let resolvedPath = path
     let resolvedJsonPath = jsonPath

@@ -262,6 +262,52 @@ describe("openApiDocs plugin", () => {
     )
   })
 
+  test("leaves no routes registered when a prefixed collision fails", async () => {
+    const docsCollision = createApp({ basePath: "/api" })
+      .get("/docs", () => new Response("existing"))
+    expect(() => docsCollision.plugin(openApiDocs())).toThrow(
+      /path "\/docs" collides with an existing route/,
+    )
+    expect(docsCollision.inspect().map((route) => route.path)).toEqual(["/api/docs"])
+    expect((await docsCollision.request("/api/openapi.json")).status).toBe(404)
+    expect(await (await docsCollision.request("/api/docs")).text()).toBe("existing")
+
+    const jsonCollision = createApp({ basePath: "/api" })
+      .get("/openapi.json", () => new Response("existing"))
+    expect(() => jsonCollision.plugin(openApiDocs())).toThrow(
+      /jsonPath "\/openapi.json" collides with an existing route/,
+    )
+    expect(jsonCollision.inspect().map((route) => route.path)).toEqual([
+      "/api/openapi.json",
+    ])
+    expect((await jsonCollision.request("/api/docs")).status).toBe(404)
+    expect(await (await jsonCollision.request("/api/openapi.json")).text()).toBe(
+      "existing",
+    )
+
+    const customCollision = createApp({ basePath: "/api" })
+      .get("/reference", () => new Response("existing"))
+    expect(() =>
+      customCollision.plugin(
+        openApiDocs({ path: "/reference", jsonPath: "/spec.json" }),
+      ),
+    ).toThrow(/path "\/reference" collides with an existing route/)
+    expect(customCollision.inspect().map((route) => route.path)).toEqual([
+      "/api/reference",
+    ])
+    expect((await customCollision.request("/api/spec.json")).status).toBe(404)
+
+    const grouped = createApp()
+    expect(() =>
+      grouped.group("/api", (group) => {
+        group.get("/docs", () => new Response("existing"))
+        group.plugin(openApiDocs())
+      }),
+    ).toThrow(/path "\/docs" collides with an existing route/)
+    expect(grouped.inspect().map((route) => route.path)).toEqual(["/api/docs"])
+    expect((await grouped.request("/api/openapi.json")).status).toBe(404)
+  })
+
   test("rejects invalid options and route collisions clearly", () => {
     expect(() => openApiDocs(null as any)).toThrow(/options must be an object/)
     expect(() => openApiDocs([] as any)).toThrow(/options must be an object/)
