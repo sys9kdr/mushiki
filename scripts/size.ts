@@ -65,6 +65,7 @@ const MIDDLEWARE = [
   "testing",
   "validate-response",
   "derive",
+  "plugin",
 ] as const
 
 const ENTRIES: Entry[] = [
@@ -121,6 +122,7 @@ const BUDGETS: Record<string, Budget> = {
   testing: { min: 9500, gzip: 3500 },
   "validate-response": { min: 12000, gzip: 4500 },
   derive: { min: 2500, gzip: 1100 },
+  plugin: { min: 4500, gzip: 1800 },
 }
 
 type Measurement = {

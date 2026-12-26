@@ -104,6 +104,7 @@ const SUBPATHS: Record<string, string> = {
   validate: "validate",
   "validate-response": "validateResponse",
   derive: "derive",
+  plugin: "definePlugin",
 }
 
 /** Entry-point subpaths that are not middleware modules. */

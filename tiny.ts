@@ -18,6 +18,10 @@ import {
   type RouteInspection,
   type RouteMeta,
 } from "./middleware/route-meta.ts"
+import {
+  createDefinedPlugin,
+  type DuplicatePluginOption,
+} from "./middleware/plugin.ts"
 import type {
   Context,
   ErrorHandler,
@@ -58,8 +62,42 @@ export type {
   StaticRouteValue,
 }
 export type { RouteInspection, RouteMeta } from "./middleware/route-meta.ts"
+export type { DuplicatePluginOption } from "./middleware/plugin.ts"
 
 export type Plugin<State = {}> = (app: App<State>) => void
+
+export type PluginDefinition<State = {}, Id extends string = string> = {
+  /** Stable identity used for duplicate detection on an App. */
+  id: Id
+  /** Optional informational version. Identity is the `id` alone. */
+  version?: string
+  /** Plugin ids that must already be registered on the same App. */
+  dependsOn?: readonly string[]
+  /** Synchronous plugin body. */
+  fn: Plugin<State>
+}
+
+/** A plugin function carrying explicit identity metadata from `definePlugin()`. */
+export type IdentifiedPlugin<State = {}, Id extends string = string> =
+  Plugin<State> & {
+    readonly id: Id
+    readonly version: string | undefined
+    readonly dependsOn: readonly string[]
+  }
+
+export function definePlugin<
+  const Id extends string,
+  State = any,
+>(
+  definition: PluginDefinition<State, Id>,
+): IdentifiedPlugin<State, Id> {
+  return createDefinedPlugin<App<State>, Id>(definition)
+}
+
+export type TinyAppOptions = {
+  /** Duplicate handling for plugins defined with an explicit id. Defaults to `"skip"`. */
+  duplicatePlugins?: DuplicatePluginOption
+}
 
 const ALL_METHODS = [
   "GET",
@@ -113,8 +151,12 @@ export class App<State = {}> {
   private fallback?: FallbackHandler<State>
   private wsHandler?: Bun.WebSocketHandler<any>
   private readonly initialState: () => State
+  // Short private field names keep the tiny bundle within its size budget.
+  private readonly dup: DuplicatePluginOption
+  private readonly pids = new Set<string>()
 
-  constructor(initialState?: InitialState<State>) {
+  constructor(initialState?: InitialState<State>, options?: TinyAppOptions) {
+    this.dup = options?.duplicatePlugins ?? "skip"
     if (typeof initialState === "function") {
       this.initialState = initialState as () => State
     } else if (initialState !== undefined) {
@@ -286,16 +328,20 @@ export class App<State = {}> {
 
   plugin(plugin: Plugin<State>): this {
     assertFunction(plugin, "plugin")
+    const id = (plugin as { id?: string }).id
+    if (id && this.pids.has(id)) {
+      if (this.dup === "error") {
+        throw new TypeError(`duplicate plugin id "${id}"`)
+      }
+      return this
+    }
     const result: unknown = plugin(this)
-    if (
-      result !== null &&
-      (typeof result === "object" || typeof result === "function") &&
-      typeof (result as { then?: unknown }).then === "function"
-    ) {
+    if (isThenable(result)) {
       throw new TypeError(
-        "plugins must be synchronous; an async plugin's registrations would race toBun()/start()",
+        "plugins must be synchronous (async registrations race toBun())",
       )
     }
+    if (id) this.pids.add(id)
     return this
   }
 
@@ -448,8 +494,9 @@ export class App<State = {}> {
 
 export function createApp<State extends object = {}>(
   initialState?: InitialState<State>,
+  options?: TinyAppOptions,
 ): App<State> {
-  return new App<State>(initialState)
+  return new App<State>(initialState, options)
 }
 
 type ErrorSink<State> = (error: unknown, ctx?: Context<State>) => Response | Promise<Response>
