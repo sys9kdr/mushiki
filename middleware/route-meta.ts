@@ -182,7 +182,6 @@ export type InspectRoutesOptions = {
 const MIDDLEWARE_META = Symbol.for("mushiki.m")
 const INSPECTION_REVISION = Symbol.for("mushiki.r")
 const APP_ROUTE_META = new WeakMap<object, Map<string, RouteMeta>>()
-const RESOLVED_OPERATION_META = new WeakMap<RouteMeta, Map<string, RouteOperationMeta>>()
 const ROUTE_SHAPE_CACHE = new Map<string, string>()
 let middlewareMetaVersion = 0
 let metaRevision = 0
@@ -376,14 +375,10 @@ export function resolveOperationMeta(
   method: Method | string,
 ): RouteOperationMeta | undefined {
   if (!meta) return undefined
-  const cache = RESOLVED_OPERATION_META.get(meta) ?? new Map()
-  RESOLVED_OPERATION_META.set(meta, cache)
-  let resolved = cache.get(method)
-  if (resolved) return resolved
   const { operations, ...base } = meta
   const operation = operations?.[method as Method]
-  if (!operation) return cache.set(method, base), base
-  resolved = { ...base, ...operation }
+  if (!operation) return base
+  const resolved: RouteOperationMeta = { ...base, ...operation }
   if (base.responses || operation.responses) {
     resolved.responses = { ...base.responses, ...operation.responses }
   }
@@ -391,7 +386,6 @@ export function resolveOperationMeta(
     resolved.extensions = { ...base.extensions, ...operation.extensions }
   }
   if (operation.tags) resolved.tags = [...operation.tags]
-  cache.set(method, resolved)
   return resolved
 }
 

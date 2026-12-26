@@ -160,18 +160,15 @@ export type MergeMiddlewareStates<Ms extends readonly unknown[]> = Ms extends re
   ...infer Tail,
 ] ? MiddlewareState<Head> & MergeMiddlewareStates<Tail> : unknown
 
-export const EMPTY_INITIAL_STATE = () => ({})
-;(EMPTY_INITIAL_STATE as { l?: boolean }).l = true
+const emptyObject = () => ({})
+export const EMPTY_INITIAL_STATE = emptyObject
 
 /**
- * Resolved initial-state factory. `l` marks only the implicit empty state so
- * context creation can defer allocating `{}` until `ctx.state` is read, while
- * an explicit `{}` state still runs its own per-request copy.
+ * Resolved initial-state factory. The implicit empty state is recognized by
+ * identity so context creation can defer allocating `{}` until `ctx.state`
+ * is read, while an explicit `{}` state still runs its own per-request copy.
  */
-export type ResolvedInitialState<State> = (() => State) & {
-  /** True only for the implicit empty state. */
-  readonly l?: boolean
-}
+export type ResolvedInitialState<State> = () => State
 
 export function resolveInitialState<State>(
   initialState?: InitialState<State>,
@@ -197,6 +194,9 @@ export function resolveInitialState<State>(
       )
     }
     return () => structuredClone(initialState) as State
+  }
+  if (Array.isArray(initialState)) {
+    return () => initialState.slice() as State
   }
   // Flat primitive/function state can be copied safely with a shallow spread.
   return () => ({ ...initialState })
@@ -241,11 +241,10 @@ export function makeErrorHandler<State>(
     try {
       const result = handler(error, ctx)
       if (result instanceof Response) return result
-      if (result instanceof Promise || isThenable(result)) {
-        return Promise.resolve(result).then(
-          (response) => assertResponse(response, "error handler"),
-          (handlerError) => defaultErrorHandler(handlerError),
-        )
+      if (isThenable(result)) {
+        return Promise.resolve(result)
+          .then((response) => assertResponse(response, "error handler"))
+          .catch(defaultErrorHandler)
       }
       return assertResponse(result, "error handler")
     } catch (handlerError) {
@@ -283,21 +282,6 @@ function lazyAccessor(
   }
 }
 
-function emptyObjectAccessor(slot: symbol): PropertyDescriptor {
-  return {
-    enumerable: true,
-    configurable: true,
-    get(this: any) {
-      const value = this[slot]
-      if (value !== undefined || slot in this) return value
-      return (this[slot] = {})
-    },
-    set(this: any, value: any) {
-      this[slot] = value
-    },
-  }
-}
-
 const CONTEXT_ACCESSORS: PropertyDescriptorMap = {
   signal: lazyAccessor(RESOLVED_SIGNAL, (ctx) => ctx.req.signal),
   clientIp: lazyAccessor(
@@ -314,8 +298,8 @@ const CONTEXT_ACCESSORS: PropertyDescriptorMap = {
       return value
     },
   ),
-  params: emptyObjectAccessor(PARAMS_VALUE),
-  state: emptyObjectAccessor(STATE_VALUE),
+  params: lazyAccessor(PARAMS_VALUE, emptyObject),
+  state: lazyAccessor(STATE_VALUE, emptyObject),
   path: lazyAccessor(PATHNAME, pathnameOf),
   query: lazyAccessor(Symbol(), (ctx) => new URL(ctx.req.url).searchParams),
 }
@@ -366,7 +350,9 @@ export function makeContext<State>(
     // Clone so mutating ctx.params cannot rewrite req.params. Empty params
     // and the default empty state are created lazily on first access.
     params ? { ...params } : null,
-    initialState.l ? null : initialState(),
+    initialState === (EMPTY_INITIAL_STATE as unknown as () => State)
+      ? null
+      : initialState(),
     server,
     route,
   ) as unknown as Context<State>
@@ -453,7 +439,7 @@ export function compose<State>(
     try {
       const result = next(ctx)
       if (result instanceof Response) return result
-      if (result instanceof Promise || isThenable(result)) {
+      if (isThenable(result)) {
         return Promise.resolve(result).then(
           (response) => {
             try {
