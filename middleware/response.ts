@@ -63,6 +63,9 @@ function withDefaultContentType(
 export function json<T>(value: T, init?: ResponseInit): TypedResponse<T> {
   const status = statusOf(init)
   if (NULL_BODY_STATUSES.has(status)) {
+    if (JSON.stringify(value) === undefined) {
+      throw new TypeError("Value is not JSON serializable")
+    }
     return new Response(null, {
       ...withDefaultContentType(init, JSON_CONTENT_TYPE),
       status,
@@ -160,6 +163,233 @@ function abortReason(signal: AbortSignal): unknown {
 function errorStream(error: unknown): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start: (controller) => controller.error(error),
+  })
+}
+
+const ENCODED_STREAMS = new WeakSet<object>()
+
+function encodeStreamChunk(chunk: any): any {
+  return typeof chunk === "string" ? ENCODER.encode(chunk) : chunk
+}
+
+function wrapReader(reader: any): any {
+  const read = reader.read.bind(reader)
+  const encodeResult = (result: any) => {
+    if (result.done) return result
+    const value = result.value
+    return typeof value === "string"
+      ? { done: false, value: ENCODER.encode(value) }
+      : result
+  }
+  const readEncoded = () => {
+    const promise = read()
+    let peeked: any
+    try {
+      peeked = Bun.peek(promise)
+    } catch {
+      return promise
+    }
+    if (!(peeked instanceof Promise)) {
+      if (peeked.done || typeof peeked.value !== "string") return promise
+      return Promise.resolve(encodeResult(peeked))
+    }
+    return promise.then(encodeResult)
+  }
+  try {
+    Object.defineProperty(reader, "read", {
+      configurable: true,
+      writable: true,
+      value: readEncoded,
+    })
+    return reader
+  } catch {
+    return {
+      read: readEncoded,
+      cancel: (reason?: unknown) => reader.cancel(reason),
+      releaseLock: () => reader.releaseLock(),
+      get closed() {
+        return reader.closed
+      },
+    }
+  }
+}
+
+function patchStringStream(source: ReadableStream<any>): boolean {
+  if (ENCODED_STREAMS.has(source)) return true
+  const getReader: any = source.getReader
+  if (typeof getReader !== "function") return false
+  const patchedGetReader = function (this: ReadableStream<any>, ...args: any[]) {
+    return wrapReader(getReader.apply(this, args))
+  }
+  try {
+    Object.defineProperty(source, "getReader", {
+      configurable: true,
+      writable: true,
+      value: patchedGetReader,
+    })
+  } catch {
+    return false
+  }
+  const patchedValues = function (options?: { preventCancel?: boolean }) {
+    const reader = source.getReader()
+    let done = false
+    const iterator: AsyncIterableIterator<any> = {
+      async next() {
+        if (done) return { done: true, value: undefined }
+        const result = await reader.read()
+        if (result.done) {
+          done = true
+          try {
+            reader.releaseLock()
+          } catch {}
+          return { done: true, value: undefined }
+        }
+        return { done: false, value: result.value }
+      },
+      async return(value?: any) {
+        if (!done) {
+          done = true
+          if (!options?.preventCancel) {
+            try {
+              await reader.cancel(value)
+            } catch {}
+          }
+          try {
+            reader.releaseLock()
+          } catch {}
+        }
+        return { done: true, value }
+      },
+      [Symbol.asyncIterator]() {
+        return this
+      },
+    }
+    return iterator
+  }
+  try {
+    Object.defineProperty(source, "values", {
+      configurable: true,
+      writable: true,
+      value: patchedValues,
+    })
+    Object.defineProperty(source, Symbol.asyncIterator, {
+      configurable: true,
+      writable: true,
+      value: patchedValues,
+    })
+  } catch {}
+  ENCODED_STREAMS.add(source)
+  return true
+}
+
+function proxyReadableStream(
+  source: ReadableStream<any>,
+  signal?: AbortSignal,
+): ReadableStream<Uint8Array> {
+  let reader: any
+  let done = false
+  let cleanup = () => {}
+  const finish = (): boolean => {
+    if (done) return false
+    done = true
+    cleanup()
+    return true
+  }
+  const release = () => {
+    const current = reader
+    reader = undefined
+    try {
+      current?.releaseLock()
+    } catch {}
+  }
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (!signal) return
+      const onAbort = () => {
+        if (!finish()) return
+        const current = reader
+        reader = undefined
+        if (current) {
+          try {
+            void current
+              .cancel(signal.reason)
+              .catch(() => {})
+              .finally(() => {
+                try {
+                  current.releaseLock()
+                } catch {}
+              })
+          } catch {}
+        } else {
+          disposeStreamSource(source, signal.reason)
+        }
+        try {
+          controller.error(abortReason(signal))
+        } catch {}
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
+      cleanup = () => signal.removeEventListener("abort", onAbort)
+    },
+    async pull(controller) {
+      if (done) return
+      let current = reader
+      if (!current) {
+        try {
+          current = source.getReader() as any
+          reader = current
+        } catch (error) {
+          if (finish()) controller.error(error)
+          return
+        }
+      }
+      try {
+        const result = await current.read()
+        if (done) return
+        if (result.done) {
+          finish()
+          release()
+          controller.close()
+          return
+        }
+        controller.enqueue(encodeStreamChunk(result.value))
+      } catch (error) {
+        if (!finish()) return
+        release()
+        controller.error(error)
+      }
+    },
+    cancel(reason) {
+      if (!finish()) return Promise.resolve()
+      const current = reader
+      reader = undefined
+      if (!current) {
+        try {
+          return Promise.resolve(source.cancel(reason)).then(
+            () => {},
+            () => {},
+          )
+        } catch {
+          return Promise.resolve()
+        }
+      }
+      try {
+        return Promise.resolve(current.cancel(reason))
+          .then(
+            () => {},
+            () => {},
+          )
+          .finally(() => {
+            try {
+              current.releaseLock()
+            } catch {}
+          })
+      } catch {
+        try {
+          current.releaseLock()
+        } catch {}
+        return Promise.resolve()
+      }
+    },
   })
 }
 
@@ -272,15 +502,12 @@ function streamImpl(
     if (signal?.aborted) {
       disposeStreamSource(body, signal.reason)
       streamBody = errorStream(abortReason(signal))
+    } else if (signal) {
+      streamBody = proxyReadableStream(body, signal)
     } else {
-      if (signal) {
-        signal.addEventListener(
-          "abort",
-          () => disposeStreamSource(body, signal.reason),
-          { once: true },
-        )
-      }
-      streamBody = body as unknown as ReadableStream<Uint8Array>
+      streamBody = patchStringStream(body)
+        ? (body as unknown as ReadableStream<Uint8Array>)
+        : proxyReadableStream(body)
     }
   } else {
     streamBody = iterableToStream(body, signal)
@@ -312,10 +539,12 @@ function encodedStreamImpl(
 /**
  * Build a streaming response without buffering or cloning.
  *
- * `ReadableStream` sources are passed through untouched. Async iterables of
- * strings and/or `Uint8Array` chunks are converted to a pull-based
- * `ReadableStream<Uint8Array>` (strings are UTF-8 encoded). Cancelling the
- * stream or aborting the optional `ctx`/`init.signal` closes the iterator.
+ * `ReadableStream` sources keep their identity and pass byte chunks through
+ * untouched; string chunks are UTF-8 encoded so downstream middleware always
+ * sees `Uint8Array`. Async iterables of strings and/or `Uint8Array` chunks are
+ * converted to a pull-based `ReadableStream<Uint8Array>` (strings are UTF-8
+ * encoded). Cancelling the stream or aborting the optional `ctx`/`init.signal`
+ * closes the iterator; abort listeners are removed on completion or cancel.
  * Null-body statuses (`101`, `204`, `205`, `304`) omit and dispose the source
  * while preserving user headers.
  */
