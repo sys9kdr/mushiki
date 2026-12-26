@@ -1,4 +1,4 @@
-import type { Context, Middleware } from "../index.ts"
+import type { Context, Middleware } from "./core.ts"
 
 /**
  * Internal marker for built-in middleware that is guaranteed to call

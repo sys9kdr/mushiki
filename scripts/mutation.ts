@@ -71,12 +71,12 @@ const MUTANTS: Mutant[] = [
   },
   {
     id: "M03",
-    file: "index.ts",
-    find: "inScopePath(scope, pathnameOf(ctx), prefix)",
+    file: "middleware/core.ts",
+    find: "inScopePath(scope, resolvePathname(ctx), prefix)",
     replace: "true",
     why: "Scoped middleware runs whenever the route pattern may match the scope, regardless of the actual request pathname (scope bypass on dynamic/wildcard routes).",
     killedBy: "scoped middleware does not run for out-of-scope actual paths",
-    adapted: "Scope is checked in scoped() against pathnameOf(ctx); pattern pruning happens separately in patternMayMatchScope().",
+    adapted: "Scope is checked in scoped() against the resolved pathname; pattern pruning happens separately in patternMayMatchScope().",
   },
   {
     id: "M04",
@@ -89,7 +89,7 @@ const MUTANTS: Mutant[] = [
   },
   {
     id: "M05",
-    file: "index.ts",
+    file: "middleware/core.ts",
     find: [
       "    next = (ctx) => {",
       "      let called = false",
@@ -99,7 +99,6 @@ const MUTANTS: Mutant[] = [
       "        }",
       "        called = true",
       "        if (c !== undefined && c !== ctx && c.req === ctx!.req) {",
-      '          if (!("signal" in (c as any))) (c as Context<State>).signal = ctx!.signal',
     ].join("\n"),
     replace: [
       "    next = (ctx) => {",
@@ -110,7 +109,6 @@ const MUTANTS: Mutant[] = [
       "        }",
       "        called = true",
       "        if (c !== undefined && c !== ctx && c.req === ctx!.req) {",
-      '          if (!("signal" in (c as any))) (c as Context<State>).signal = ctx!.signal',
     ].join("\n"),
     why: "Removes the double-next guard, letting middleware run the downstream chain twice.",
     killedBy: "middleware calling next() twice is rejected",
@@ -118,7 +116,7 @@ const MUTANTS: Mutant[] = [
   },
   {
     id: "M06",
-    file: "index.ts",
+    file: "middleware/core.ts",
     find: "throw new TypeError(`${who} must return a Response (got ${typeof response})`)",
     replace: 'return new Response("Welcome")',
     why: "A handler/middleware returning a non-Response (e.g. undefined) becomes a 200 Welcome response instead of a 500.",
@@ -353,9 +351,9 @@ const MUTANTS: Mutant[] = [
   },
   {
     id: "M26",
-    file: "index.ts",
-    find: "this.initialState = () => ({ ...initialState })",
-    replace: "this.initialState = () => initialState as State",
+    file: "middleware/core.ts",
+    find: "return () => ({ ...initialState })",
+    replace: "return () => initialState as State",
     why: "Shares the initial state object across requests, leaking per-request state between them.",
     killedBy: "per-request state is isolated between requests",
     adapted: "Value initial state is shallow-cloned per request in the constructor.",
@@ -363,8 +361,8 @@ const MUTANTS: Mutant[] = [
   {
     id: "M27",
     file: "index.ts",
-    find: "fetchChain.push(scoped(this.middlewares[i]!))",
-    replace: "void 0",
+    find: "const fetchChain = fetchMiddlewareChain(this.middlewares, rootPathnameOf)",
+    replace: "const fetchChain = []",
     why: "The notFound fallback skips global and scoped middleware, enabling auth bypass on unmatched paths.",
     killedBy: "notFound fallback runs global and scoped middleware",
     adapted: "Fallback is the fetch handler composed over all middleware entries.",
@@ -380,7 +378,7 @@ const MUTANTS: Mutant[] = [
   },
   {
     id: "M29",
-    file: "index.ts",
+    file: "middleware/core.ts",
     find: "params ? { ...params } : null,",
     replace: "null,",
     why: "Route params never reach the handler context.",
@@ -735,7 +733,7 @@ const MUTANTS: Mutant[] = [
   },
   {
     id: "index-scope-literal-guard",
-    file: "index.ts",
+    file: "middleware/core.ts",
     find: "if (!LITERAL_SEGMENT.test(scopeSegment)) return false",
     replace: "if (false) return false",
     why: "Non-literal scope segments (e.g. /:id) are treated as statically guaranteed, eliding the runtime pathname check.",
@@ -744,7 +742,7 @@ const MUTANTS: Mutant[] = [
   },
   {
     id: "index-scope-pattern-wildcard",
-    file: "index.ts",
+    file: "middleware/core.ts",
     find: 'if (segment === "*") return true',
     replace: 'if (segment === "*") return false',
     why: "Scope pruning drops middleware for wildcard routes that can match paths under the scope.",
