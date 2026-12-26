@@ -351,6 +351,47 @@ describe("body request-scoped cache", () => {
     expect(pulls).toBe(1)
   })
 
+  test("chunked JSON, form, and text bodies parse and cache exact wire bytes", async () => {
+    const cases: Array<{ contentType: string; text: string; expected: unknown }> = [
+      { contentType: "application/json", text: '{"ok":true}', expected: { ok: true } },
+      {
+        contentType: "application/x-www-form-urlencoded",
+        text: "a=1&a=2",
+        expected: { a: ["1", "2"] },
+      },
+      { contentType: "text/plain; charset=utf-8", text: "héllo", expected: "héllo" },
+    ]
+    for (const testCase of cases) {
+      const wire = encoder.encode(testCase.text)
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(wire.slice(0, 2))
+          controller.enqueue(wire.slice(2))
+          controller.close()
+        },
+      })
+      const req = new Request("http://localhost/echo", {
+        method: "POST",
+        headers: { "content-type": testCase.contentType },
+        body: stream,
+        duplex: "half",
+      } as RequestInit & { duplex: "half" })
+      let rawSeen: string | undefined
+      const ctx: any = { req, params: {}, state: {} }
+      const result = body()(ctx, (c: any) =>
+        body({ raw: true })(c, (c2: any) => {
+          rawSeen = decoder.decode(c2.state.rawBody)
+          return Response.json(c2.state.body ?? null)
+        }),
+      )
+      expect(result instanceof Promise).toBe(true)
+      const res = await result
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual(testCase.expected)
+      expect(rawSeen).toBe(testCase.text)
+    }
+  })
+
   test("fast-path JSON body can be upgraded to raw and verified on reuse", async () => {
     const req = new Request("http://localhost/echo", {
       method: "POST",

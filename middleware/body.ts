@@ -174,43 +174,36 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     finishCompressed,
   )
   const reuse = createReuse(limit, raw, verify)
-  const skipPresence: (
-    req: Request,
-    knownLength: number | undefined,
-    overLimit: boolean,
-  ) => boolean =
-    !raw && verify === undefined
-      ? (req, knownLength, overLimit) =>
-          knownLength !== undefined &&
-          knownLength > 0 &&
-          !overLimit &&
-          typeof req.method === "string" &&
-          req.method !== "GET" &&
-          req.method !== "HEAD"
-      : () => false
   const setEmpty = (ctx: Context<any>) => {
     ;(ctx.state as BodyState).body = undefined
     if (raw) (ctx.state as RawBodyState).rawBody = new Uint8Array(0)
   }
-  const findParser: (essence: string) => BodyParser<any> | undefined =
-    parsers === undefined
-      ? () => undefined
-      : (essence) =>
-          parsers.get(essence) ?? parsers.get("*/*") ?? parsers.get("*")
-
   return markSingleNext((ctx, next) => {
     const req = ctx.req
     const headers = req.headers
+    let knownLength: number | undefined
+    let overLimit = false
     const rawLength = headers.get("content-length")
-    const contentLength = rawLength === null ? Number.NaN : Number(rawLength)
-    const finiteLength = Number.isFinite(contentLength)
-    const knownLength =
-      finiteLength && contentLength >= 0 ? contentLength : undefined
-    const overLimit = finiteLength && contentLength > limit
+    if (rawLength !== null) {
+      const contentLength = Number(rawLength)
+      if (Number.isFinite(contentLength)) {
+        if (contentLength >= 0) knownLength = contentLength
+        if (contentLength > limit) overLimit = true
+      }
+    }
     // A positive Content-Length with the simple fast path guarantees a body
     // exists for valid requests; skip the expensive req.body stream getter.
     let requestBody: ReadableStream<Uint8Array> | undefined
-    if (!skipPresence(req, knownLength, overLimit)) {
+    if (
+      raw ||
+      verify !== undefined ||
+      knownLength === undefined ||
+      knownLength <= 0 ||
+      overLimit ||
+      typeof req.method !== "string" ||
+      req.method === "GET" ||
+      req.method === "HEAD"
+    ) {
       requestBody = req.body ?? undefined
       if (!requestBody) {
         setEmpty(ctx)
@@ -236,7 +229,10 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     const contentType = headers.get("content-type") ?? ""
     const rawEncoding = headers.get("content-encoding")
     const { essence, charset, boundary } = parseContentType(contentType)
-    const customParser = findParser(essence)
+    const customParser =
+      parsers === undefined
+        ? undefined
+        : (parsers.get(essence) ?? parsers.get("*/*") ?? parsers.get("*"))
 
     if (
       customParser === undefined &&
@@ -273,12 +269,12 @@ const REJECTED = Symbol("body.rejected")
 
 function peekResult<T>(promise: Promise<T>): T | Promise<T> | typeof REJECTED {
   const status = Bun.peek.status(promise)
-  if (status === "pending") return promise
+  if (status === "fulfilled") return Bun.peek(promise) as T
   if (status === "rejected") {
     promise.catch(() => {})
     return REJECTED
   }
-  return Bun.peek(promise) as T
+  return promise
 }
 
 function peekMaybe<T>(value: T | Promise<T>): T | Promise<T> | typeof REJECTED {
@@ -719,12 +715,12 @@ function readLimited<T>(
   const pump = (): T | Promise<T> => {
     const pending = reader.read()
     const status = Bun.peek.status(pending)
-    if (status === "pending") return pending.then(take, error)
+    if (status === "fulfilled") return take(Bun.peek(pending))
     if (status === "rejected") {
       pending.catch(() => {})
       return error()
     }
-    return take(Bun.peek(pending))
+    return pending.then(take, error)
   }
   try {
     reader = stream.getReader()
@@ -853,11 +849,11 @@ function parse(
   }
   // JSON exchanged between systems MUST be UTF-8 (RFC 8259 §8.1);
   // invalid bytes are a 400, not silently replaced with U+FFFD.
-  const label =
-    essenceIsJson(essence) || essence === "application/x-www-form-urlencoded"
-      ? "utf-8"
-      : charset ?? "utf-8"
-  return parseText(decode(buffer, label), essence)
+  if (essenceIsJson(essence)) return JSON.parse(utf8Fatal.decode(buffer))
+  if (essence === "application/x-www-form-urlencoded") {
+    return parseFormText(utf8Fatal.decode(buffer))
+  }
+  return decode(buffer, charset ?? "utf-8")
 }
 
 function parseText(text: string, essence: string): unknown {
