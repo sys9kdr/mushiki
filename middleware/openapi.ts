@@ -3,11 +3,13 @@ import type {
   RouteInspection,
   RouteOperationMeta,
 } from "./route-meta.ts"
+import type { StandardSchemaV1 } from "./validate.ts"
 import { resolveOperationMeta } from "./route-meta.ts"
 import {
   applyPathPrefix,
   mergeValidationProperties,
   normalizeResponseMeta,
+  openApiResponseStatusKey,
   operationIdFor,
   pathParamNames,
   pathTemplate,
@@ -274,6 +276,24 @@ function buildOperation(
   return operation
 }
 
+function responseDescription(status: string): string {
+  if (status.toLowerCase() === "default") return "Default response"
+  switch (status[0]) {
+    case "1":
+      return "Informational"
+    case "2":
+      return "OK"
+    case "3":
+      return "Redirect"
+    case "4":
+      return "Client error"
+    case "5":
+      return "Server error"
+    default:
+      return "Response"
+  }
+}
+
 function buildResponses(
   inspection: RouteInspection,
   meta: RouteOperationMeta,
@@ -284,6 +304,28 @@ function buildResponses(
     for (const [status, value] of Object.entries(meta.responses)) {
       responses[String(status)] = normalizeResponseMeta(value)
     }
+  }
+
+  const derived = new Map<
+    string,
+    { schema: StandardSchemaV1; parse: "auto" | "json" | "text" }
+  >()
+  for (const validation of inspection.responseValidations) {
+    for (const [status, schema] of Object.entries(validation.responses)) {
+      derived.set(openApiResponseStatusKey(status), { schema, parse: validation.parse })
+    }
+  }
+  for (const [key, entry] of derived) {
+    const existing = responses[key]
+    if (existing?.content !== undefined) continue
+    const content = {
+      [entry.parse === "text" ? "text/plain" : "application/json"]: {
+        schema: toJsonSchema(entry.schema, {}),
+      },
+    }
+    responses[key] = existing
+      ? { ...existing, content }
+      : { description: responseDescription(key), content }
   }
 
   const responseSchema = resolveResponseSchema(validations)

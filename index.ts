@@ -2860,10 +2860,12 @@ export type {
 } from "./middleware/client.ts"
 export {
   getMiddlewareMeta,
+  getResponseValidationMeta,
   getRouteMeta,
   getRouteMetaMap,
   getValidationMeta,
   inspectRoutes,
+  markResponseValidationMeta,
   markValidationMeta,
   mergeOperationMeta,
   mergeRouteMeta,
@@ -2887,7 +2889,9 @@ export type {
   RouteRequestBodyMeta,
   RouteResponseHeaderMeta,
   RouteResponseMeta,
+  RouteResponseValidation,
   RouteValidation,
+  ResponseValidationMetadata,
   ValidationMetadata,
 } from "./middleware/route-meta.ts"
 export { generateOpenApi } from "./middleware/openapi.ts"

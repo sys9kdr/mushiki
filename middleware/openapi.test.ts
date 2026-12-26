@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, validate, type StandardSchemaV1 } from "../index.ts"
+import { createApp, validate, validateResponse, type StandardSchemaV1 } from "../index.ts"
 import { createApp as createTinyApp } from "../tiny.ts"
 import { generateOpenApi } from "./openapi.ts"
 import { generateLlmsTxt as openapiLlmsTxt } from "./openapi.ts"
@@ -367,6 +367,107 @@ describe("generateOpenApi", () => {
 
     const tiny = createTinyApp().get("/tiny/:id", () => new Response("ok"))
     expect(generateOpenApi(tiny).paths["/tiny/{id}"]!.get!.operationId).toBe("getTinyById")
+  })
+
+  test("derives responses from validateResponse metadata with explicit precedence", () => {
+    const explicitUserSchema = {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    }
+    const fallbackSchema = {
+      type: "object",
+      properties: { ok: { type: "boolean" } },
+    }
+    const app = createApp()
+      .get("/single", validateResponse(schema), () => new Response("ok"))
+      .get(
+        "/map",
+        validateResponse(
+          { 201: schema, "2xx": schema, "4xx": schema, default: schema },
+          { parse: "text" },
+        ),
+        () => new Response("ok"),
+      )
+      .describe("/explicit", {
+        responses: {
+          "200": { description: "Explicit user", schema: explicitUserSchema },
+          "404": { description: "Missing" },
+        },
+      })
+      .get("/explicit", validateResponse(schema), () => new Response("ok"))
+      .describe("/desc-only", { responses: { "200": { description: "Wrapped" } } })
+      .get("/desc-only", validateResponse(schema), () => new Response("ok"))
+      .get(
+        "/validate-fallback",
+        validate(schema, { responseSchema: fallbackSchema }),
+        () => new Response("ok"),
+      )
+      .get(
+        "/precedence",
+        validate(schema, { responseSchema: { type: "string" } }),
+        validateResponse(schema),
+        () => new Response("ok"),
+      )
+      .get(
+        "/merged",
+        validateResponse({ 200: schema }),
+        validateResponse({ 200: schema, 201: schema }),
+        () => new Response("ok"),
+      )
+
+    const doc = generateOpenApi(app)
+
+    const single = doc.paths["/single"]!.get!
+    expect(single.responses["200"]).toEqual({
+      description: "OK",
+      content: { "application/json": { schema: {} } },
+    })
+    expect(single.responses["400"]).toBeUndefined()
+
+    const map = doc.paths["/map"]!.get!
+    expect(map.responses["201"]).toEqual({
+      description: "OK",
+      content: { "text/plain": { schema: {} } },
+    })
+    expect(map.responses["2XX"]).toEqual({
+      description: "OK",
+      content: { "text/plain": { schema: {} } },
+    })
+    expect(map.responses["4XX"]).toEqual({
+      description: "Client error",
+      content: { "text/plain": { schema: {} } },
+    })
+    expect(map.responses["default"]).toEqual({
+      description: "Default response",
+      content: { "text/plain": { schema: {} } },
+    })
+
+    const explicit = doc.paths["/explicit"]!.get!
+    expect(explicit.responses["200"]).toEqual({
+      description: "Explicit user",
+      content: { "application/json": { schema: explicitUserSchema } },
+    })
+    expect(explicit.responses["404"]).toEqual({ description: "Missing" })
+
+    expect(doc.paths["/desc-only"]!.get!.responses["200"]).toEqual({
+      description: "Wrapped",
+      content: { "application/json": { schema: {} } },
+    })
+    expect(doc.paths["/validate-fallback"]!.get!.responses["200"]).toEqual({
+      description: "OK",
+      content: { "application/json": { schema: fallbackSchema } },
+    })
+    expect(doc.paths["/validate-fallback"]!.get!.responses["400"]!.description).toBe(
+      "Validation failed",
+    )
+    expect(doc.paths["/precedence"]!.get!.responses["200"]).toEqual({
+      description: "OK",
+      content: { "application/json": { schema: {} } },
+    })
+    const merged = doc.paths["/merged"]!.get!
+    expect(merged.responses["200"]).toBeDefined()
+    expect(merged.responses["201"]).toBeDefined()
   })
 
   test("llms.txt helpers are available from both subpaths", () => {

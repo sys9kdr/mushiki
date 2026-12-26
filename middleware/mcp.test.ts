@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, validate, type StandardSchemaV1 } from "../index.ts"
+import { createApp, validate, validateResponse, type StandardSchemaV1 } from "../index.ts"
 import { createApp as createTinyApp } from "../tiny.ts"
 import { generateMcpTools } from "./mcp.ts"
 
@@ -213,6 +213,40 @@ describe("generateMcpTools", () => {
       properties: { body: true },
       required: ["body"],
     })
+  })
+
+  test("derives outputSchema from response metadata with explicit precedence", () => {
+    const explicitSchema = {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    }
+    const fallbackSchema = {
+      type: "object",
+      properties: { ok: { type: "boolean" } },
+    }
+    const app = createApp()
+      .describe("/single", { responses: { "200": { schema: explicitSchema } } })
+      .get("/single", validateResponse(schema), () => new Response("ok"))
+      .get("/derived", validateResponse(schema), () => new Response("ok"))
+      .describe("/explicit-desc", { responses: { "200": { description: "Only description" } } })
+      .get("/explicit-desc", validateResponse(schema), () => new Response("ok"))
+      .get(
+        "/fallback",
+        validate(schema, { responseSchema: fallbackSchema }),
+        () => new Response("ok"),
+      )
+      .get("/plain", () => new Response("ok"))
+      .get("/class", validateResponse({ "2xx": schema }), () => new Response("ok"))
+
+    const tools = generateMcpTools(app)
+    const byName = new Map(tools.map((tool) => [tool.name, tool]))
+    expect(byName.get("getSingle")!.outputSchema).toEqual(explicitSchema)
+    expect(byName.get("getDerived")!.outputSchema).toEqual({})
+    expect(byName.get("getExplicitDesc")!.outputSchema).toEqual({})
+    expect(byName.get("getFallback")!.outputSchema).toEqual(fallbackSchema)
+    expect(byName.get("getPlain")!.outputSchema).toBeUndefined()
+    expect(byName.get("getClass")!.outputSchema).toEqual({})
   })
 
   test("request body metadata overrides inferred body schema", () => {

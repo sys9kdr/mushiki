@@ -11,6 +11,7 @@ import {
   pathParamNames,
   resolveRequestBody,
   schemaProperties,
+  toJsonSchema,
 } from "./openapi-shared.ts"
 
 export type InspectableApp = {
@@ -25,6 +26,8 @@ export type McpTool = {
     properties?: Record<string, JsonSchema>
     required?: string[]
   }
+  /** Success response schema derived from route/response validation metadata. */
+  outputSchema?: JsonSchema
 }
 
 export type McpToolsOptions = {
@@ -119,6 +122,50 @@ function buildInputSchema(
   return inputSchema
 }
 
+function pickSuccessKey(responses: Record<string, unknown>): string | undefined {
+  if ("200" in responses) return "200"
+  let cls: string | undefined
+  let other: string | undefined
+  let def: string | undefined
+  for (const key in responses) {
+    if (/^2xx$/i.test(key)) cls ??= key
+    else if (/^2\d\d$/.test(key)) other ??= key
+    else if (/^default$/i.test(key)) def = key
+  }
+  return cls ?? other ?? def
+}
+
+function responseSchemaOf(value: unknown): JsonSchema | undefined {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    ("schema" in value || "description" in value || "headers" in value)
+  ) {
+    value = (value as { schema?: unknown }).schema
+  }
+  return value === undefined ? undefined : toJsonSchema(value as any, {})
+}
+
+function resolveOutputSchema(
+  inspection: RouteInspection,
+  meta: RouteOperationMeta | undefined,
+): JsonSchema | undefined {
+  const explicit = meta?.responses
+  if (explicit) {
+    const key = pickSuccessKey(explicit)
+    if (key) {
+      const schema = responseSchemaOf(explicit[key])
+      if (schema !== undefined) return schema
+    }
+  }
+  if (inspection.responseValidations.some((v) => pickSuccessKey(v.responses))) return {}
+  for (let i = inspection.validations.length - 1; i >= 0; i--) {
+    const schema = inspection.validations[i]!.responseSchema
+    if (schema !== undefined) return toJsonSchema(schema, {})
+  }
+  return undefined
+}
+
 /**
  * Generate MCP tool definitions from route metadata and validation metadata.
  * Tool names prefer `meta.mcp.name`, then `meta.operationId`, then a stable
@@ -154,7 +201,10 @@ export function generateMcpTools(
         meta?.mcp?.inputSchema !== undefined
           ? normalizeInputSchema(meta.mcp.inputSchema)
           : buildInputSchema(inspection, meta)
-      tools.push({ name, description, inputSchema })
+      const tool: McpTool = { name, description, inputSchema }
+      const outputSchema = resolveOutputSchema(inspection, meta)
+      if (outputSchema !== undefined) tool.outputSchema = outputSchema
+      tools.push(tool)
     }
   }
 
