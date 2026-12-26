@@ -21,6 +21,8 @@ import {
   resolveOperationMeta,
   setMiddlewareMeta,
   setRouteMeta,
+  type RouteRequestBodyMeta,
+  type RouteResponseMeta,
 } from "./route-meta.ts"
 
 const bodySchema: StandardSchemaV1<unknown, { name: string }> = {
@@ -315,6 +317,265 @@ describe("route metadata", () => {
     clone.summary = "changed"
     expect(getRouteMeta(app, "/x")!.tags).toEqual(["a"])
     expect(getRouteMeta(app, "/x")!.summary).toBeUndefined()
+  })
+
+  test("stored metadata is deeply frozen immediately on set and preserves schema references", () => {
+    const app = {}
+    const responseSchema = {
+      type: "object",
+      properties: { id: { type: "string" } },
+    }
+    const bodySchema = {
+      type: "object",
+      properties: { name: { type: "string" } },
+    }
+    const mcpSchema = {
+      type: "object",
+      properties: { query: { type: "string" } },
+    }
+    const headerSchema = { type: "string" }
+    const standardSchema: StandardSchemaV1<unknown, { ok: boolean }> = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (value) => ({ value: value as { ok: boolean } }),
+      },
+    }
+
+    setRouteMeta(app, "/seed", { summary: "seed" })
+    const map = getRouteMetaMap(app)!
+    setRouteMeta(app, "/x", {
+      tags: ["users"],
+      responses: {
+        "200": {
+          description: "ok",
+          schema: responseSchema,
+          headers: {
+            "x-id": { description: "id", schema: headerSchema },
+          },
+        },
+        "201": { schema: standardSchema },
+      },
+      requestBody: {
+        description: "body",
+        required: true,
+        schema: bodySchema,
+      },
+      mcp: {
+        name: "tool",
+        description: "tool description",
+        inputSchema: mcpSchema,
+        enabled: true,
+      },
+      security: [{ type: ["read"] }],
+      externalDocs: { url: "https://docs.test", description: "docs" },
+      extensions: {
+        "x-nested": {
+          type: "object",
+          responses: { "2xx": { description: "keep" } },
+          list: [{ value: 1 }],
+        },
+      },
+      operations: {
+        GET: {
+          summary: "get",
+          responses: { "2xx": { description: "operation ok" } },
+          requestBody: { description: "operation body", schema: bodySchema },
+          extensions: { "x-op": { nested: { flag: true } } },
+          mcp: { name: "op-tool" },
+          security: [{ bearer: ["read"] }],
+          externalDocs: { url: "https://op.test" },
+        },
+      },
+    })
+
+    // The map reference obtained before the second set sees frozen values
+    // without another getRouteMetaMap() call.
+    const stored = map.get("/x")!
+    expect(Object.isFrozen(stored)).toBe(true)
+    expect(Object.isFrozen(stored.tags)).toBe(true)
+    expect(Object.isFrozen(stored.responses)).toBe(true)
+    const response = stored.responses!["200"] as RouteResponseMeta
+    expect(Object.isFrozen(response)).toBe(true)
+    expect(Object.isFrozen(response.headers)).toBe(true)
+    expect(Object.isFrozen(response.headers!["x-id"])).toBe(true)
+    expect(Object.isFrozen(stored.requestBody)).toBe(true)
+    expect(Object.isFrozen(stored.mcp)).toBe(true)
+    expect(Object.isFrozen(stored.security)).toBe(true)
+    expect(Object.isFrozen(stored.security![0])).toBe(true)
+    expect(Object.isFrozen(stored.security![0]!["type"])).toBe(true)
+    expect(Object.isFrozen(stored.externalDocs)).toBe(true)
+    expect(Object.isFrozen(stored.extensions)).toBe(true)
+    const extension = stored.extensions!["x-nested"] as {
+      type: string
+      responses: Record<string, { description: string }>
+      list: Array<{ value: number }>
+    }
+    expect(extension.type).toBe("object")
+    expect(Object.isFrozen(extension)).toBe(true)
+    expect(Object.isFrozen(extension.responses)).toBe(true)
+    expect(Object.isFrozen(extension.responses["2xx"])).toBe(true)
+    expect(Object.isFrozen(extension.list)).toBe(true)
+    expect(Object.isFrozen(extension.list[0])).toBe(true)
+    expect(Object.keys(extension.responses)).toEqual(["2xx"])
+
+    const operation = stored.operations!.GET!
+    expect(Object.isFrozen(stored.operations)).toBe(true)
+    expect(Object.isFrozen(operation)).toBe(true)
+    expect(Object.isFrozen(operation.responses)).toBe(true)
+    expect(Object.isFrozen(operation.responses!["2XX"])).toBe(true)
+    expect(Object.isFrozen(operation.requestBody)).toBe(true)
+    expect(Object.isFrozen(operation.extensions)).toBe(true)
+    expect(
+      Object.isFrozen(
+        (operation.extensions!["x-op"] as { nested: { flag: boolean } }).nested,
+      ),
+    ).toBe(true)
+    expect(Object.isFrozen(operation.mcp)).toBe(true)
+    expect(Object.isFrozen(operation.security)).toBe(true)
+    expect(Object.isFrozen(operation.security![0])).toBe(true)
+    expect(Object.isFrozen(operation.security![0]!["bearer"])).toBe(true)
+    expect(Object.isFrozen(operation.externalDocs)).toBe(true)
+    expect(Object.keys(operation.responses!)).toEqual(["2XX"])
+
+    // Schemas keep their identity and are not frozen.
+    expect(response.schema).toBe(responseSchema)
+    expect(response.headers!["x-id"]!.schema).toBe(headerSchema)
+    expect((stored.responses!["201"] as RouteResponseMeta).schema).toBe(standardSchema)
+    expect((stored.requestBody as RouteRequestBodyMeta).schema).toBe(bodySchema)
+    expect(stored.mcp!.inputSchema).toBe(mcpSchema)
+    expect(Object.isFrozen(responseSchema)).toBe(false)
+    expect(Object.isFrozen(bodySchema)).toBe(false)
+    expect(Object.isFrozen(mcpSchema)).toBe(false)
+    expect(Object.isFrozen(headerSchema)).toBe(false)
+  })
+
+  test("getRouteMeta deep clones nested metadata without exposing stored state", () => {
+    const app = {}
+    const responseSchema = {
+      type: "object",
+      properties: { id: { type: "string" } },
+    }
+    const bodySchema = {
+      type: "object",
+      properties: { name: { type: "string" } },
+    }
+    const mcpSchema = {
+      type: "object",
+      properties: { query: { type: "string" } },
+    }
+    const input = {
+      responses: {
+        "200": {
+          description: "ok",
+          schema: responseSchema,
+          headers: { "x-id": { description: "id" } },
+        },
+      },
+      requestBody: {
+        description: "body",
+        schema: bodySchema,
+      },
+      mcp: { name: "tool", description: "tool description", inputSchema: mcpSchema },
+      security: [{ bearer: ["read"] }],
+      externalDocs: { url: "https://docs.test", description: "docs" },
+      extensions: { "x-nested": { list: [{ value: 1 }] } },
+      operations: {
+        GET: {
+          responses: { "2xx": { description: "operation ok" } },
+          requestBody: { description: "operation body" },
+          extensions: { "x-op": { nested: { flag: true } } },
+          mcp: { name: "op-tool" },
+          security: [{ bearer: ["read"] }],
+          externalDocs: { url: "https://op.test" },
+        },
+      },
+    }
+    setRouteMeta(app, "/x", input)
+
+    // Mutating the original input nested objects after set is not observed.
+    input.responses["200"].description = "changed input"
+    input.responses["200"].headers["x-id"].description = "changed header"
+    input.requestBody.description = "changed body"
+    input.mcp.name = "changed tool"
+    input.security[0]!.bearer.push("write")
+    input.externalDocs.url = "https://changed.test"
+    input.extensions["x-nested"].list.push({ value: 2 })
+    input.operations.GET.responses["2xx"].description = "changed op"
+
+    const clone = getRouteMeta(app, "/x")!
+    expect(Object.isFrozen(clone)).toBe(false)
+    expect(Object.isFrozen(clone.responses)).toBe(false)
+    expect(Object.isFrozen(clone.responses!["200"])).toBe(false)
+    expect(Object.isFrozen(clone.requestBody)).toBe(false)
+    expect(Object.isFrozen(clone.mcp)).toBe(false)
+    expect(Object.isFrozen(clone.security)).toBe(false)
+    expect(Object.isFrozen(clone.externalDocs)).toBe(false)
+    expect(Object.isFrozen(clone.extensions)).toBe(false)
+    expect(Object.isFrozen(clone.operations)).toBe(false)
+    expect(Object.isFrozen(clone.operations!.GET)).toBe(false)
+
+    const cloneResponse = clone.responses!["200"] as RouteResponseMeta
+    cloneResponse.description = "mutated"
+    cloneResponse.headers!["x-id"]!.description = "mutated header"
+    ;(clone.requestBody as RouteRequestBodyMeta).description = "mutated body"
+    clone.mcp!.description = "mutated tool"
+    ;(clone.security![0]!["bearer"] as string[]).push("admin")
+    clone.externalDocs!.url = "https://mutated.test"
+    const extension = clone.extensions!["x-nested"] as {
+      list: Array<{ value: number }>
+    }
+    extension.list[0]!.value = 99
+    extension.list.push({ value: 3 })
+    const cloneOperation = clone.operations!.GET!
+    ;(cloneOperation.responses!["2XX"] as RouteResponseMeta).description = "mutated op"
+    ;(cloneOperation.requestBody as RouteRequestBodyMeta).description = "mutated op body"
+    ;(cloneOperation.extensions!["x-op"] as { nested: { flag: boolean } }).nested.flag =
+      false
+    cloneOperation.mcp!.name = "mutated op tool"
+    ;(cloneOperation.security![0]!["bearer"] as string[]).push("write")
+    cloneOperation.externalDocs!.url = "https://mutated-op.test"
+
+    const stored = getRouteMetaMap(app)!.get("/x")!
+    expect((stored.responses!["200"] as RouteResponseMeta).description).toBe("ok")
+    expect(
+      (stored.responses!["200"] as RouteResponseMeta).headers!["x-id"]!.description,
+    ).toBe("id")
+    expect((stored.requestBody as RouteRequestBodyMeta).description).toBe("body")
+    expect(stored.mcp!.name).toBe("tool")
+    expect(stored.mcp!.description).toBe("tool description")
+    expect(stored.security).toEqual([{ bearer: ["read"] }])
+    expect(stored.externalDocs).toEqual({
+      url: "https://docs.test",
+      description: "docs",
+    })
+    expect(stored.extensions).toEqual({ "x-nested": { list: [{ value: 1 }] } })
+    const storedOperation = stored.operations!.GET!
+    expect(storedOperation.responses).toEqual({
+      "2XX": { description: "operation ok" },
+    })
+    expect((storedOperation.requestBody as RouteRequestBodyMeta).description).toBe(
+      "operation body",
+    )
+    expect(storedOperation.extensions).toEqual({
+      "x-op": { nested: { flag: true } },
+    })
+    expect(storedOperation.mcp!.name).toBe("op-tool")
+    expect(storedOperation.security).toEqual([{ bearer: ["read"] }])
+    expect(storedOperation.externalDocs).toEqual({ url: "https://op.test" })
+
+    const fresh = getRouteMeta(app, "/x")!
+    expect(fresh.responses!["200"]).toEqual({
+      description: "ok",
+      schema: responseSchema,
+      headers: { "x-id": { description: "id" } },
+    })
+    expect((fresh.responses!["200"] as RouteResponseMeta).schema).toBe(responseSchema)
+    expect((fresh.requestBody as RouteRequestBodyMeta).schema).toBe(bodySchema)
+    expect(fresh.mcp!.inputSchema).toBe(mcpSchema)
+    expect(fresh.operations!.GET!.responses).toEqual({
+      "2XX": { description: "operation ok" },
+    })
   })
 
   test("registry helpers validate input and clone returned metadata", () => {
