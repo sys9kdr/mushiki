@@ -5,7 +5,31 @@ export type CookieState = { cookies?: Record<string, string> }
 
 export function cookie(): Middleware<CookieState> {
   return markSingleNext((ctx, next) => {
-    ctx.state.cookies = parseCookies(ctx.req.headers.get("cookie"))
+    const state = ctx.state as CookieState
+    // Lazy, enumerable own property: spreading/JSON.stringify materializes the
+    // parsed map, while routes that never read state.cookies skip parsing.
+    Object.defineProperty(state, "cookies", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        const value = parseCookies(ctx.req.headers.get("cookie"))
+        Object.defineProperty(state, "cookies", {
+          value,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        })
+        return value
+      },
+      set(value: Record<string, string> | undefined) {
+        Object.defineProperty(state, "cookies", {
+          value,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        })
+      },
+    })
     return next(ctx)
   })
 }

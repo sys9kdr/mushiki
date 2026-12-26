@@ -184,6 +184,41 @@ describe("http conformance: HEAD", () => {
     expect(headCreated.headers.get("content-length")).toBe(String(createdBody.length))
   })
 
+  test("HEAD of a live stream cancels the body and omits content-length", async () => {
+    let cancelled = false
+    let controllerRef: ReadableStreamDefaultController<Uint8Array> | undefined
+    const app = createApp().get(
+      "/live",
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controllerRef = controller
+            },
+            cancel() {
+              cancelled = true
+            },
+          }),
+          { status: 201, statusText: "Created", headers: { "x-live": "yes" } },
+        ),
+    )
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const result = await Promise.race([
+      app.request("/live", { method: "HEAD" }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("HEAD of live stream hung")), 250)
+      }),
+    ])
+    clearTimeout(timer)
+    expect(result.status).toBe(201)
+    expect(result.statusText).toBe("Created")
+    expect(result.headers.get("x-live")).toBe("yes")
+    expect(result.headers.get("content-length")).toBeNull()
+    expect(await result.text()).toBe("")
+    expect(cancelled).toBe(true)
+    expect(controllerRef).toBeDefined()
+  })
+
   test("HEAD runs route middleware and explicit HEAD overrides auto HEAD", async () => {
     let routeHits = 0
     const app = createApp()

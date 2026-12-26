@@ -28,6 +28,29 @@ export type BodyParserOptions = {
 }
 
 const DEFAULT_LIMIT = 1024 * 1024
+const ENCODER = new TextEncoder()
+
+type BodyCache = {
+  /** Exact wire bytes (or lazily encoded from `t`). */
+  r?: Uint8Array
+  /** Decoded text from the native req.text() fast paths. */
+  t?: string
+  /** Parsed body value. */
+  p: unknown
+  /** Decompressed/decoded size used to re-enforce a later limit. */
+  d: number
+}
+
+const BODY_CACHE = new WeakMap<Request, BodyCache>()
+
+function cachedRaw(cache: BodyCache): Uint8Array {
+  return cache.r ?? (cache.r = ENCODER.encode(cache.t!))
+}
+
+function cacheText(req: Request, text: string, parsed: unknown): unknown {
+  BODY_CACHE.set(req, { t: text, p: parsed, d: text.length })
+  return parsed
+}
 
 export function body(options: BodyParserOptions & { raw: true }): Middleware<RawBodyState>
 export function body(options?: BodyParserOptions): Middleware<BodyState>
@@ -58,6 +81,10 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
       ;(ctx.state as BodyState).body = undefined
       if (raw) (ctx.state as RawBodyState).rawBody = new Uint8Array(0)
       return next(ctx)
+    }
+    const cached = BODY_CACHE.get(req)
+    if (cached !== undefined) {
+      return reuseCachedBody(ctx, next, cached, limit, raw, verify)
     }
     if (req.bodyUsed) {
       // Already consumed. If an earlier parser filled state.body (e.g.
@@ -120,6 +147,29 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
 
 const EMPTY_CODINGS: RequestEncoding[] = []
 
+async function reuseCachedBody<State>(
+  ctx: Context<State>,
+  next: Next<State>,
+  cache: BodyCache,
+  limit: number,
+  raw: boolean,
+  verify: BodyVerify<any> | undefined,
+): Promise<Response> {
+  if ((cache.t?.length ?? cache.r!.byteLength) > limit) return tooLarge()
+  if (verify !== undefined) {
+    try {
+      if ((await verify(cachedRaw(cache), ctx)) === false) return invalid()
+    } catch {
+      return invalid()
+    }
+  }
+  if (cache.d > limit) return tooLarge()
+  const state = ctx.state as BodyState
+  if (state.body === undefined) state.body = cache.p
+  if (raw) (ctx.state as RawBodyState).rawBody = cachedRaw(cache)
+  return next(ctx)
+}
+
 async function readJsonKnownLength<State>(
   ctx: Context<State>,
   next: Next<State>,
@@ -135,17 +185,19 @@ async function readJsonKnownLength<State>(
   }
   if (text.length > limit) return tooLarge()
   if (text.length === 0) {
-    ;(ctx.state as BodyState).body = undefined
+    ;(ctx.state as BodyState).body = cacheText(req, text, undefined)
     return next(ctx)
   }
   if (text.includes("\uFFFD")) {
-    if (new TextEncoder().encode(text).byteLength !== knownLength) return invalid()
+    if (ENCODER.encode(text).byteLength !== knownLength) return invalid()
   }
+  let parsed: unknown
   try {
-    ;(ctx.state as BodyState).body = JSON.parse(text)
+    parsed = JSON.parse(text)
   } catch {
     return invalid()
   }
+  ;(ctx.state as BodyState).body = cacheText(req, text, parsed)
   return next(ctx)
 }
 
@@ -185,20 +237,22 @@ async function readBody<State>(
     }
     if (text.length > limit) return tooLarge()
     if (text.length === 0) {
-      ;(ctx.state as BodyState).body = undefined
+      ;(ctx.state as BodyState).body = cacheText(req, text, undefined)
       return next(ctx)
     }
     if (text.includes("\uFFFD")) {
       // TextDecoder replaced invalid UTF-8 bytes; compare against the
       // declared length to distinguish that from a literal U+FFFD.
-      const bytes = new TextEncoder().encode(text).byteLength
+      const bytes = ENCODER.encode(text).byteLength
       if (bytes !== knownLength) return invalid()
     }
+    let parsed: unknown
     try {
-      ;(ctx.state as BodyState).body = parseText(text, essence)
+      parsed = parseText(text, essence)
     } catch {
       return invalid()
     }
+    ;(ctx.state as BodyState).body = cacheText(req, text, parsed)
     return next(ctx)
   }
 
@@ -238,16 +292,20 @@ async function readBody<State>(
   }
 
   if (buffer.byteLength === 0) {
+    BODY_CACHE.set(req, { r: rawBytes, p: undefined, d: 0 })
     ;(ctx.state as BodyState).body = undefined
     if (raw) (ctx.state as RawBodyState).rawBody = rawBytes
     return next(ctx)
   }
 
+  let parsed: unknown
   try {
-    ;(ctx.state as BodyState).body = parse(buffer, essence, charset, boundary)
+    parsed = parse(buffer, essence, charset, boundary)
   } catch {
     return invalid()
   }
+  BODY_CACHE.set(req, { r: rawBytes, p: parsed, d: buffer.byteLength })
+  ;(ctx.state as BodyState).body = parsed
   if (raw) (ctx.state as RawBodyState).rawBody = rawBytes
 
   return next(ctx)
