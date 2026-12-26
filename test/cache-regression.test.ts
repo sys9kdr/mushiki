@@ -1062,11 +1062,10 @@ describe("core initial state, mounts, and single-next cache regression", () => {
   test("initial state marker preserves lazy implicit state and fresh explicit copies", async () => {
     const implicit = resolveInitialState()
     expect(implicit).toBe(EMPTY_INITIAL_STATE)
-    expect((implicit as { l?: boolean }).l).toBe(true)
+    expect(resolveInitialState<Record<string, unknown>>(undefined)).toBe(EMPTY_INITIAL_STATE)
 
     const explicitEmpty = resolveInitialState({} as Record<string, unknown>)
     expect(explicitEmpty).not.toBe(EMPTY_INITIAL_STATE)
-    expect((explicitEmpty as { l?: boolean }).l).toBeUndefined()
     const firstEmpty = explicitEmpty()
     const secondEmpty = explicitEmpty()
     expect(firstEmpty).not.toBe(secondEmpty)

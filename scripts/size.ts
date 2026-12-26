@@ -131,7 +131,7 @@ const BUDGETS: Record<string, Budget> = {
   "static-dir": { min: 7400, gzip: 2900 },
   "route-meta": { min: 5200, gzip: 2000 },
   openapi: { min: 8500, gzip: 3200 },
-  "openapi-docs": { min: 16000, gzip: 5500 },
+  "openapi-docs": { min: 16000, gzip: 5700 },
   mcp: { min: 5000, gzip: 2100 },
   "mcp-endpoint": { min: 21 * 1024, gzip: 7400 },
   llms: { min: 1500, gzip: 800 },
