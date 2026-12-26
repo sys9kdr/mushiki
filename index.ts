@@ -123,6 +123,58 @@ export type StaticRouteValue =
 
 export type Routes = Record<string, Partial<Record<Method, RouteHandler | StaticRouteValue>>>
 
+/** Message payload delivered to a WebSocket route's `message` handler. */
+export type WsMessage = Parameters<Bun.WebSocketHandler<any>["message"]>[1]
+/** Payload delivered to a WebSocket route's `ping`/`pong` handlers. */
+export type WsPingData = Parameters<NonNullable<Bun.WebSocketHandler<any>["ping"]>>[1]
+
+/**
+ * Per-connection `ws.data` for a WebSocket route: the HTTP upgrade context
+ * (request, decoded params, middleware state, route, signal, clientIp, server)
+ * plus the value initialized by the route's `data` option.
+ */
+export type WsData<State = {}, Data = undefined> = Context<State> & {
+  /** Matched route pattern (e.g. `"/chat/:room"`). */
+  route: string
+  /** Per-connection value from the route's `data` factory/value. */
+  data: Data
+}
+
+/** Bun server socket whose `data` is the typed route connection context. */
+export type WsSocket<State = {}, Data = undefined> = Bun.ServerWebSocket<
+  WsData<State, Data>
+>
+
+/**
+ * Per-path WebSocket handlers. The upgrade handshake is an HTTP GET route, so
+ * global, scoped, and route-level middleware run first and may reject the
+ * request with a normal `Response` (e.g. `401`). On success the connection's
+ * `ws.data` carries the upgrade context and the initialized `data` value.
+ */
+export type WsHandlers<State = {}, Data = undefined> = {
+  /**
+   * Per-connection data. Pass a factory `(ctx) => data` to derive it from the
+   * upgrade request's params/state/headers, or a plain value to share it.
+   */
+  data?: Data | ((ctx: Context<State>) => Data)
+  open?: (ws: WsSocket<State, Data>) => void | Promise<void>
+  message?: (ws: WsSocket<State, Data>, message: WsMessage) => void | Promise<void>
+  close?: (
+    ws: WsSocket<State, Data>,
+    code: number,
+    reason: string,
+  ) => void | Promise<void>
+  drain?: (ws: WsSocket<State, Data>) => void | Promise<void>
+  ping?: (ws: WsSocket<State, Data>, data: WsPingData) => void | Promise<void>
+  pong?: (ws: WsSocket<State, Data>, data: WsPingData) => void | Promise<void>
+  /**
+   * Called when any of this route's callbacks throws or rejects (including
+   * async rejections). Failures are isolated so a bad handler cannot crash
+   * the server; without this hook they are logged with `console.error`.
+   */
+  error?: (error: unknown, ws: WsSocket<State, Data>) => void | Promise<void>
+}
+
 export type ServeConfigWithoutWebSocket = {
   // `Record<string, any>` keeps `Bun.serve({ ...app.toBun() })` assignable
   // to Bun's XOR'd `Options` union (which forbids `websocket?: T | undefined`
@@ -211,6 +263,7 @@ type Route<State> = {
   middlewares: Middleware<State>[]
   finalizers: FinalizeHandler<State>[]
   handler: Handler<State> | StaticRouteValue
+  wsHandlers?: WsHandlers<State, any>
 }
 
 type MiddlewareEntry<State> = {
@@ -723,15 +776,162 @@ export class App<State = {}> {
     return this
   }
 
-  websocket(handler: Bun.WebSocketHandler<any>): this {
-    this.wsHandler = handler
+  /** Register the global Bun WebSocket handler used by `toBun()`/`start()`. */
+  websocket(handler: Bun.WebSocketHandler<any>): this
+  /** Register a typed WebSocket endpoint at `path` (upgraded through a GET route). */
+  websocket<Data = undefined>(
+    path: string,
+    handlers: WsHandlers<State, Data>,
+  ): this
+  websocket<S1 extends object, Data = undefined>(
+    path: string,
+    mw1: Middleware<S1>,
+    handlers: WsHandlers<State & S1, Data>,
+  ): this
+  websocket<S1 extends object, S2 extends object, Data = undefined>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handlers: WsHandlers<State & S1 & S2, Data>,
+  ): this
+  websocket<S1 extends object, S2 extends object, S3 extends object, Data = undefined>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handlers: WsHandlers<State & S1 & S2 & S3, Data>,
+  ): this
+  websocket(
+    pathOrHandler: string | Bun.WebSocketHandler<any>,
+    ...args: any[]
+  ): this {
+    if (typeof pathOrHandler === "string") {
+      return this.addWsRoute(pathOrHandler, args)
+    }
+    if (args.length > 0) {
+      throw new TypeError("websocket(handler) accepts a single handler")
+    }
+    this.wsHandler = pathOrHandler
     this.requestPlan = undefined
     return this
   }
 
-  /** Alias for `websocket()`. */
-  ws(handler: Bun.WebSocketHandler<any>): this {
-    return this.websocket(handler)
+  /** Alias for `websocket()`, including path-scoped WebSocket routes. */
+  ws(handler: Bun.WebSocketHandler<any>): this
+  ws<Data = undefined>(
+    path: string,
+    handlers: WsHandlers<State, Data>,
+  ): this
+  ws<S1 extends object, Data = undefined>(
+    path: string,
+    mw1: Middleware<S1>,
+    handlers: WsHandlers<State & S1, Data>,
+  ): this
+  ws<S1 extends object, S2 extends object, Data = undefined>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handlers: WsHandlers<State & S1 & S2, Data>,
+  ): this
+  ws<S1 extends object, S2 extends object, S3 extends object, Data = undefined>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handlers: WsHandlers<State & S1 & S2 & S3, Data>,
+  ): this
+  ws(
+    pathOrHandler: string | Bun.WebSocketHandler<any>,
+    ...args: any[]
+  ): this {
+    if (typeof pathOrHandler === "string") {
+      return this.addWsRoute(pathOrHandler, args)
+    }
+    if (args.length > 0) {
+      throw new TypeError("ws(handler) accepts a single handler")
+    }
+    this.wsHandler = pathOrHandler
+    this.requestPlan = undefined
+    return this
+  }
+
+  /** Explicit alias for the path-scoped `websocket(path, handlers)` overload. */
+  wsRoute<Data = undefined>(
+    path: string,
+    handlers: WsHandlers<State, Data>,
+  ): this
+  wsRoute<S1 extends object, Data = undefined>(
+    path: string,
+    mw1: Middleware<S1>,
+    handlers: WsHandlers<State & S1, Data>,
+  ): this
+  wsRoute<S1 extends object, S2 extends object, Data = undefined>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handlers: WsHandlers<State & S1 & S2, Data>,
+  ): this
+  wsRoute<S1 extends object, S2 extends object, S3 extends object, Data = undefined>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handlers: WsHandlers<State & S1 & S2 & S3, Data>,
+  ): this
+  wsRoute(path: string, ...args: any[]): this {
+    return this.addWsRoute(path, args)
+  }
+
+  private addWsRoute(path: string, args: any[]): this {
+    if (typeof path !== "string" || !path.startsWith("/")) {
+      throw new TypeError(`route path must start with "/": ${JSON.stringify(path)}`)
+    }
+    if (args.length === 0) {
+      throw new TypeError(`WebSocket route ${path} requires a handlers object`)
+    }
+    for (let i = 0; i < args.length - 1; i++) {
+      assertFunction(args[i], `middleware for route ${path}`)
+    }
+    const handlers = args.at(-1) as WsHandlers<State, any>
+    if (
+      handlers === null ||
+      typeof handlers !== "object" ||
+      Array.isArray(handlers)
+    ) {
+      throw new TypeError(`WebSocket route ${path} requires a handlers object`)
+    }
+    for (const name of [
+      "open",
+      "message",
+      "close",
+      "drain",
+      "ping",
+      "pong",
+      "error",
+    ] as const) {
+      const callback = (handlers as Record<string, unknown>)[name]
+      if (callback !== undefined && typeof callback !== "function") {
+        throw new TypeError(
+          `WebSocket route ${path} ${name} handler must be a function`,
+        )
+      }
+    }
+    const middlewares = args.slice(0, -1) as Middleware<State>[]
+    const finalizers: FinalizeHandler<State>[] = []
+    for (const middleware of middlewares) {
+      const hook = getFinalizeHook(middleware)
+      if (hook) finalizers.push(hook as FinalizeHandler<State>)
+    }
+    this.routes.push({
+      path,
+      methods: ["GET"],
+      handler: makeWsHandshakeHandler(handlers),
+      middlewares,
+      finalizers,
+      wsHandlers: handlers,
+    })
+    this.requestPlan = undefined
+    return this
   }
 
   plugin(plugin: Plugin<State>): this {
@@ -954,6 +1154,7 @@ export class App<State = {}> {
     const appFinalizers =
       this.responseFinalizers.length > 0 ? this.responseFinalizers.slice() : undefined
     const routes: Routes = {}
+    let hasWsRoutes = false
     const info = new Map<
       string,
       {
@@ -966,6 +1167,7 @@ export class App<State = {}> {
     >()
 
     for (const route of this.routes) {
+      if (route.wsHandlers !== undefined) hasWsRoutes = true
       let pathInfo = info.get(route.path)
       if (!pathInfo) {
         const chain: Middleware<State>[] = []
@@ -1133,6 +1335,9 @@ export class App<State = {}> {
       fetch,
     }
 
+    if (hasWsRoutes) {
+      return { ...base, websocket: makeCompositeWebSocketHandler(wsHandler) }
+    }
     if (wsHandler) {
       return { ...base, websocket: wsHandler }
     }
@@ -1266,6 +1471,168 @@ export function createApp<State extends object = {}>(
   initialState?: InitialState<State>,
 ): App<State> {
   return new App<State>(initialState)
+}
+
+const WS_HANDLERS = Symbol("mushiki.wsHandlers")
+
+function isWebSocketUpgrade(req: Request): boolean {
+  return req.headers.get("upgrade")?.toLowerCase() === "websocket"
+}
+
+function makeWsData<State>(
+  ctx: Context<State>,
+  handlers: WsHandlers<State, any>,
+): WsData<State, any> {
+  const init = handlers.data
+  const data =
+    typeof init === "function"
+      ? (init as (ctx: Context<State>) => unknown)(ctx)
+      : init
+  const wsData: WsData<State, any> = {
+    req: ctx.req,
+    params: ctx.params,
+    state: ctx.state,
+    route: ctx.route ?? "",
+    signal: ctx.signal,
+    clientIp: ctx.clientIp,
+    server: ctx.server,
+    data,
+  }
+  Object.defineProperty(wsData, WS_HANDLERS, {
+    value: handlers,
+    enumerable: false,
+  })
+  return wsData
+}
+
+function makeWsHandshakeHandler<State>(
+  handlers: WsHandlers<State, any>,
+): Handler<State> {
+  return (ctx) => {
+    if (!isWebSocketUpgrade(ctx.req)) {
+      return new Response("Upgrade Required", {
+        status: 426,
+        headers: { upgrade: "websocket", connection: "Upgrade" },
+      })
+    }
+    if (!ctx.server) {
+      return new Response("WebSocket upgrade failed", { status: 400 })
+    }
+    const data = makeWsData(ctx, handlers)
+    const server = ctx.server as Bun.Server<WsData<State, any>>
+    const upgraded = server.upgrade(ctx.req, { data })
+    if (!upgraded) {
+      return new Response("WebSocket upgrade failed", { status: 400 })
+    }
+    return undefined as unknown as Response
+  }
+}
+
+type WsCallbackName = "open" | "message" | "close" | "drain" | "ping" | "pong"
+
+const WS_CALLBACK_NAMES = new Set<PropertyKey>([
+  "open",
+  "message",
+  "close",
+  "drain",
+  "ping",
+  "pong",
+  "data",
+])
+
+function reportWsError(
+  source: WsHandlers<any, any>,
+  ws: Bun.ServerWebSocket<any>,
+  error: unknown,
+  phase: WsCallbackName,
+): void {
+  const onError = (source as WsHandlers<any, any>).error
+  if (typeof onError === "function") {
+    try {
+      const result = onError(error, ws as WsSocket<any, any>)
+      if (isThenable(result)) {
+        Promise.resolve(result).catch((handlerError) => {
+          console.error(`WebSocket error handler failed after ${phase}`, handlerError)
+        })
+      }
+    } catch (handlerError) {
+      console.error(`WebSocket error handler failed after ${phase}`, handlerError)
+    }
+    return
+  }
+  console.error(`WebSocket ${phase} handler failed`, error)
+}
+
+function dispatchWsCallback(
+  source: WsHandlers<any, any> | undefined,
+  ws: Bun.ServerWebSocket<any>,
+  phase: WsCallbackName,
+  args: unknown[],
+): void {
+  if (!source) return
+  const callback = (source as Record<string, unknown>)[phase]
+  if (typeof callback !== "function") return
+  try {
+    const result = (callback as (...values: unknown[]) => unknown).call(
+      source,
+      ws,
+      ...args,
+    )
+    if (isThenable(result)) {
+      Promise.resolve(result).catch((error) =>
+        reportWsError(source, ws, error, phase),
+      )
+    }
+  } catch (error) {
+    reportWsError(source, ws, error, phase)
+  }
+}
+
+function makeCompositeWebSocketHandler(
+  globalHandler: Bun.WebSocketHandler<any> | undefined,
+): Bun.WebSocketHandler<any> {
+  const dispatch = (
+    phase: WsCallbackName,
+    ws: Bun.ServerWebSocket<any>,
+    args: unknown[],
+  ) => {
+    const endpoint = (ws.data as Record<symbol, unknown> | undefined)?.[
+      WS_HANDLERS
+    ] as WsHandlers<any, any> | undefined
+    dispatchWsCallback(endpoint ?? globalHandler, ws, phase, args)
+  }
+
+  const handler: Bun.WebSocketHandler<any> = {
+    message(ws, message) {
+      dispatch("message", ws, [message])
+    },
+    open(ws) {
+      dispatch("open", ws, [])
+    },
+    close(ws, code, reason) {
+      dispatch("close", ws, [code, reason])
+    },
+    drain(ws) {
+      dispatch("drain", ws, [])
+    },
+    ping(ws, data) {
+      dispatch("ping", ws, [data])
+    },
+    pong(ws, data) {
+      dispatch("pong", ws, [data])
+    },
+  }
+
+  if (globalHandler) {
+    const target = handler as unknown as Record<string, unknown>
+    const source = globalHandler as unknown as Record<string, unknown>
+    for (const key of Object.keys(source)) {
+      if (WS_CALLBACK_NAMES.has(key)) continue
+      target[key] = source[key]
+    }
+  }
+
+  return handler
 }
 
 type ErrorSink<State> = (
@@ -1433,10 +1800,7 @@ function compose<State>(
 function assertResponse(response: unknown, who: string, req?: Request): Response {
   // Bun WebSocket upgrade: after server.upgrade(req) the handler returns
   // undefined and Bun owns the socket; that is not a forgotten return.
-  if (
-    response === undefined &&
-    req?.headers.get("upgrade")?.toLowerCase() === "websocket"
-  ) {
+  if (response === undefined && req !== undefined && isWebSocketUpgrade(req)) {
     return undefined as unknown as Response
   }
   if (!(response instanceof Response)) {

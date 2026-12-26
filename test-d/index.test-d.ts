@@ -104,6 +104,10 @@ import {
   type ValidateOptions,
   type ValidationSource,
   type ValidationState,
+  type WsData,
+  type WsHandlers,
+  type WsMessage,
+  type WsSocket,
 } from "../index.ts"
 
 type Equal<A, B> =
@@ -1057,3 +1061,108 @@ const badValidationState: ValidationState<typeof typedSchema, "input"> = { input
 void badValidationState
 // @ts-expect-error validate source must be a ValidationSource
 validate(typedSchema, { source: "form" })
+
+// --- WebSocket endpoint contract -------------------------------------------
+
+const wsApp = createApp<{ user: string }>({ user: "alice" })
+
+wsApp.wsRoute("/rooms/:room", {
+  data: (ctx) => ({
+    room: ctx.params.room ?? "",
+    user: ctx.state.user,
+  }),
+  open(ws) {
+    const room: string = ws.data.data.room
+    const user: string = ws.data.data.user
+    const param: string | undefined = ws.data.params.room
+    const route: string = ws.data.route
+    const stateUser: string = ws.data.state.user
+    const req: Request = ws.data.req
+    void room
+    void user
+    void param
+    void route
+    void stateUser
+    void req
+  },
+  message(ws, message) {
+    const payload: WsMessage = message
+    ws.send(payload)
+  },
+  close(ws, code, reason) {
+    const room: string = ws.data.data.room
+    void room
+    void code
+    void reason
+  },
+  error(error, ws) {
+    const room: string = ws.data.data.room
+    void error
+    void room
+  },
+})
+
+// ws() and websocket() accept the same path-scoped overloads.
+wsApp.ws("/a", {
+  data: { tag: "a" },
+  message(ws, message) {
+    const tag: string = ws.data.data.tag
+    void tag
+    ws.send(message)
+  },
+})
+wsApp.websocket("/b", {
+  message(ws) {
+    const user: string = ws.data.state.user
+    void user
+  },
+})
+
+// Middleware state is merged into ws.data.state and the data factory ctx.
+const wsAuth: Middleware<{ user: string }> = (ctx, next) => {
+  const user: string = ctx.state.user
+  void user
+  return next(ctx)
+}
+wsApp.wsRoute("/authed/:id", wsAuth, {
+  data: (ctx) => ({ id: ctx.params.id ?? "" }),
+  open(ws) {
+    const id: string = ws.data.data.id
+    const user: string = ws.data.state.user
+    void id
+    void user
+  },
+})
+
+// The existing global Bun.WebSocketHandler overload remains valid.
+wsApp.ws({ message(_ws, message) { void message } })
+wsApp.websocket({ open() {}, message() {} })
+
+// Unknown data/state fields are rejected.
+wsApp.wsRoute("/bad", {
+  data: () => ({ id: 1 }),
+  open(ws) {
+    const id: number = ws.data.data.id
+    void id
+    // @ts-expect-error unknown connection data field
+    ws.data.data.missing
+    // @ts-expect-error unknown state field
+    ws.data.state.missing
+  },
+})
+
+const wsHandlers: WsHandlers<{ user: string }, { room: string }> = {
+  data: (ctx) => ({ room: ctx.params.room ?? "" }),
+  message(ws, message) {
+    const data: WsData<{ user: string }, { room: string }> = ws.data
+    const socket: WsSocket<{ user: string }, { room: string }> = ws
+    void data
+    void socket
+    void message
+  },
+}
+void wsHandlers
+
+// @ts-expect-error data factory must return the declared Data shape
+const badWsHandlers: WsHandlers<{}, { room: string }> = { data: () => ({ room: 1 }) }
+void badWsHandlers

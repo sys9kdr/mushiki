@@ -528,7 +528,7 @@ await app.start({ port: 3000 })
 * `start(options)` — returns the running `Bun.Server` and installs `SIGINT`/`SIGTERM` handlers that run graceful shutdown and exit (`0`, or `1` if a hook failed). A second signal during shutdown forces the drain/close immediately (hooks still run). Starting an already-started app throws. Pass `handleSignals: false` to manage signals yourself. `options` is `Bun.serve()` options minus `routes`/`fetch`/`error`, which Mushiki owns — so `port`, `hostname`, `tls`, `idleTimeout`, `websocket`, etc. all pass through.
 * `stop(options?)` — graceful shutdown. `stop()` flips `app.draining` synchronously (new requests get `503`; `health()` also reports `503`), waits for in-flight requests up to `drainTimeoutMs` (default 10s), aborts `ctx.signal` and force-closes at the deadline, bounded-drains `waitUntil()` work, runs shutdown hooks with a per-hook `hookTimeoutMs` (default 10s), and removes the signal handlers so the app can be started again. Pass `{ force: true }` to skip draining, or `{ waitUntilTimeoutMs }` to bound post-response work. Throws an `AggregateError` if any hook failed or timed out. Prefer it over `server.stop()`, which cannot remove Mushiki's signal handlers.
 * `app.draining` — `true` from the start of shutdown until the next `start()`; use it for readiness checks.
-* `websocket(handler)` / `ws(handler)` — registers `Bun.serve`'s `websocket` handler in the config returned by `toBun()`.
+* `websocket(handler)` / `ws(handler)` — registers `Bun.serve`'s global `websocket` handler in the config returned by `toBun()`. Path-scoped overloads `websocket(path, ...middleware?, handlers)`, `ws(path, ...middleware?, handlers)`, and `wsRoute(path, ...middleware?, handlers)` register typed per-route endpoints instead; see WebSockets below.
 
 ### Request lifecycle
 
@@ -848,7 +848,62 @@ Bun.serve({
 })
 ```
 
-WebSocket upgrade works through the context's server reference, with the `websocket` handlers passed to `start()`:
+WebSocket endpoints can be declared per path. `app.wsRoute(path, handlers)`,
+`app.ws(path, handlers)`, and `app.websocket(path, handlers)` turn the path into
+a GET upgrade route that converts Bun's `server.upgrade(req, { data })` into a
+route-scoped `Bun.WebSocketHandler`:
+
+```ts
+type State = { user?: string }
+
+const app = createApp<State>()
+  .use((ctx, next) => {
+    ctx.state.user = "alice"
+    return next(ctx)
+  })
+  .wsRoute("/rooms/:room", {
+    // Runs at upgrade time; the return value becomes ws.data.data.
+    data: (ctx) => ({ room: ctx.params.room ?? "", user: ctx.state.user ?? "" }),
+    open(ws) {
+      ws.send(`joined ${ws.data.data.room} as ${ws.data.data.user}`)
+    },
+    message(ws, message) {
+      ws.send(`echo:${ws.data.data.room}:${message}`)
+    },
+    close(ws, code, reason) {
+      console.log(ws.data.data.room, code, reason)
+    },
+    error(error, ws) {
+      console.error("ws handler failed", error)
+    },
+  })
+
+await app.start({ port: 3000 })
+```
+
+* `ws.data` is typed from the app state and the route's `data` option. It
+  carries the upgrade context (`req`, decoded `params`, middleware `state`,
+  matched `route`, `signal`, `clientIp`, and `server`) plus `data`.
+* `data` may be a factory `(ctx) => value` or a plain value. `open`, `message`,
+  `close`, `drain`, `ping`, `pong`, and `error` receive a Bun
+  `ServerWebSocket` whose `data` is that typed context. Callback throws and
+  async rejections are isolated and routed to `error` (or logged if omitted).
+* Global, path-scoped, and route-level middleware run before the upgrade and
+  may short-circuit with a normal `Response` (for example `401`). An upgrade
+  failure returns `400`; a non-upgrade HTTP request to the path returns `426`
+  with `Upgrade: websocket` and `Connection: Upgrade` headers.
+* Successful upgrades return `undefined` internally (the existing
+  `server.upgrade(req)` contract); app finalizers are skipped for that
+  upgrade response and still run for HTTP rejections/responses.
+* `app.websocket(handler)` / `app.ws(handler)` still registers the global Bun
+  handler. When both global and path-scoped endpoints exist, connections
+  upgraded by a route use that route's handlers and other upgrades (for example
+  manual `server.upgrade(req)` in a normal route) fall back to the global
+  handler. Non-callback Bun WebSocket options such as `maxPayloadLength` are
+  copied from the global handler onto the composite handler.
+
+For full manual control, upgrade through the context's server reference and
+pass `websocket` to `start()`:
 
 ```ts
 const app = createApp().get("/ws", ({ req, server }) => {

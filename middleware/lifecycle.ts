@@ -448,7 +448,7 @@ export function finishRouteResponse(
   finalizers?: readonly FinalizeHandler<any>[],
   initialState?: () => any,
 ): Response | Promise<Response> {
-  if (finalizers !== undefined && finalizers.length > 0) {
+  if (finalizers !== undefined && finalizers.length > 0 && response !== undefined) {
     const finalContext = ctx ?? fallbackContext(req, route, initialState)
     const finalized = runAppFinalizers(finalizers, finalContext, response)
     if (finalized instanceof Promise) {
