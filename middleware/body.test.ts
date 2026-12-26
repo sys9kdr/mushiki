@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, body, type App } from "../index.ts"
+import { createApp, body, type App, type Middleware } from "../index.ts"
 
 async function withApp<State>(app: App<State>, fn: (base: string) => Promise<void>) {
   const server = Bun.serve({ port: 0, ...app.toBun() })
@@ -105,6 +105,213 @@ describe("body", () => {
       })
       expect(res.status).toBe(413)
     })
+  })
+})
+
+describe("body sync fast paths", () => {
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
+
+  function invokeSync(
+    mw: Middleware<any>,
+    req: Request,
+    state: Record<string, any> = {},
+  ) {
+    const ctx: any = { req, params: {}, state }
+    const res = mw(ctx, () => new Response("ok"))
+    return { res, state }
+  }
+
+  test("buffered known-length JSON, text, and urlencoded bodies resolve synchronously", () => {
+    const cases: Array<{ contentType: string; body: string; expected: unknown }> = [
+      { contentType: "application/json", body: '{"a":1}', expected: { a: 1 } },
+      { contentType: "text/plain", body: "hello", expected: "hello" },
+      {
+        contentType: "application/x-www-form-urlencoded",
+        body: "a=1&b=two",
+        expected: { a: "1", b: "two" },
+      },
+    ]
+    for (const testCase of cases) {
+      const req = new Request("http://localhost/echo", {
+        method: "POST",
+        headers: {
+          "content-type": testCase.contentType,
+          "content-length": String(encoder.encode(testCase.body).byteLength),
+        },
+        body: testCase.body,
+      })
+      const { res, state } = invokeSync(body(), req)
+      expect(res instanceof Response).toBe(true)
+      expect((res as Response).status).toBe(200)
+      expect(state.body).toEqual(testCase.expected)
+      expect(req.bodyUsed).toBe(true)
+    }
+  })
+
+  test("buffered raw and sync verify resolve synchronously", () => {
+    const text = '{"ok":true}'
+    const req = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": String(text.length),
+      },
+      body: text,
+    })
+    let verified: Uint8Array | undefined
+    const { res, state } = invokeSync(
+      body({
+        raw: true,
+        verify: (raw) => {
+          verified = raw
+          return true
+        },
+      }),
+      req,
+    )
+    expect(res instanceof Response).toBe(true)
+    expect(state.body).toEqual({ ok: true })
+    expect(decoder.decode(state.rawBody)).toBe(text)
+    expect(decoder.decode(verified!)).toBe(text)
+  })
+
+  test("buffered malformed JSON and invalid UTF-8 reject synchronously", () => {
+    const badJson = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": "4" },
+      body: "{bad",
+    })
+    const badJsonResult = invokeSync(body(), badJson)
+    expect(badJsonResult.res instanceof Response).toBe(true)
+    expect((badJsonResult.res as Response).status).toBe(400)
+
+    const badUtf8 = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": "1" },
+      body: new Uint8Array([0xff]),
+    })
+    const badUtf8Result = invokeSync(body(), badUtf8)
+    expect(badUtf8Result.res instanceof Response).toBe(true)
+    expect((badUtf8Result.res as Response).status).toBe(400)
+  })
+
+  test("buffered cached body reuse keeps parsed/raw data", async () => {
+    const req = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": "11",
+      },
+      body: '{"ok":true}',
+    })
+    const first = invokeSync(body(), req)
+    expect(first.res instanceof Response).toBe(true)
+    expect(first.state.body).toEqual({ ok: true })
+
+    const secondCtx: any = { req, params: {}, state: {} }
+    const second = await body({ raw: true, verify: () => true })(
+      secondCtx,
+      () => new Response("ok"),
+    )
+    expect(second.status).toBe(200)
+    expect(secondCtx.state.body).toEqual({ ok: true })
+    expect(decoder.decode(secondCtx.state.rawBody)).toBe('{"ok":true}')
+  })
+
+  test("locked buffered body rejects synchronously without unhandled rejection", () => {
+    const req = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: { "content-type": "text/plain", "content-length": "3" },
+      body: "abc",
+    })
+    const reader = req.body!.getReader()
+    try {
+      const { res } = invokeSync(body(), req)
+      expect(res instanceof Response).toBe(true)
+      expect((res as Response).status).toBe(400)
+    } finally {
+      reader.releaseLock()
+    }
+  })
+
+  test("known-length async streams use the Promise fallback for text and bytes", async () => {
+    const payload = '{"later":true}'
+    const makeAsyncStream = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          queueMicrotask(() => {
+            controller.enqueue(encoder.encode(payload))
+            controller.close()
+          })
+        },
+      })
+    const textReq = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": String(payload.length),
+      },
+      body: makeAsyncStream(),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
+    const textCtx: any = { req: textReq, params: {}, state: {} }
+    const textResult = body()(textCtx, () => new Response("ok"))
+    expect(textResult instanceof Promise).toBe(true)
+    expect((await textResult).status).toBe(200)
+    expect(textCtx.state.body).toEqual({ later: true })
+
+    const rawReq = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": String(payload.length),
+      },
+      body: makeAsyncStream(),
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
+    const rawCtx: any = { req: rawReq, params: {}, state: {} }
+    const rawResult = body({ raw: true })(rawCtx, () => new Response("ok"))
+    expect(rawResult instanceof Promise).toBe(true)
+    expect((await rawResult).status).toBe(200)
+    expect(rawCtx.state.body).toEqual({ later: true })
+    expect(decoder.decode(rawCtx.state.rawBody)).toBe(payload)
+  })
+
+  test("streaming requests and async verify keep the Promise fallback", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('{"stream":true}'))
+        controller.close()
+      },
+    })
+    const streamReq = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
+    const streamCtx: any = { req: streamReq, params: {}, state: {} }
+    const streamResult = body()(streamCtx, () => new Response("ok"))
+    expect(streamResult instanceof Promise).toBe(true)
+    const streamRes = await streamResult
+    expect(streamRes.status).toBe(200)
+    expect(streamCtx.state.body).toEqual({ stream: true })
+
+    const verifyReq = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": "11" },
+      body: '{"ok":true}',
+    })
+    const verifyCtx: any = { req: verifyReq, params: {}, state: {} }
+    const verifyResult = body({
+      raw: true,
+      verify: () => Promise.resolve().then(() => true),
+    })(verifyCtx, () => new Response("ok"))
+    expect(verifyResult instanceof Promise).toBe(true)
+    const verifyRes = await verifyResult
+    expect(verifyRes.status).toBe(200)
+    expect(verifyCtx.state.body).toEqual({ ok: true })
   })
 })
 
