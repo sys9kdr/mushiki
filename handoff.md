@@ -1,6 +1,6 @@
 # Mushiki handoff
 
-State as of latest `main` after the 2026-12-26 handoff workstreams (working tree clean).
+State as of latest `main` (working tree clean).
 
 ## Recent additions (2026-12-26)
 
@@ -181,8 +181,6 @@ docs, and route-map/validation/client APIs.
   `ctx.query`/`ctx.path`, test client cookie jar + redirects, conditional
   middleware helpers, custom body parser registry, and small quick wins.
   Fastify-style plugin encapsulation is intentionally excluded.
-
-
 
 ## #29 / #36 design battle notes
 
