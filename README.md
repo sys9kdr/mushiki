@@ -42,7 +42,7 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus the `withHeaders` helper at `mushiki/headers`), the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus the `withHeaders` helper at `mushiki/headers`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/mcp`, and `mushiki/llms`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ## Minimal bundle: `mushiki/tiny`
 
@@ -970,7 +970,53 @@ More policies ship alongside:
 | `createOverloadGuard()` | concurrency limit + bounded FIFO queue + `503` shedding + `stats()` |
 | `proxy()` / `proxyMiddleware()` | streaming reverse proxy with hop-by-hop stripping, allowlist, timeout/abort, and forwarded headers |
 
-`validate(schema, options?)` validates with any Standard Schema V1 schema (no runtime dependency required) and writes the transformed output to state. Sources: `body` reads `ctx.state.body` (run `body()` first), `query` reads URL search params (repeated keys arrive as `string[]`, single keys as `string`), `params` reads a shallow copy of `ctx.params`, `headers` reads request headers as a lowercase `Record<string, string>` (duplicate values combined per `Headers` iteration), and `cookie` reads parsed cookies (percent-decoded values, first occurrence wins). Default state keys are `body` for `body`/`query` (legacy-compatible), `params` for `params`, `headers` for `headers`, and `cookies` for `cookie`; pass `stateKey` to write elsewhere and validate multiple sources on one route without overwriting. The return type is `Middleware<{ [key]?: OutputOf<S> }>`, where `OutputOf<S>` comes from `~standard.types.output` (falling back to the schema's `validate` output), so handlers see the validated output type at the chosen state key. Default validation failures return `400` with code `validation_failed` and at most the first 50 issues, each projected to `{ message, path? }` (extra schema-specific fields are dropped); custom `onError` handlers receive the original issues array.
+`validate(schema, options?)` validates with any Standard Schema V1 schema (no runtime dependency required) and writes the transformed output to state. Sources: `body` reads `ctx.state.body` (run `body()` first), `query` reads URL search params (repeated keys arrive as `string[]`, single keys as `string`), `params` reads a shallow copy of `ctx.params`, `headers` reads request headers as a lowercase `Record<string, string>` (duplicate values combined per `Headers` iteration), and `cookie` reads parsed cookies (percent-decoded values, first occurrence wins). Default state keys are `body` for `body`/`query` (legacy-compatible), `params` for `params`, `headers` for `headers`, and `cookies` for `cookie`; pass `stateKey` to write elsewhere and validate multiple sources on one route without overwriting. The return type is `Middleware<{ [key]?: OutputOf<S> }>`, where `OutputOf<S>` comes from `~standard.types.output` (falling back to the schema's `validate` output), so handlers see the validated output type at the chosen state key. Default validation failures return `400` with code `validation_failed` and at most the first 50 issues, each projected to `{ message, path? }` (extra schema-specific fields are dropped); custom `onError` handlers receive the original issues array. For documentation generation, `validate()` also accepts optional `jsonSchema` (a JSON Schema describing the validated source value; Standard Schema V1 has no JSON Schema projection, so generators fall back to a generic schema when omitted) and `responseSchema` (a Standard Schema V1 schema or JSON Schema describing the handler response). These options are metadata only and do not change validation runtime behavior.
+
+### Route metadata, OpenAPI, and MCP
+
+Routes can carry documentation metadata with `app.describe(path, meta)` (alias `app.routeMeta(path, meta)`). Metadata may be attached before or after route registration, merges with earlier metadata for the same path, and supports `summary`, `description`, `tags`, `operationId`, `deprecated`, `hidden`, `responses`, `requestBody`, `security`, `externalDocs`, `extensions` (`x-*` operation fields), per-method `operations` overrides, and `mcp` tool overrides (`name`, `description`, `inputSchema`, `enabled`). `app.inspect()` (alias `app.routesMeta()`) returns registered routes in registration order as `{ path, methods, middlewares, validations, meta, diagnostics }`; `validations` includes metadata collected from global, path-scoped (when the scope can match the route pattern), and route-level `validate()` middleware. `diagnostics` reports duplicate routes, ambiguous route shapes, and duplicate operation IDs as advisory warnings without changing runtime behavior.
+
+```ts
+import { createApp, body, validate } from "mushiki"
+import { generateOpenApi } from "mushiki/openapi"
+import { generateMcpTools } from "mushiki/mcp"
+import { generateLlmsTxt } from "mushiki/llms"
+
+const app = createApp()
+  .use(body())
+  .describe("/users/:id", {
+    summary: "Get user",
+    tags: ["users"],
+    responses: { "200": { description: "User", schema: { type: "object" } } },
+  })
+  .get(
+    "/users/:id",
+    validate(paramSchema, {
+      source: "params",
+      jsonSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+    }),
+    getUser,
+  )
+  .describe("/users", { summary: "Create user", tags: ["users"] })
+  .post(
+    "/users",
+    validate(userSchema, {
+      source: "body",
+      jsonSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+      responseSchema: { type: "object" },
+    }),
+    createUser,
+  )
+
+const openapi = generateOpenApi(app, {
+  info: { title: "Users API", version: "1.0.0" },
+  servers: [{ url: "https://api.example.com" }],
+})
+const tools = generateMcpTools(app)
+const llms = generateLlmsTxt(app, { title: "Users API" })
+```
+
+`generateOpenApi(app, options?)` (`mushiki/openapi`, also exported from `mushiki`) emits an OpenAPI 3.1 document with path templates converted from `:param`/`*` segments, path/query/header/cookie parameters, JSON request bodies, responses from route metadata and validation `responseSchema` (plus a default `400` validation envelope when validations are present), and operation metadata. It accepts `info`, `servers`, `tags`, `externalDocs`, `pathPrefix`, and `includeHidden`. `generateMcpTools(app, options?)` (`mushiki/mcp`) emits MCP tool definitions (`name`, `description`, `inputSchema`) by flattening path/query/header/cookie/body validation schemas into an object input schema; tool names prefer `meta.mcp.name`, then `meta.operationId`, then a method/path-derived name, with `namePrefix`, `filter`, `includeHidden`, and duplicate-name disambiguation. `generateLlmsTxt(app, options?)` (`mushiki/llms`, also re-exported from `mushiki/openapi`) renders an `llms.txt` summary from route metadata. When a Standard Schema validation has no `jsonSchema`, request/response schemas fall back to generic JSON Schema values rather than failing generation.
 
 Every context carries `ctx.clientIp`: the socket address from `server.requestIP(req)`, never a header. Behind proxies, register `clientIp({ trustProxy })` first to interpret `X-Forwarded-For` in exactly one place — `trustProxy: 1` trusts one hop (entries a client prepends are ignored), `true` trusts the whole chain and takes the leftmost entry, the default `false` ignores the header. With numeric `trustProxy`, entries a client prepends are ignored and a malformed entry in the trusted suffix discards the header; if the chain is shorter than the trusted hop count, the socket IP wins. Downstream middleware should read `ctx.clientIp`, not the header. `proxyTrust` is an alias for `clientIp`.
 

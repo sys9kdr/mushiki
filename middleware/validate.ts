@@ -2,6 +2,7 @@ import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
 import { parseCookies } from "./cookie.ts"
+import { markValidationMeta, type JsonSchema } from "./route-meta.ts"
 
 export interface StandardSchemaV1<Input = unknown, Output = Input> {
   readonly "~standard": {
@@ -57,6 +58,18 @@ export type ValidateOptions = {
    * one overwriting another.
    */
   stateKey?: string
+  /**
+   * Optional JSON Schema describing the validated source value. Standard
+   * Schema V1 has no JSON Schema projection, so OpenAPI/MCP generation uses
+   * this when provided and falls back to a generic schema otherwise.
+   */
+  jsonSchema?: JsonSchema
+  /**
+   * Optional schema describing the successful handler response, used by
+   * OpenAPI/MCP metadata generation. Accepts a Standard Schema V1 schema or a
+   * JSON Schema value.
+   */
+  responseSchema?: StandardSchemaV1 | JsonSchema
 }
 
 type DefaultStateKey<Source extends ValidationSource> =
@@ -116,6 +129,24 @@ export function validate(
     throw new TypeError("validate onError must be a function")
   }
   if (
+    options.jsonSchema !== undefined &&
+    typeof options.jsonSchema !== "boolean" &&
+    (options.jsonSchema === null ||
+      typeof options.jsonSchema !== "object" ||
+      Array.isArray(options.jsonSchema))
+  ) {
+    throw new TypeError("validate jsonSchema must be an object or boolean")
+  }
+  if (
+    options.responseSchema !== undefined &&
+    typeof options.responseSchema !== "boolean" &&
+    (options.responseSchema === null ||
+      typeof options.responseSchema !== "object" ||
+      Array.isArray(options.responseSchema))
+  ) {
+    throw new TypeError("validate responseSchema must be a Standard Schema or JSON Schema")
+  }
+  if (
     typeof stateKey !== "string" ||
     stateKey.length === 0 ||
     stateKey === "__proto__" ||
@@ -125,7 +156,7 @@ export function validate(
     throw new TypeError("validate stateKey must be a non-empty string other than __proto__/constructor/prototype")
   }
 
-  return markSingleNext((ctx, next) => {
+  const middleware = markSingleNext(function validateMiddleware(ctx, next) {
     try {
       const value = extractSource(source, ctx)
       const result = standard.validate(value)
@@ -139,6 +170,16 @@ export function validate(
       return Promise.reject(error)
     }
   })
+  markValidationMeta(middleware, {
+    source,
+    stateKey,
+    schema,
+    ...(options.jsonSchema !== undefined ? { jsonSchema: options.jsonSchema } : {}),
+    ...(options.responseSchema !== undefined
+      ? { responseSchema: options.responseSchema }
+      : {}),
+  })
+  return middleware
 }
 
 function defaultStateKey(source: ValidationSource): string {

@@ -1,0 +1,129 @@
+/**
+ * Type-level tests for route metadata, OpenAPI, MCP, and llms.txt helpers.
+ * Checked with `bun run test:types` and the root typecheck; nothing runs.
+ */
+import {
+  createApp,
+  validate,
+  type JsonSchema,
+  type RouteInspection,
+  type RouteMeta,
+  type StandardSchemaV1,
+} from "../index.ts"
+import { createApp as createTinyApp } from "../tiny.ts"
+import { generateOpenApi, type OpenApiDocument, type OpenApiOptions } from "../middleware/openapi.ts"
+import { generateLlmsTxt, type LlmsTxtOptions } from "../middleware/llms.ts"
+import { generateMcpTools, type McpTool, type McpToolsOptions } from "../middleware/mcp.ts"
+import { getValidationMeta, inspectRoutes, setRouteMeta } from "../middleware/route-meta.ts"
+
+type Equal<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
+type Expect<T extends true> = T
+
+const schema: StandardSchemaV1<unknown, { name: string }> = {
+  "~standard": {
+    version: 1,
+    vendor: "test",
+    validate: (value) => ({ value: value as { name: string } }),
+  },
+}
+
+const meta: RouteMeta = {
+  summary: "Create user",
+  description: "Creates a user",
+  tags: ["users"],
+  operationId: "createUser",
+  responses: {
+    "201": { description: "Created", schema: { type: "object" } },
+    "400": { type: "object", description: "Bad request" },
+  },
+  requestBody: {
+    required: true,
+    contentType: "application/json",
+    schema: { type: "object" },
+  },
+  operations: {
+    POST: { summary: "Create" },
+  },
+  extensions: { "x-owner": "team" },
+}
+
+const jsonSchema: JsonSchema = { type: "object", properties: { name: { type: "string" } } }
+
+const app = createApp()
+  .describe("/users", meta)
+  .routeMeta("/users", { tags: ["users", "v1"] })
+  .post(
+    "/users",
+    validate(schema, {
+      source: "body",
+      jsonSchema,
+      responseSchema: { type: "object" },
+    }),
+    (ctx) => {
+      const name: string | undefined = ctx.state.body?.name
+      void name
+      return Response.json({ ok: true })
+    },
+  )
+
+const chained: typeof app = app.describe("/x", { summary: "X" }).routeMeta("/x", {})
+type _DescribeReturnsApp = Expect<Equal<typeof chained, typeof app>>
+
+const inspected: RouteInspection[] = app.inspect()
+const aliased: RouteInspection[] = app.routesMeta()
+type _InspectHasPath = Expect<Equal<RouteInspection["path"], string>>
+void inspected
+void aliased
+
+const validationMeta = getValidationMeta(validate(schema))
+void validationMeta
+
+const directInspect = inspectRoutes({
+  app,
+  routes: [{ path: "/direct", methods: ["GET"], middlewares: [] }],
+  middlewares: [],
+})
+void directInspect
+
+const directSet: void = setRouteMeta(app, "/direct", { summary: "Direct" })
+void directSet
+
+const openApiOptions: OpenApiOptions = {
+  info: { title: "API", version: "1.0.0" },
+  servers: [{ url: "https://api.example.com" }],
+  pathPrefix: "/v1",
+}
+const document: OpenApiDocument = generateOpenApi(app, openApiOptions)
+const version: "3.1.0" = document.openapi
+const operation = document.paths["/users"]?.post
+const operationId: string | undefined = operation?.operationId
+void version
+void operationId
+
+const mcpOptions: McpToolsOptions = { namePrefix: "api_", includeHidden: false }
+const tools: McpTool[] = generateMcpTools(app, mcpOptions)
+const toolName: string | undefined = tools[0]?.name
+void toolName
+
+const llmsOptions: LlmsTxtOptions = {
+  title: "API",
+  description: "Service",
+  openapiUrl: "/openapi.json",
+}
+const llms: string = generateLlmsTxt(app, llmsOptions)
+void llms
+
+const tiny = createTinyApp().describe("/tiny", { summary: "Tiny" })
+const tinyInspected: RouteInspection[] = tiny.inspect()
+void tinyInspected
+void generateOpenApi(tiny)
+void generateMcpTools(tiny)
+
+// Invalid metadata shapes are rejected.
+// @ts-expect-error summary must be a string
+app.describe("/bad", { summary: 1 })
+// @ts-expect-error route meta path must be a string
+setRouteMeta(app, 1, {})
+// @ts-expect-error jsonSchema must be an object or boolean
+validate(schema, { jsonSchema: "nope" })

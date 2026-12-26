@@ -35,6 +35,12 @@ import {
   serveStaticDirRoute,
 } from "./middleware/static-dir.ts"
 import {
+  inspectRoutes,
+  setRouteMeta,
+  type RouteInspection,
+  type RouteMeta,
+} from "./middleware/route-meta.ts"
+import {
   errorResponse,
   HttpError,
   httpErrorResponse,
@@ -517,6 +523,39 @@ export class App<State = {}> {
     }
     const prepared = prepareHeaderPatch(patch)
     return this.finalize((_ctx, response) => withPreparedHeaders(response, prepared))
+  }
+
+  /**
+   * Attach OpenAPI/MCP metadata (summary, description, tags, operationId,
+   * responses, ...) to a route path. May be called before or after route
+   * registration and merges with earlier metadata for the same path.
+   */
+  describe(path: string, meta: RouteMeta): this {
+    setRouteMeta(this, path, meta)
+    return this
+  }
+
+  /** Alias for `describe()`. */
+  routeMeta(path: string, meta: RouteMeta): this {
+    return this.describe(path, meta)
+  }
+
+  /**
+   * Inspect registered routes in registration order with effective validation
+   * metadata from global, scoped, and route-level middleware, plus duplicate
+   * and ambiguity diagnostics.
+   */
+  inspect(): RouteInspection[] {
+    return inspectRoutes({
+      app: this,
+      routes: this.routes,
+      middlewares: this.middlewares,
+    })
+  }
+
+  /** Alias for `inspect()`. */
+  routesMeta(): RouteInspection[] {
+    return this.inspect()
   }
 
   get(path: string, handler: Handler<State> | StaticRouteValue): this
@@ -2703,6 +2742,55 @@ export type {
   ValidationSource,
   ValidationState,
 } from "./middleware/validate.ts"
+export {
+  getMiddlewareMeta,
+  getRouteMeta,
+  getRouteMetaMap,
+  getValidationMeta,
+  inspectRoutes,
+  markValidationMeta,
+  mergeOperationMeta,
+  mergeRouteMeta,
+  resolveOperationMeta,
+  setMiddlewareMeta,
+  setRouteMeta,
+} from "./middleware/route-meta.ts"
+export type {
+  InspectRoutesOptions,
+  InspectableMiddleware,
+  InspectableRoute,
+  JsonSchema,
+  MiddlewareMetadata,
+  RouteDiagnostic,
+  RouteDiagnosticCode,
+  RouteInspection,
+  RouteMcpMeta,
+  RouteMeta,
+  RouteMiddlewareInfo,
+  RouteOperationMeta,
+  RouteRequestBodyMeta,
+  RouteResponseHeaderMeta,
+  RouteResponseMeta,
+  RouteValidation,
+  ValidationMetadata,
+} from "./middleware/route-meta.ts"
+export { generateOpenApi } from "./middleware/openapi.ts"
+export type {
+  OpenApiContent,
+  OpenApiDocument,
+  OpenApiInfo,
+  OpenApiOperation,
+  OpenApiOptions,
+  OpenApiParameter,
+  OpenApiRequestBody,
+  OpenApiResponse,
+  OpenApiServer,
+  OpenApiTag,
+} from "./middleware/openapi.ts"
+export { generateLlmsTxt } from "./middleware/llms.ts"
+export type { LlmsTxtOptions } from "./middleware/llms.ts"
+export { generateMcpTools } from "./middleware/mcp.ts"
+export type { McpTool, McpToolsOptions } from "./middleware/mcp.ts"
 export { apiKey, authenticate, authorize, basicAuth } from "./middleware/auth.ts"
 export type {
   ApiKeyOptions,

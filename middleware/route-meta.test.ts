@@ -1,0 +1,326 @@
+import { describe, expect, test } from "bun:test"
+import { createApp, validate, type Middleware, type StandardSchemaV1 } from "../index.ts"
+import { createApp as createTinyApp } from "../tiny.ts"
+import {
+  getMiddlewareMeta,
+  getRouteMeta,
+  getRouteMetaMap,
+  getValidationMeta,
+  inspectRoutes,
+  markValidationMeta,
+  mergeOperationMeta,
+  mergeRouteMeta,
+  resolveOperationMeta,
+  setMiddlewareMeta,
+  setRouteMeta,
+} from "./route-meta.ts"
+
+const bodySchema: StandardSchemaV1<unknown, { name: string }> = {
+  "~standard": {
+    version: 1,
+    vendor: "test",
+    validate: (value) => ({ value: value as { name: string } }),
+  },
+}
+
+const querySchema: StandardSchemaV1<unknown, { page: string }> = {
+  "~standard": {
+    version: 1,
+    vendor: "test",
+    validate: (value) => ({ value: value as { page: string } }),
+  },
+}
+
+describe("route metadata", () => {
+  test("inspect preserves registration order and collects scoped and route validations", () => {
+    const app = createApp()
+      .use(validate(querySchema, { source: "query", stateKey: "query", jsonSchema: { type: "object" } }))
+      .use("/api", validate(bodySchema, { source: "body", jsonSchema: { type: "object" } }))
+      .use("/other", validate(bodySchema))
+      .use("/files/sub", validate(bodySchema))
+      .get("/health", () => new Response("ok"))
+      .post(
+        "/api/users/:id",
+        validate(bodySchema, {
+          source: "params",
+          jsonSchema: { type: "object", properties: { id: { type: "string" } } },
+          responseSchema: { type: "object", properties: { ok: { type: "boolean" } } },
+        }),
+        () => new Response("created"),
+      )
+      .get("/files/*", () => new Response("file"))
+
+    const routes = app.inspect()
+    expect(routes.map((route) => route.path)).toEqual([
+      "/health",
+      "/api/users/:id",
+      "/files/*",
+    ])
+    expect(routes[0]!.methods).toEqual(["GET"])
+    expect(routes[0]!.meta).toEqual({})
+    expect(routes[0]!.diagnostics).toEqual([])
+    expect(routes[0]!.validations.map((v) => v.source)).toEqual(["query"])
+    expect(routes[0]!.validations[0]!.origin).toBe("global")
+    expect(routes[0]!.validations[0]!.stateKey).toBe("query")
+    expect(routes[0]!.middlewares[0]!.name).toBe("validateMiddleware")
+
+    const users = routes[1]!
+    expect(users.methods).toEqual(["POST"])
+    expect(users.validations.map((v) => v.source)).toEqual([
+      "query",
+      "body",
+      "params",
+    ])
+    expect(users.validations[1]!.origin).toBe("scoped")
+    expect(users.validations[1]!.scope).toBe("/api")
+    expect(users.validations[2]!.origin).toBe("route")
+    expect(users.validations[2]!.jsonSchema).toEqual({
+      type: "object",
+      properties: { id: { type: "string" } },
+    })
+    expect(users.validations[2]!.responseSchema).toEqual({
+      type: "object",
+      properties: { ok: { type: "boolean" } },
+    })
+    expect(users.middlewares).toHaveLength(3)
+    expect(users.middlewares[1]!.scope).toBe("/api")
+    expect(users.middlewares[2]!.validation?.source).toBe("params")
+
+    const files = routes[2]!
+    expect(files.validations.map((v) => v.source)).toEqual(["query", "body"])
+    expect(files.validations[1]!.origin).toBe("scoped")
+    expect(files.validations[1]!.scope).toBe("/files/sub")
+  })
+
+  test("describe and routeMeta merge metadata before and after registration", () => {
+    const app = createApp()
+      .describe("/users/:id", {
+        summary: "Get user",
+        tags: ["users"],
+        responses: { "200": { description: "OK" } },
+        extensions: { "x-a": 1 },
+      })
+      .get("/users/:id", () => new Response("ok"))
+      .routeMeta("/users/:id", {
+        description: "Returns one user",
+        operationId: "getUser",
+        tags: ["users", "v1"],
+        responses: { "404": { description: "Missing" } },
+        extensions: { "x-b": 2 },
+        operations: {
+          POST: { summary: "Update user", tags: ["write"] },
+          PUT: { summary: "Replace user" },
+        },
+      })
+      .routeMeta("/users/:id", {
+        operations: {
+          POST: { description: "Updates a user", extensions: { "x-c": 3 } },
+        },
+      })
+
+    const [route] = app.inspect()
+    expect(route!.meta.summary).toBe("Get user")
+    expect(route!.meta.description).toBe("Returns one user")
+    expect(route!.meta.operationId).toBe("getUser")
+    expect(route!.meta.tags).toEqual(["users", "v1"])
+    expect(route!.meta.responses).toEqual({
+      "200": { description: "OK" },
+      "404": { description: "Missing" },
+    })
+    expect(route!.meta.extensions).toEqual({ "x-a": 1, "x-b": 2 })
+    expect(route!.meta.operations?.POST?.summary).toBe("Update user")
+    expect(route!.meta.operations?.POST?.description).toBe("Updates a user")
+    expect(route!.meta.operations?.POST?.extensions).toEqual({ "x-c": 3 })
+    expect(resolveOperationMeta(route!.meta, "GET")?.operationId).toBe("getUser")
+    expect(resolveOperationMeta(route!.meta, "POST")?.summary).toBe("Update user")
+    expect(resolveOperationMeta(undefined, "GET")).toBeUndefined()
+  })
+
+  test("inspect reports duplicate, ambiguous, and duplicate operationId diagnostics", () => {
+    const app = createApp()
+      .get("/users/:id", () => new Response("a"))
+      .get("/users/:id", () => new Response("b"))
+      .post("/users/:id", () => new Response("c"))
+      .get("/users/:name", () => new Response("d"))
+      .describe("/users/:id", { operationId: "shared" })
+      .describe("/users/:name", { operationId: "shared" })
+
+    const routes = app.inspect()
+    const duplicates = routes.filter((route) =>
+      route.diagnostics.some((d) => d.code === "duplicate_route"),
+    )
+    expect(duplicates).toHaveLength(2)
+    expect(duplicates[0]!.diagnostics[0]!.methods).toEqual(["GET"])
+
+    const ambiguous = routes.filter((route) =>
+      route.diagnostics.some((d) => d.code === "ambiguous_route"),
+    )
+    expect(ambiguous.length).toBeGreaterThanOrEqual(2)
+    expect(
+      ambiguous.every((route) =>
+        route.diagnostics.some(
+          (d) => d.code === "ambiguous_route" && d.relatedPath !== route.path,
+        ),
+      ),
+    ).toBe(true)
+
+    const operationIdDiagnostics = routes.flatMap((route) =>
+      route.diagnostics.filter((d) => d.code === "duplicate_operation_id"),
+    )
+    expect(operationIdDiagnostics.length).toBeGreaterThanOrEqual(2)
+    expect(operationIdDiagnostics[0]!.message).toContain("shared")
+  })
+
+  test("duplicate operationId within the same route registration is reported once per route", () => {
+    const app = createApp()
+      .describe("/multi", {
+        operationId: "same",
+        operations: { POST: { operationId: "same" } },
+      })
+      .all("/multi", () => new Response("ok"))
+
+    const [route] = app.inspect()
+    const diagnostics = route!.diagnostics.filter(
+      (d) => d.code === "duplicate_operation_id",
+    )
+    expect(diagnostics).toHaveLength(1)
+    expect(diagnostics[0]!.methods).toEqual(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+  })
+
+  test("routesMeta alias and tiny app support describe/inspect", () => {
+    const app = createApp().describe("/a", { summary: "A" }).get("/a", () => new Response("a"))
+    expect(app.routesMeta()).toEqual(app.inspect())
+
+    const tiny = createTinyApp()
+      .describe("/b", { summary: "B" })
+      .get("/b", () => new Response("b"))
+    expect(tiny.routesMeta()[0]!.meta.summary).toBe("B")
+    expect(tiny.inspect()[0]!.path).toBe("/b")
+  })
+
+  test("registry helpers validate input and clone returned metadata", () => {
+    const app = {}
+    setRouteMeta(app, "/x", { summary: "X", tags: ["a"] })
+    setRouteMeta(app, "/x", { description: "Desc" })
+    const meta = getRouteMeta(app, "/x")!
+    expect(meta).toEqual({ summary: "X", description: "Desc", tags: ["a"] })
+    ;(meta.tags as string[]).push("mutated")
+    expect(getRouteMeta(app, "/x")!.tags).toEqual(["a"])
+    expect(getRouteMetaMap(app)?.get("/x")?.summary).toBe("X")
+    expect(getRouteMeta(app, "/missing")).toBeUndefined()
+    expect(getRouteMetaMap({})).toBeUndefined()
+
+    expect(() => setRouteMeta(app, "bad", {})).toThrow(TypeError)
+    expect(() => setRouteMeta(app, "/bad", null as any)).toThrow(TypeError)
+    expect(() => setRouteMeta(app, "/bad", [] as any)).toThrow(TypeError)
+  })
+
+  test("merge helpers merge responses, extensions, operations, and tags", () => {
+    const merged = mergeRouteMeta(
+      {
+        tags: ["a"],
+        responses: { "200": { description: "OK" } },
+        extensions: { "x-a": 1 },
+        operations: { GET: { summary: "get", tags: ["old"], responses: { "200": {} } } },
+      },
+      {
+        tags: ["b"],
+        responses: { "404": { description: "No" } },
+        extensions: { "x-b": 2 },
+        operations: {
+          GET: { description: "get desc", tags: ["new"], extensions: { "x-c": 3 } },
+          POST: { summary: "post" },
+        },
+      },
+    )
+    expect(merged.tags).toEqual(["b"])
+    expect(merged.responses).toEqual({
+      "200": { description: "OK" },
+      "404": { description: "No" },
+    })
+    expect(merged.extensions).toEqual({ "x-a": 1, "x-b": 2 })
+    expect(merged.operations?.GET?.summary).toBe("get")
+    expect(merged.operations?.GET?.description).toBe("get desc")
+    expect(merged.operations?.GET?.tags).toEqual(["new"])
+    expect(merged.operations?.GET?.extensions).toEqual({ "x-c": 3 })
+    expect(merged.operations?.POST?.summary).toBe("post")
+
+    expect(mergeRouteMeta(undefined, { summary: "new", tags: ["t"] })).toEqual({
+      summary: "new",
+      tags: ["t"],
+    })
+    const op = mergeOperationMeta(
+      { summary: "a", responses: { "200": {} }, extensions: { "x-a": 1 } },
+      { description: "b", responses: { "400": {} }, extensions: { "x-b": 2 }, tags: ["t"] },
+    )
+    expect(op.summary).toBe("a")
+    expect(op.description).toBe("b")
+    expect(op.responses).toEqual({ "200": {}, "400": {} })
+    expect(op.extensions).toEqual({ "x-a": 1, "x-b": 2 })
+    expect(op.tags).toEqual(["t"])
+    expect(mergeOperationMeta(undefined, { summary: "only" })).toEqual({ summary: "only" })
+  })
+
+  test("middleware metadata helpers attach and read validation metadata", () => {
+    const plain: Middleware = (_ctx, next) => next()
+    expect(getMiddlewareMeta(plain)).toBeUndefined()
+    expect(getMiddlewareMeta(null)).toBeUndefined()
+    expect(getValidationMeta(plain)).toBeUndefined()
+    expect(getMiddlewareMeta(setMiddlewareMeta(plain, { kind: "custom" }))?.kind).toBe("custom")
+
+    const marked = markValidationMeta(plain, {
+      source: "body",
+      stateKey: "body",
+      schema: bodySchema,
+    })
+    expect(marked).toBe(plain)
+    expect(getMiddlewareMeta(plain)?.kind).toBe("validate")
+    expect(getValidationMeta(plain)?.source).toBe("body")
+  })
+
+  test("inspectRoutes accepts direct route descriptors and preserves scope matching rules", () => {
+    const app = {}
+    const validateMiddleware = validate(bodySchema, { source: "body" })
+    const custom = ((_ctx: unknown, next: any) => next()) as Middleware
+    setMiddlewareMeta(custom, { kind: "custom" })
+    const routes = inspectRoutes({
+      app,
+      routes: [
+        { path: "/a/:id", methods: ["GET"], middlewares: [custom] },
+        { path: "/", methods: ["GET"], middlewares: [] },
+      ],
+      middlewares: [
+        { fn: validateMiddleware },
+        { scope: "/", fn: validateMiddleware },
+        { scope: "/a", fn: validateMiddleware },
+        { scope: "/a/:tenant", fn: validateMiddleware },
+        { scope: "/b", fn: validateMiddleware },
+        { scope: "/x/*", fn: validateMiddleware },
+      ],
+    })
+    expect(routes[0]!.validations).toHaveLength(4)
+    expect(routes[0]!.middlewares.some((m) => m.origin === "route")).toBe(true)
+    expect(routes[1]!.validations).toHaveLength(2)
+    expect(routes[1]!.validations.every((v) => v.origin !== "scoped" || v.scope === "/")).toBe(true)
+  })
+
+  test("validate rejects invalid documentation schemas without changing runtime behavior", async () => {
+    expect(() => validate(bodySchema, { jsonSchema: null as any })).toThrow(TypeError)
+    expect(() => validate(bodySchema, { jsonSchema: [] as any })).toThrow(TypeError)
+    expect(() => validate(bodySchema, { jsonSchema: true })).not.toThrow()
+    expect(() => validate(bodySchema, { responseSchema: null as any })).toThrow(TypeError)
+    expect(() => validate(bodySchema, { responseSchema: [] as any })).toThrow(TypeError)
+    expect(() => validate(bodySchema, { responseSchema: { type: "object" } })).not.toThrow()
+
+    const app = createApp().post(
+      "/echo",
+      validate(bodySchema, {
+        jsonSchema: { type: "object" },
+        responseSchema: bodySchema,
+      }),
+      () => new Response("ok"),
+    )
+    const res = await app.request("/echo", { method: "POST" })
+    expect(res.status).toBe(200)
+  })
+})
