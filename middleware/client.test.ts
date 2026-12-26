@@ -30,6 +30,12 @@ function captureFetch(response: Response | (() => Response | Promise<Response>) 
   return { calls, fetchImpl }
 }
 
+async function collect<T>(iterable: AsyncIterable<T>): Promise<T[]> {
+  const items: T[] = []
+  for await (const item of iterable) items.push(item)
+  return items
+}
+
 describe("mushiki/client", () => {
   test("replaces path params with URL-encoded values", async () => {
     const { calls, fetchImpl } = captureFetch(() => Response.json({ ok: true }))
@@ -469,6 +475,239 @@ describe("mushiki/client", () => {
     )
   })
 
+  test("sse parses chunked events, multi-line data, line endings, comments, BOM, and malformed fields", async () => {
+    const encoder = new TextEncoder()
+    const accent = encoder.encode("é")
+    const chunks = [
+      encoder.encode("\uFEFF: comment\r\n"),
+      encoder.encode("event: greeting\r"),
+      encoder.encode("\ndata: h"),
+      accent.slice(0, 1),
+      accent.slice(1),
+      encoder.encode("llo\r"),
+      encoder.encode("\ndata: world\r\nid: 7\r\nretry: 1500\r\n\r\n"),
+      encoder.encode("data: split é\r\n\r\n"),
+      encoder.encode("data:no space\n\n"),
+      encoder.encode("data:  two spaces\n\n"),
+      encoder.encode("data\n\n"),
+      encoder.encode("data: cr-line\r\r"),
+      encoder.encode("retry: bad\nid: bad\0id\nunknown: x\n\n"),
+      encoder.encode("data: final\n"),
+    ]
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk)
+        controller.close()
+      },
+    })
+    const { calls, fetchImpl } = captureFetch(
+      () => new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8" } }),
+    )
+    const client = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+    const events = await collect(client.sse("/events"))
+
+    expect(events).toEqual([
+      { data: "héllo\nworld", event: "greeting", id: "7", retry: 1500 },
+      { data: "split é" },
+      { data: "no space" },
+      { data: " two spaces" },
+      { data: "" },
+      { data: "cr-line" },
+    ])
+    expect(calls.length).toBe(1)
+    expect(calls[0]!.init.method).toBe("GET")
+  })
+
+  test("sse shares request building, sends Last-Event-ID, checks content type, and uses ClientError", async () => {
+    const { calls, fetchImpl } = captureFetch(
+      () =>
+        new Response("data: ok\n\n", {
+          headers: { "content-type": "text/event-stream" },
+        }),
+    )
+    const controller = new AbortController()
+    const client = createClient({
+      baseUrl: "https://api.test/api",
+      fetch: fetchImpl,
+      headers: { "x-default": "1" },
+      credentials: "omit",
+    })
+    const events = await collect(
+      client.sse("/events/:id", {
+        params: { id: "a b" },
+        query: { since: 2 },
+        headers: { "x-extra": "yes" },
+        credentials: "include",
+        signal: controller.signal,
+        lastEventId: "evt-9",
+      }),
+    )
+    expect(events).toEqual([{ data: "ok" }])
+    expect(calls[0]!.url).toBe("https://api.test/api/events/a%20b?since=2")
+    expect(calls[0]!.init.method).toBe("GET")
+    expect(calls[0]!.headers.get("x-default")).toBe("1")
+    expect(calls[0]!.headers.get("x-extra")).toBe("yes")
+    expect(calls[0]!.headers.get("last-event-id")).toBe("evt-9")
+    expect(calls[0]!.init.credentials).toBe("include")
+    expect(calls[0]!.init.signal).toBe(controller.signal)
+
+    expect(() => client.sse("/events", { lastEventId: 1 as any })).toThrow(
+      /lastEventId must be a string/,
+    )
+    expect(() => client.sse("/events", { body: { a: 1 } })).toThrow(
+      /GET requests cannot have a body/,
+    )
+
+    let wrongTypeCancelled = false
+    const wrongBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{}"))
+      },
+      cancel() {
+        wrongTypeCancelled = true
+      },
+    })
+    const wrongClient = createClient({
+      baseUrl: "https://api.test",
+      fetch: async () => new Response(wrongBody, { headers: { "content-type": "text/plain" } }),
+    })
+    await expect(collect(wrongClient.sse("/events"))).rejects.toThrow(/text\/event-stream/)
+    expect(wrongTypeCancelled).toBe(true)
+
+    const errorClient = createClient({
+      baseUrl: "https://api.test",
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ error: { code: "not_found", message: "Missing" } }),
+          { status: 404, headers: { "content-type": "application/json" } },
+        ),
+    })
+    await expect(collect(errorClient.sse("/missing"))).rejects.toMatchObject({
+      status: 404,
+      code: "not_found",
+      message: "Missing",
+    })
+  })
+
+  test("sse cancels the response body on iterator return and AbortSignal", async () => {
+    let returnedCancelled = false
+    const returnedBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("data: one\n\ndata: two\n\n"))
+      },
+      cancel() {
+        returnedCancelled = true
+      },
+    })
+    const returnClient = createClient({
+      baseUrl: "https://api.test",
+      fetch: async () =>
+        new Response(returnedBody, { headers: { "content-type": "text/event-stream" } }),
+    })
+    const returnIterator = returnClient.sse("/events")[Symbol.asyncIterator]()
+    expect((await returnIterator.next()).value).toEqual({ data: "one" })
+    await returnIterator.return!()
+    expect(returnedCancelled).toBe(true)
+
+    let abortCancelled = false
+    const abortBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("data: one\n\n"))
+      },
+      cancel() {
+        abortCancelled = true
+      },
+    })
+    const abortController = new AbortController()
+    const abortClient = createClient({
+      baseUrl: "https://api.test",
+      fetch: async () =>
+        new Response(abortBody, { headers: { "content-type": "text/event-stream" } }),
+    })
+    const abortIterator = abortClient.sse("/events", {
+      signal: abortController.signal,
+    })[Symbol.asyncIterator]()
+    expect((await abortIterator.next()).value).toEqual({ data: "one" })
+    const pending = abortIterator.next()
+    abortController.abort()
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(abortCancelled).toBe(true)
+  })
+
+  test("stream yields body chunks incrementally and cancels on return and abort", async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const { calls, fetchImpl } = captureFetch(
+      () => new Response(body, { headers: { "content-type": "application/octet-stream" } }),
+    )
+    const client = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+    const iterator = client.stream("/bytes/:id", {
+      params: { id: 1 },
+      query: "?x=1",
+    })[Symbol.asyncIterator]()
+    const next = iterator.next()
+    controller.enqueue(new Uint8Array([1, 2]))
+    const first = await next
+    expect(first.done).toBe(false)
+    expect(first.value).toBeInstanceOf(Uint8Array)
+    expect(Array.from(first.value!)).toEqual([1, 2])
+    expect(calls[0]!.url).toBe("https://api.test/bytes/1?x=1")
+    expect(calls[0]!.init.method).toBe("GET")
+    await iterator.return!()
+    expect(cancelled).toBe(true)
+
+    const chunksBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new Uint8Array([3]))
+        c.enqueue(new Uint8Array([4, 5]))
+        c.close()
+      },
+    })
+    const chunksClient = createClient({
+      baseUrl: "https://api.test",
+      fetch: async () => new Response(chunksBody),
+    })
+    const chunks = await collect(chunksClient.stream("/bytes"))
+    expect(chunks.map((chunk) => Array.from(chunk))).toEqual([[3], [4, 5]])
+
+    let abortCancelled = false
+    const abortBody = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new Uint8Array([9]))
+      },
+      cancel() {
+        abortCancelled = true
+      },
+    })
+    const abortController = new AbortController()
+    const abortClient = createClient({
+      baseUrl: "https://api.test",
+      fetch: async () => new Response(abortBody),
+    })
+    const abortIterator = abortClient.stream("/bytes", {
+      signal: abortController.signal,
+    })[Symbol.asyncIterator]()
+    expect((await abortIterator.next()).value).toEqual(new Uint8Array([9]))
+    const pending = abortIterator.next()
+    abortController.abort()
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(abortCancelled).toBe(true)
+
+    const emptyClient = createClient({
+      baseUrl: "https://api.test",
+      fetch: async () => new Response(null, { status: 204 }),
+    })
+    expect(await collect(emptyClient.stream("/empty"))).toEqual([])
+  })
+
   test("client bundle is small and does not include the server runtime", async () => {
     const entry = tempPath("mushiki-client-bundle").concat(".ts")
     const clientPath = new URL("./client.ts", import.meta.url).pathname
@@ -496,6 +735,8 @@ export type AppType = App
       expect(output).not.toContain("createApp")
       expect(output).not.toContain("route-meta")
       expect(output).toContain("createClient")
+      expect(output).toContain("sse")
+      expect(output).toContain("stream")
     } finally {
       Bun.spawnSync(["rm", "-f", entry])
     }

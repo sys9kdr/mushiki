@@ -834,6 +834,23 @@ Methods `get`, `post`, `put`, `patch`, `delete`, `head`, and `options` accept `{
 
 By default the client returns the real `Response` typed as `ClientResponse<T>` whose `json()` resolves to `T`; pass `parse: "json" | "text" | "blob" | "arrayBuffer" | "raw"` to receive the parsed value directly. Helpers `parseResponse(response, mode)`, `parseJson`, `parseText`, `parseBlob`, and `parseArrayBuffer` are also exported. For HTTP `4xx`/`5xx` responses, `throwOnError` (default `true`) reads Mushiki's unified error envelope and throws `ClientError` with `status`, `code`, `message`, `issues`, `body`, and the original `response`; pass `throwOnError: false` to inspect the response instead. `isClientError` is exported for narrowing.
 
+`client.sse(path, options?)` consumes a GET `text/event-stream` response as an async iterable of parsed `{ event?, data, id?, retry? }` events. `client.stream(path, options?)` consumes a GET response body as an async iterable of raw `Uint8Array` chunks. Both share the same request building as the other methods (path params, query, headers, credentials, `signal`, etc.; GET bodies are rejected), and typed clients infer GET paths and required params from the route map.
+
+```ts
+for await (const event of client.sse("/events", {
+  lastEventId: "evt-42",
+  signal: controller.signal,
+})) {
+  console.log(event.event, event.data, event.id, event.retry)
+}
+
+for await (const chunk of client.stream("/download")) {
+  // chunk is a Uint8Array; no buffering or tee
+}
+```
+
+`sse()` checks that the response media type is `text/event-stream` (otherwise it cancels the body and throws `TypeError`), decodes chunks incrementally with `TextDecoder` across UTF-8 and line-ending boundaries, supports CRLF/LF/CR line endings, joins multi-line `data:` fields with `\n`, strips a leading BOM, ignores comments and malformed fields, and yields an event on each blank line with data. `lastEventId` sets the `Last-Event-ID` request header. `retry:` values are parsed onto the event; the client never reconnects automatically. Non-2xx responses follow the existing `throwOnError`/`ClientError` behavior. Cancelling through the `AbortSignal` or calling `return()` on the iterator cancels the response body.
+
 Route types are additive and opt-in. Declare a `ClientRoutes` map with Standard Schema V1 schemas for `query`/`body`/`headers` and an optional `response` schema (Standard Schema or JSON Schema, or route `meta` responses), then pass it as a type argument, in options, or as a phantom value:
 
 ```ts

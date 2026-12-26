@@ -358,6 +358,20 @@ export type ClientRequestOptionsFor<
   HeadersFor<RouteSpecOf<Routes, P, M>>
 >
 
+/** Parsed Server-Sent Events frame yielded by `client.sse()`. */
+export type ClientSseEvent = {
+  event?: string
+  data: string
+  id?: string
+  retry?: number
+}
+
+/** Options for `client.sse()`: request options plus an optional `Last-Event-ID`. */
+export type ClientSseRequestOptionsFor<
+  Routes extends ClientRoutes,
+  P extends string,
+> = ClientRequestOptionsFor<Routes, P, "get"> & { lastEventId?: string }
+
 type ParamsKeys<
   Routes extends ClientRoutes,
   P extends string,
@@ -521,6 +535,26 @@ export type Client<Routes extends ClientRoutes = {}> = {
     path: P,
     ...args: ArgsFor<O, Routes, P, "options">
   ): Promise<MethodResult<O, RouteResponse<Routes, P, "options">>>
+  /** Consume a GET `text/event-stream` response as parsed SSE events. */
+  sse<
+    P extends MethodPaths<Routes, "get">,
+    O extends ClientSseRequestOptionsFor<Routes, P> = ClientSseRequestOptionsFor<Routes, P>,
+  >(
+    path: P,
+    ...args: ArgsFor<O, Routes, P, "get">
+  ): AsyncIterable<ClientSseEvent>
+  /** Consume a GET response body as raw `Uint8Array` chunks. */
+  stream<
+    P extends MethodPaths<Routes, "get">,
+    O extends ClientRequestOptionsFor<Routes, P, "get"> = ClientRequestOptionsFor<
+      Routes,
+      P,
+      "get"
+    >,
+  >(
+    path: P,
+    ...args: ArgsFor<O, Routes, P, "get">
+  ): AsyncIterable<Uint8Array>
 }
 
 export type ClientErrorInit = {
@@ -556,6 +590,14 @@ export function isClientError(error: unknown): error is ClientError {
   return error instanceof ClientError
 }
 
+function isObj(value: unknown): value is Record<string, any> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function fail(message: string): never {
+  throw new TypeError(message)
+}
+
 const CLIENT_OPTION_KEYS = new Set([
   "baseUrl",
   "fetch",
@@ -564,12 +606,6 @@ const CLIENT_OPTION_KEYS = new Set([
   "throwOnError",
   "routes",
 ])
-
-function looksLikeRoutes(value: object): boolean {
-  const keys = Object.keys(value)
-  if (keys.length === 0) return false
-  return keys.every((key) => key.startsWith("/"))
-}
 
 export function createClient<Source extends ClientRouteSource = {}>(
   options?: Omit<ClientOptions, "routes"> & { routes?: Source },
@@ -584,88 +620,61 @@ export function createClient(
 ): Client<any> {
   let options: ClientOptions
   if (maybeOptions !== undefined) {
-    if (
-      optionsOrRoutes === null ||
-      typeof optionsOrRoutes !== "object" ||
-      Array.isArray(optionsOrRoutes)
-    ) {
-      throw new TypeError("createClient routes must be an object")
-    }
+    if (!isObj(optionsOrRoutes)) fail("createClient routes must be an object")
     options = maybeOptions
-  } else if (
-    optionsOrRoutes !== null &&
-    typeof optionsOrRoutes === "object" &&
-    !Array.isArray(optionsOrRoutes) &&
-    looksLikeRoutes(optionsOrRoutes)
-  ) {
-    options = {}
   } else if (optionsOrRoutes === undefined) {
     options = {}
-  } else if (
-    optionsOrRoutes !== null &&
-    typeof optionsOrRoutes === "object" &&
-    !Array.isArray(optionsOrRoutes)
-  ) {
+  } else if (isObj(optionsOrRoutes)) {
     const candidate = optionsOrRoutes as ClientOptions
-    const keys = Object.keys(candidate)
-    if (keys.length > 0 && !keys.some((key) => CLIENT_OPTION_KEYS.has(key))) {
-      options = {}
-    } else {
-      options = candidate
-    }
+    options = Object.keys(candidate).some((key) => CLIENT_OPTION_KEYS.has(key))
+      ? candidate
+      : {}
   } else {
-    throw new TypeError("createClient options must be an object")
+    fail("createClient options must be an object")
   }
   return buildClient(options)
 }
 
 function buildClient(options: ClientOptions): Client<any> {
-  if (options === null || typeof options !== "object" || Array.isArray(options)) {
-    throw new TypeError("client options must be an object")
-  }
+  if (!isObj(options)) fail("client options must be an object")
   const baseUrl = options.baseUrl ?? "http://localhost"
   if (typeof baseUrl !== "string") {
-    throw new TypeError("client baseUrl must be a string")
+    fail("client baseUrl must be a string")
   }
   if (options.fetch !== undefined && typeof options.fetch !== "function") {
-    throw new TypeError("client fetch must be a function")
+    fail("client fetch must be a function")
   }
   const fetchImpl: FetchLike =
     options.fetch ?? ((input, init) => fetch(input, init))
   const defaultHeaders = options.headers
   const defaultThrowOnError = options.throwOnError ?? true
   if (typeof defaultThrowOnError !== "boolean") {
-    throw new TypeError("client throwOnError must be a boolean")
+    fail("client throwOnError must be a boolean")
   }
   const credentials = options.credentials
 
-  const request = (
-    method: string,
-    path: string,
-    requestOptions?: unknown,
-  ): Promise<unknown> => {
+  const prepare = (method: string, path: string, requestOptions?: unknown) => {
     if (typeof path !== "string" || !path.startsWith("/")) {
-      throw new TypeError(`client path must start with "/": ${JSON.stringify(path)}`)
+      fail(`client path must start with "/"`)
     }
     if (path.includes("#")) {
-      throw new TypeError(
-        `client path must not contain a hash; use the query option for query parameters: ${JSON.stringify(path)}`,
+      fail(
+        `client path must not contain a hash`,
       )
     }
     for (const segment of path.split("/")) {
-      if (!segment.includes("?")) continue
-      if (/^:[^/?]+\?$/.test(segment)) continue
-      throw new TypeError(
-        `client path must not contain a query; use the query option: ${JSON.stringify(path)}`,
-      )
+      if (segment.includes("?") && !/^:[^/?]+\?$/.test(segment)) {
+        fail(
+          `client path must not contain a query`,
+        )
+      }
     }
-    if (
-      requestOptions !== undefined &&
-      (requestOptions === null || typeof requestOptions !== "object" || Array.isArray(requestOptions))
-    ) {
-      throw new TypeError("client request options must be an object")
+    if (requestOptions !== undefined && !isObj(requestOptions)) {
+      fail("client request options must be an object")
     }
-    const opts = (requestOptions ?? {}) as ClientRequestOptions<any, any, any, any>
+    const opts = (requestOptions ?? {}) as ClientRequestOptions<any, any, any, any> & {
+      lastEventId?: unknown
+    }
     const urlPath = substitutePath(path, opts.params)
     const query = buildQuery(opts.query)
     const url = joinBaseUrl(baseUrl, urlPath, query)
@@ -673,28 +682,75 @@ function buildClient(options: ClientOptions): Client<any> {
     let body: Bun.BodyInit | undefined
     if (opts.body !== undefined) {
       if (method === "GET" || method === "HEAD") {
-        throw new TypeError(`${method} requests cannot have a body`)
+        fail(`${method} requests cannot have a body`)
       }
       body = prepareBody(opts.body, headers)
     }
     const init: RequestInit = { method, headers }
     if (body !== undefined) init.body = body
-    if (opts.signal !== undefined) init.signal = opts.signal
     const resolvedCredentials = opts.credentials ?? credentials
     if (resolvedCredentials !== undefined) init.credentials = resolvedCredentials
-    if (opts.mode !== undefined) init.mode = opts.mode
-    if (opts.redirect !== undefined) init.redirect = opts.redirect
-    if (opts.cache !== undefined) init.cache = opts.cache
-    if (opts.referrer !== undefined) init.referrer = opts.referrer
-    if (opts.referrerPolicy !== undefined) init.referrerPolicy = opts.referrerPolicy
-    if (opts.integrity !== undefined) init.integrity = opts.integrity
-    if (opts.keepalive !== undefined) init.keepalive = opts.keepalive
+    for (const key of [
+      "signal",
+      "mode",
+      "redirect",
+      "cache",
+      "referrer",
+      "referrerPolicy",
+      "integrity",
+      "keepalive",
+    ] as const) {
+      if (opts[key] !== undefined) (init as any)[key] = opts[key]
+    }
+    return { url, init, opts }
+  }
 
-    return fetchImpl(url, init).then(async (response) => {
-      const throwOnError = opts.throwOnError ?? defaultThrowOnError
-      if (response.status >= 400 && throwOnError) {
-        throw await createClientError(response)
+  const open = async (url: string, init: RequestInit, opts: { throwOnError?: boolean }) => {
+    const response = await fetchImpl(url, init)
+    if (response.status >= 400 && (opts.throwOnError ?? defaultThrowOnError)) {
+      throw await createClientError(response)
+    }
+    return response
+  }
+
+  const consume = (
+    path: string,
+    requestOptions: unknown,
+    isSse: boolean,
+  ): AsyncIterable<any> => {
+    const { url, init, opts } = prepare("GET", path, requestOptions)
+    if (isSse && opts.lastEventId !== undefined) {
+      if (typeof opts.lastEventId !== "string") {
+        fail("client lastEventId must be a string")
       }
+      (init.headers as Headers).set("last-event-id", opts.lastEventId)
+    }
+    const signal = init.signal as AbortSignal | undefined
+    return (async function* () {
+      const response = await open(url, init, opts)
+      if (!isSse) {
+        yield* bodyChunks(response, signal)
+        return
+      }
+      const type = (response.headers.get("content-type") ?? "")
+        .split(";")[0]!
+        .trim()
+        .toLowerCase()
+      if (type !== "text/event-stream") {
+        response.body?.cancel().catch(() => {})
+        fail("client.sse expected text/event-stream")
+      }
+      yield* parseSse(bodyChunks(response, signal))
+    })()
+  }
+
+  const request = (
+    method: string,
+    path: string,
+    requestOptions?: unknown,
+  ): Promise<unknown> => {
+    const { url, init, opts } = prepare(method, path, requestOptions)
+    return open(url, init, opts).then((response) => {
       if (opts.parse === undefined) {
         return response as ClientResponse<unknown>
       }
@@ -702,48 +758,35 @@ function buildClient(options: ClientOptions): Client<any> {
     })
   }
 
-  const client = {
+  const client: Record<string, any> = {
     call(method: string, path: string, ...rest: unknown[]) {
       const normalized = typeof method === "string" ? method.toUpperCase() : ""
-      if (!VALID_METHODS.has(normalized)) {
-        throw new TypeError(
-          `client method must be one of GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS (got ${JSON.stringify(method)})`,
+      if (!METHODS.includes(normalized)) {
+        fail(
+          `client method must be one of ${METHODS.join(", ")}`,
         )
       }
       return request(normalized, path, rest[0])
     },
-    get(path: string, ...rest: unknown[]) {
-      return request("GET", path, rest[0])
+    sse(path: string, ...rest: unknown[]) {
+      return consume(path, rest[0], true)
     },
-    post(path: string, ...rest: unknown[]) {
-      return request("POST", path, rest[0])
+    stream(path: string, ...rest: unknown[]) {
+      return consume(path, rest[0], false)
     },
-    put(path: string, ...rest: unknown[]) {
-      return request("PUT", path, rest[0])
-    },
-    patch(path: string, ...rest: unknown[]) {
-      return request("PATCH", path, rest[0])
-    },
-    delete(path: string, ...rest: unknown[]) {
-      return request("DELETE", path, rest[0])
-    },
-    head(path: string, ...rest: unknown[]) {
-      return request("HEAD", path, rest[0])
-    },
-    options(path: string, ...rest: unknown[]) {
-      return request("OPTIONS", path, rest[0])
-    },
+  }
+  for (const method of METHODS) {
+    client[method.toLowerCase()] = (path: string, ...rest: unknown[]) =>
+      request(method, path, rest[0])
   }
   return client as unknown as Client<any>
 }
 
-const VALID_METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
 function substitutePath(path: string, params: unknown): string {
-  if (params !== undefined && params !== null) {
-    if (typeof params !== "object" || Array.isArray(params)) {
-      throw new TypeError("client path params must be an object")
-    }
+  if (params !== undefined && params !== null && !isObj(params)) {
+    fail("client path params must be an object")
   }
   const values = (params ?? {}) as Record<string, unknown>
   const segments = path.split("/")
@@ -761,32 +804,28 @@ function substitutePath(path: string, params: unknown): string {
       name = name.slice(0, -1)
     }
     if (name === "") {
-      throw new TypeError(`invalid path parameter segment ${JSON.stringify(segment)} in ${path}`)
+      fail(`invalid path parameter ${JSON.stringify(segment)}`)
     }
     names.add(name)
     const value = Object.hasOwn(values, name) ? values[name] : undefined
     if (value === undefined || value === null) {
       if (optional) continue
-      throw new TypeError(`missing path parameter "${name}" for ${path}`)
+      fail(`missing path parameter "${name}"`)
     }
-    if (
-      typeof value !== "string" &&
-      typeof value !== "number" &&
-      typeof value !== "boolean"
-    ) {
-      throw new TypeError(`path parameter "${name}" must be a string, number, or boolean`)
+    if (!["string", "number", "boolean"].includes(typeof value)) {
+      fail(`path parameter "${name}" must be a string, number, or boolean`)
     }
     const text = String(value)
     if (text === "." || text === "..") {
-      throw new TypeError(
-        `path parameter "${name}" cannot be "." or ".." because URL normalization removes dot segments`,
+      fail(
+        `path parameter "${name}" cannot be "." or ".."`,
       )
     }
     output.push(encodeURIComponent(text))
   }
   for (const key of Object.keys(values)) {
     if (!names.has(key)) {
-      throw new TypeError(`unexpected path parameter "${key}" for ${path}`)
+      fail(`unexpected path parameter "${key}"`)
     }
   }
   const result = output.join("/")
@@ -799,20 +838,16 @@ function buildQuery(query: unknown): string {
   if (typeof query === "string") {
     return query.startsWith("?") ? query.slice(1) : query
   }
-  if (typeof query !== "object" || Array.isArray(query)) {
-    throw new TypeError("client query must be an object, URLSearchParams, or string")
+  if (!isObj(query)) {
+    fail("client query must be an object")
   }
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query as Record<string, unknown>)) {
-    if (value === undefined || value === null) continue
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item === undefined || item === null) continue
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item !== undefined && item !== null) {
         params.append(key, serializeQueryValue(item))
       }
-      continue
     }
-    params.append(key, serializeQueryValue(value))
   }
   return params.toString()
 }
@@ -827,7 +862,7 @@ function serializeQueryValue(value: unknown): string {
   ) {
     return String(value)
   }
-  throw new TypeError(`unsupported query value for key (got ${typeof value})`)
+  fail("unsupported query value")
 }
 
 function joinBaseUrl(baseUrl: string, path: string, query: string): string {
@@ -836,98 +871,74 @@ function joinBaseUrl(baseUrl: string, path: string, query: string): string {
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(base)) {
     const url = new URL(base)
     const basePath = url.pathname === "/" ? "" : url.pathname.replace(/\/+$/, "")
-    const joinedPath = `${basePath}${path}`
-    const baseQuery = url.search.startsWith("?") ? url.search.slice(1) : url.search
-    const fullQuery = [baseQuery, query].filter((part) => part.length > 0).join("&")
-    const credentials =
-      url.username !== "" || url.password !== ""
-        ? `${url.username}${url.password !== "" ? `:${url.password}` : ""}@`
+    const baseQuery = url.search.slice(1)
+    const fullQuery = baseQuery && query ? `${baseQuery}&${query}` : baseQuery || query
+    const auth =
+      url.username || url.password
+        ? `${url.username}${url.password ? `:${url.password}` : ""}@`
         : ""
-    return `${url.protocol}//${credentials}${url.host}${joinedPath}${
+    return `${url.protocol}//${auth}${url.host}${basePath}${path}${
       fullQuery ? `?${fullQuery}` : ""
     }${url.hash}`
   }
   const hashIndex = base.indexOf("#")
   const hash = hashIndex === -1 ? "" : base.slice(hashIndex)
-  const withoutHash = hashIndex === -1 ? base : base.slice(0, hashIndex)
-  const queryIndex = withoutHash.indexOf("?")
-  const basePathPart = queryIndex === -1 ? withoutHash : withoutHash.slice(0, queryIndex)
-  const baseQueryPart = queryIndex === -1 ? "" : withoutHash.slice(queryIndex + 1)
-  const normalizedBase = basePathPart === "/" ? "" : basePathPart.replace(/\/+$/, "")
-  const joinedPath = normalizedBase === "" ? path : `${normalizedBase}${path}`
-  const fullQuery = [baseQueryPart, query].filter((part) => part.length > 0).join("&")
-  return `${joinedPath}${fullQuery ? `?${fullQuery}` : ""}${hash}`
+  const [basePathPart, baseQuery = ""] = (
+    hashIndex === -1 ? base : base.slice(0, hashIndex)
+  ).split("?", 2)
+  const normalizedBase = basePathPart === "/" ? "" : basePathPart!.replace(/\/+$/, "")
+  const fullQuery = baseQuery && query ? `${baseQuery}&${query}` : baseQuery || query
+  return `${normalizedBase}${path}${fullQuery ? `?${fullQuery}` : ""}${hash}`
 }
 
 function mergeHeaders(base: Bun.HeadersInit | undefined, extra: unknown): Headers {
   const headers = new Headers(base)
   if (extra === undefined || extra === null) return headers
   if (extra instanceof Headers) {
-    for (const [key, value] of extra) headers.set(key, value)
+    extra.forEach((value, key) => headers.set(key, value))
     return headers
   }
   if (Array.isArray(extra)) {
     for (const pair of extra) {
-      if (!Array.isArray(pair) || pair.length < 2) continue
-      headers.append(String(pair[0]), String(pair[1]))
+      if (Array.isArray(pair) && pair.length > 1) {
+        headers.append(String(pair[0]), String(pair[1]))
+      }
     }
     return headers
   }
-  if (typeof extra !== "object") {
-    throw new TypeError("client headers must be HeadersInit or an object")
-  }
-  for (const [key, value] of Object.entries(extra as Record<string, unknown>)) {
+  if (!isObj(extra)) fail("client headers must be HeadersInit or an object")
+  for (const [key, value] of Object.entries(extra)) {
     if (value === undefined || value === null) continue
-    if (Array.isArray(value)) {
-      headers.delete(key)
-      for (const item of value) {
-        if (item !== undefined && item !== null) headers.append(key, String(item))
-      }
-    } else {
-      headers.set(key, String(value))
+    headers.delete(key)
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (item !== undefined && item !== null) headers.append(key, String(item))
     }
   }
   return headers
 }
 
 function prepareBody(body: unknown, headers: Headers): Bun.BodyInit {
-  if (typeof body === "string") {
-    if (!headers.has("content-type")) {
-      headers.set("content-type", "text/plain;charset=UTF-8")
-    }
+  const setType = (type: string) => {
+    if (!headers.has("content-type")) headers.set("content-type", type)
+  }
+  if (typeof body === "string" || body instanceof Blob) {
+    const type = typeof body === "string" ? "text/plain;charset=UTF-8" : body.type
+    if (type) setType(type)
     return body
   }
-  if (typeof FormData !== "undefined" && body instanceof FormData) {
-    return body
-  }
+  if (body instanceof FormData) return body
   if (body instanceof URLSearchParams) {
-    if (!headers.has("content-type")) {
-      headers.set("content-type", "application/x-www-form-urlencoded;charset=UTF-8")
-    }
-    return body
-  }
-  if (body instanceof Blob) {
-    if (body.type && !headers.has("content-type")) {
-      headers.set("content-type", body.type)
-    }
+    setType("application/x-www-form-urlencoded;charset=UTF-8")
     return body
   }
   if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
-    if (!headers.has("content-type")) {
-      headers.set("content-type", "application/octet-stream")
-    }
+    setType("application/octet-stream")
     return body as Bun.BodyInit
   }
-  if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) {
-    return body as Bun.BodyInit
-  }
-  if (!headers.has("content-type")) {
-    headers.set("content-type", "application/json; charset=utf-8")
-  }
+  if (body instanceof ReadableStream) return body as Bun.BodyInit
+  setType("application/json; charset=utf-8")
   const text = JSON.stringify(body)
-  if (text === undefined) {
-    throw new TypeError("client body is not JSON-serializable")
-  }
+  if (text === undefined) fail("client body is not JSON-serializable")
   return text
 }
 
@@ -936,44 +947,31 @@ async function createClientError(response: Response): Promise<ClientError> {
   let text = ""
   try {
     text = await response.text()
-  } catch {
-    // Body already consumed or unreadable; still surface status/headers.
-  }
+  } catch {}
   let body: unknown = text
-  let parsed: unknown
-  let isJson = false
-  if (text !== "") {
+  let parsed: any
+  if (text) {
     const trimmed = text.trimStart()
-    if (contentType.toLowerCase().includes("json") || trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    const first = trimmed[0]
+    if (
+      contentType.toLowerCase().includes("json") ||
+      first === "{" ||
+      first === "["
+    ) {
       try {
         parsed = JSON.parse(text)
         body = parsed
-        isJson = true
-      } catch {
-        // Leave the raw text as the body.
-      }
+      } catch {}
     }
   }
   let code = `http_${response.status}`
-  let message = text !== "" ? text : response.statusText || `HTTP ${response.status}`
+  let message = text || response.statusText || `HTTP ${response.status}`
   let issues: unknown
-  if (
-    isJson &&
-    parsed !== null &&
-    typeof parsed === "object" &&
-    "error" in (parsed as Record<string, unknown>)
-  ) {
-    const envelope = (parsed as { error?: unknown }).error
-    if (envelope !== null && typeof envelope === "object") {
-      const record = envelope as Record<string, unknown>
-      if (typeof record.code === "string" && record.code.length > 0) {
-        code = record.code
-      }
-      if (typeof record.message === "string" && record.message.length > 0) {
-        message = record.message
-      }
-      if (record.issues !== undefined) issues = record.issues
-    }
+  const envelope = parsed?.error
+  if (envelope && typeof envelope === "object") {
+    if (typeof envelope.code === "string" && envelope.code) code = envelope.code
+    if (typeof envelope.message === "string" && envelope.message) message = envelope.message
+    if (envelope.issues !== undefined) issues = envelope.issues
   }
   return new ClientError({
     status: response.status,
@@ -983,6 +981,79 @@ async function createClientError(response: Response): Promise<ClientError> {
     body,
     response,
   })
+}
+
+async function* bodyChunks(
+  response: Response,
+  signal?: AbortSignal,
+): AsyncGenerator<Uint8Array> {
+  const reader = response.body?.getReader()
+  if (!reader) return
+  let aborted = false
+  const onAbort = () => {
+    aborted = true
+    reader.cancel(signal!.reason).catch(() => {})
+  }
+  signal?.addEventListener("abort", onAbort, { once: true })
+  if (signal?.aborted) onAbort()
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (aborted) throw signal!.reason
+      if (done) return
+      yield value
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbort)
+    try {
+      await reader.cancel()
+    } catch {}
+    reader.releaseLock()
+  }
+}
+
+async function* parseSse(
+  chunks: AsyncIterable<Uint8Array>,
+): AsyncGenerator<ClientSseEvent> {
+  const decoder = new TextDecoder()
+  let buffer = ""
+  let data: string | null = null
+  let fields: Partial<ClientSseEvent> = {}
+  const events = (eof: boolean): ClientSseEvent[] => {
+    const out: ClientSseEvent[] = []
+    for (;;) {
+      const index = buffer.search(/[\r\n]/)
+      if (index < 0) break
+      const cr = buffer[index] === "\r"
+      if (cr && index === buffer.length - 1 && !eof) break
+      const line = buffer.slice(0, index)
+      buffer = buffer.slice(index + (cr && buffer[index + 1] === "\n" ? 2 : 1))
+      if (line === "") {
+        if (data !== null) out.push({ data, ...fields })
+        data = null
+        fields = {}
+      } else {
+        const colon = line.indexOf(":")
+        const field = colon < 0 ? line : line.slice(0, colon)
+        let value = colon < 0 ? "" : line.slice(colon + 1)
+        if (value[0] === " ") value = value.slice(1)
+        if (field === "data") data = data === null ? value : `${data}\n${value}`
+        else if (field === "event") fields.event = value
+        else if (field === "id") {
+          if (!value.includes("\0")) fields.id = value
+        } else if (field === "retry" && /^\d{1,15}$/.test(value)) {
+          fields.retry = Number(value)
+        }
+      }
+    }
+    return out
+  }
+  for await (const chunk of chunks) {
+    buffer += decoder.decode(chunk, { stream: true })
+    yield* events(false)
+  }
+  buffer += decoder.decode()
+  yield* events(true)
 }
 
 export function parseJson<T = unknown>(response: Response): Promise<T> {
@@ -1017,18 +1088,9 @@ export async function parseResponse(
   response: Response,
   mode: ParseMode,
 ): Promise<unknown> {
-  switch (mode) {
-    case "json":
-      return response.json()
-    case "text":
-      return response.text()
-    case "blob":
-      return response.blob()
-    case "arrayBuffer":
-      return response.arrayBuffer()
-    case "raw":
-      return response
-    default:
-      throw new TypeError(`unsupported client parse mode: ${JSON.stringify(mode)}`)
+  if (mode === "raw") return response
+  if (!["json", "text", "blob", "arrayBuffer"].includes(mode)) {
+    fail("unsupported client parse mode")
   }
+  return (response as any)[mode]()
 }
