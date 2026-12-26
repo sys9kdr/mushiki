@@ -3171,8 +3171,9 @@ function matchCompiledPattern(
       if (actual === "") return undefined
       const name = patternSegments[i]!.slice(1)
       if (name !== "") {
-        if (params === undefined) params = {}
-        setParam(params, name, decodeParam(actual))
+        // Computed-key spread creates own data properties safely, including
+        // dangerous names such as "__proto__".
+        params = { ...(params ?? {}), [name]: decodeParam(actual) }
       }
     } else if (patternSegments[i] !== actual) {
       return undefined
@@ -3218,22 +3219,11 @@ function matchCompiledRoute(
   return best
 }
 
-function setParam(params: Record<string, string>, name: string, value: string): void {
-  // defineProperty makes dangerous names such as "__proto__" own data
-  // properties instead of invoking Object.prototype setters.
-  Object.defineProperty(params, name, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  })
-}
-
 function matchPattern(
   patternSegments: string[],
   pathSegments: string[],
 ): { params: Record<string, string>; kinds: SegmentKind[] } | undefined {
-  const params: Record<string, string> = {}
+  let params: Record<string, string> = {}
   const kinds: SegmentKind[] = []
   for (let i = 0; i < patternSegments.length; i++) {
     const segment = patternSegments[i]!
@@ -3255,7 +3245,7 @@ function matchPattern(
       // matches exactly one non-empty segment.
       if (actual === "") return undefined
       const name = segment.slice(1)
-      if (name !== "") setParam(params, name, decodeParam(actual))
+      if (name !== "") params = { ...params, [name]: decodeParam(actual) }
       kinds.push(1)
     } else {
       // Exact segments compare against the raw (percent-encoded) pathname,
