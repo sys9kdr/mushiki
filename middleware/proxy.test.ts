@@ -817,6 +817,282 @@ describe("proxy", () => {
     }
   })
 
+  test("strips credential and configured sensitive headers on cross-origin redirects", async () => {
+    for (const status of [301, 302, 303, 307, 308]) {
+      const calls: Array<{
+        url: string
+        method: string
+        headers: Record<string, string>
+        body: unknown
+      }> = []
+      const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        calls.push({
+          url: String(input),
+          method: init?.method ?? "GET",
+          headers: echoHeaders(new Headers(init?.headers)),
+          body: init?.body,
+        })
+        if (calls.length === 1) {
+          return new Response("redirect", {
+            status,
+            headers: { location: "https://b.example/next" },
+          })
+        }
+        return new Response("done")
+      }) as unknown as typeof fetch
+      const res = await proxy("https://a.example/start", {
+        method: "POST",
+        body: "payload",
+        headers: {
+          authorization: "Bearer secret",
+          "proxy-authorization": "Basic abc",
+          cookie: "sid=1",
+          "x-api-key": "key-1",
+          "x-keep": "yes",
+          "content-type": "text/plain",
+          "content-language": "en",
+          "content-location": "/start",
+        },
+        redirect: "follow",
+        allowlist: ["https://a.example", "https://b.example"],
+        sensitiveHeaders: ["x-api-key"],
+        fetch: fakeFetch,
+      })
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe("done")
+      expect(calls).toHaveLength(2)
+      expect(calls[0]!.url).toBe("https://a.example/start")
+      expect(calls[0]!.headers.authorization).toBe("Bearer secret")
+      expect(calls[0]!.headers.cookie).toBe("sid=1")
+      expect(calls[0]!.headers["x-api-key"]).toBe("key-1")
+      expect(calls[0]!.headers["proxy-authorization"]).toBeUndefined()
+      expect(calls[1]!.url).toBe("https://b.example/next")
+      expect(calls[1]!.headers.authorization).toBeUndefined()
+      expect(calls[1]!.headers["proxy-authorization"]).toBeUndefined()
+      expect(calls[1]!.headers.cookie).toBeUndefined()
+      expect(calls[1]!.headers["x-api-key"]).toBeUndefined()
+      expect(calls[1]!.headers["x-keep"]).toBe("yes")
+      if (status === 307 || status === 308) {
+        expect(calls[1]!.method).toBe("POST")
+        expect(calls[1]!.body).toBe("payload")
+        expect(calls[1]!.headers["content-type"]).toBe("text/plain")
+        expect(calls[1]!.headers["content-language"]).toBe("en")
+        expect(calls[1]!.headers["content-location"]).toBe("/start")
+      } else {
+        expect(calls[1]!.method).toBe("GET")
+        expect(calls[1]!.body).toBeUndefined()
+        expect(calls[1]!.headers["content-type"]).toBeUndefined()
+        expect(calls[1]!.headers["content-language"]).toBeUndefined()
+        expect(calls[1]!.headers["content-location"]).toBeUndefined()
+      }
+    }
+  })
+
+  test("preserves credentials on same-origin redirects", async () => {
+    const calls: Array<Record<string, string>> = []
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      calls.push(echoHeaders(new Headers(init?.headers)))
+      if (url === "https://a.example/start") {
+        return new Response(null, { status: 302, headers: { location: "/next" } })
+      }
+      return new Response("done")
+    }) as unknown as typeof fetch
+    const res = await proxy("https://a.example/start", {
+      headers: {
+        authorization: "Bearer secret",
+        cookie: "sid=1",
+        "x-api-key": "key-1",
+      },
+      redirect: "follow",
+      allowlist: ["https://a.example"],
+      sensitiveHeaders: ["x-api-key"],
+      fetch: fakeFetch,
+    })
+    expect(res.status).toBe(200)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.authorization).toBe("Bearer secret")
+    expect(calls[1]!.cookie).toBe("sid=1")
+    expect(calls[1]!["x-api-key"]).toBe("key-1")
+  })
+
+  test("sensitiveHeaders applies to cross-origin follow without an allowlist", async () => {
+    const calls: Array<Record<string, string>> = []
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push(echoHeaders(new Headers(init?.headers)))
+      if (String(input) === "https://a.example/start") {
+        return new Response(null, { status: 302, headers: { location: "https://b.example/next" } })
+      }
+      return new Response("done")
+    }) as unknown as typeof fetch
+    const res = await proxy("https://a.example/start", {
+      headers: { authorization: "Bearer secret", "x-api-key": "key-1", "x-keep": "yes" },
+      redirect: "follow",
+      sensitiveHeaders: ["x-api-key"],
+      fetch: fakeFetch,
+    })
+    expect(res.status).toBe(200)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.authorization).toBeUndefined()
+    expect(calls[1]!["x-api-key"]).toBeUndefined()
+    expect(calls[1]!["x-keep"]).toBe("yes")
+  })
+
+  test("blockPrivateAddresses rejects private literals before fetching", async () => {
+    const calls: string[] = []
+    const fakeFetch = (async (input: string | URL | Request) => {
+      calls.push(String(input))
+      return new Response("ok")
+    }) as unknown as typeof fetch
+    for (const target of [
+      "http://127.0.0.1/",
+      "http://10.0.0.5/",
+      "http://169.254.169.254/latest",
+      "http://192.168.1.1/",
+      "http://100.64.0.1/",
+      "http://0.0.0.0/",
+      "http://[::1]/",
+      "http://[::ffff:127.0.0.1]/",
+      "http://[fc00::1]/",
+      "http://[fe80::1]/",
+    ]) {
+      const res = await proxy(target, { blockPrivateAddresses: true, fetch: fakeFetch })
+      expect(res.status).toBe(403)
+    }
+    expect(calls).toEqual([])
+
+    const publicIpv4 = await proxy("https://93.184.216.34/", {
+      blockPrivateAddresses: true,
+      fetch: fakeFetch,
+    })
+    expect(publicIpv4.status).toBe(200)
+    const publicIpv6 = await proxy("https://[2606:4700:4700::1111]/", {
+      blockPrivateAddresses: true,
+      fetch: fakeFetch,
+    })
+    expect(publicIpv6.status).toBe(200)
+    expect(calls).toEqual([
+      "https://93.184.216.34/",
+      "https://[2606:4700:4700::1111]/",
+    ])
+  })
+
+  test("blockPrivateAddresses validates resolved hosts on every redirect hop", async () => {
+    const calls: string[] = []
+    const lookupHost = async (hostname: string): Promise<readonly string[]> => {
+      if (hostname === "public.example") return ["93.184.216.34"]
+      if (hostname === "private.example") return ["10.1.2.3"]
+      if (hostname === "mixed.example") return ["93.184.216.34", "127.0.0.1"]
+      throw new Error("dns failure")
+    }
+    const fakeFetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      calls.push(url)
+      if (url === "https://public.example/start") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://private.example/secret" },
+        })
+      }
+      return new Response("ok")
+    }) as unknown as typeof fetch
+
+    const privateRes = await proxy("https://private.example/", {
+      blockPrivateAddresses: true,
+      lookupHost,
+      fetch: fakeFetch,
+    })
+    expect(privateRes.status).toBe(403)
+    const mixedRes = await proxy("https://mixed.example/", {
+      blockPrivateAddresses: true,
+      lookupHost,
+      fetch: fakeFetch,
+    })
+    expect(mixedRes.status).toBe(403)
+    expect(calls).toEqual([])
+
+    const allowed = await proxy("https://public.example/ok", {
+      blockPrivateAddresses: true,
+      lookupHost,
+      fetch: fakeFetch,
+    })
+    expect(allowed.status).toBe(200)
+    expect(calls).toEqual(["https://public.example/ok"])
+
+    calls.length = 0
+    const redirected = await proxy("https://public.example/start", {
+      redirect: "follow",
+      allowlist: ["https://public.example", "https://private.example"],
+      blockPrivateAddresses: true,
+      lookupHost,
+      fetch: fakeFetch,
+    })
+    expect(redirected.status).toBe(403)
+    expect(calls).toEqual(["https://public.example/start"])
+
+    calls.length = 0
+    const noAllowlist = await proxy("https://public.example/start", {
+      redirect: "follow",
+      blockPrivateAddresses: true,
+      lookupHost,
+      fetch: fakeFetch,
+    })
+    expect(noAllowlist.status).toBe(403)
+    expect(calls).toEqual(["https://public.example/start"])
+
+    const failure = await proxy("https://missing.example/", {
+      blockPrivateAddresses: true,
+      lookupHost,
+      fetch: fakeFetch,
+      onError: (error) => new Response(`dns:${(error as Error).message}`, { status: 502 }),
+    })
+    expect(failure.status).toBe(502)
+    expect(await failure.text()).toBe("dns:dns failure")
+  })
+
+  test("cancels intermediate redirect bodies on redirect failures", async () => {
+    let canceled = 0
+    const makeBody = () =>
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          canceled++
+        },
+      })
+    const fakeFetch = (async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith("/loop")) {
+        return new Response(makeBody(), {
+          status: 302,
+          headers: { location: "/loop" },
+        })
+      }
+      if (url.endsWith("/bad")) {
+        return new Response(makeBody(), {
+          status: 302,
+          headers: { location: "file:///etc/passwd" },
+        })
+      }
+      return new Response("ok")
+    }) as unknown as typeof fetch
+
+    const loop = await proxy("https://a.example/loop", {
+      redirect: "follow",
+      allowlist: ["https://a.example"],
+      fetch: fakeFetch,
+    })
+    expect(loop.status).toBe(502)
+    expect(canceled).toBe(11)
+
+    canceled = 0
+    const bad = await proxy("https://a.example/bad", {
+      redirect: "follow",
+      allowlist: ["https://a.example"],
+      fetch: fakeFetch,
+    })
+    expect(bad.status).toBe(502)
+    expect(canceled).toBe(1)
+  })
+
   test("passes through 204/205/304 and HEAD responses without bodies", async () => {
     await withUpstream(
       (req) => {
@@ -1457,6 +1733,15 @@ describe("proxy option validation", () => {
     expect(() => proxy(base, { allowlist: [123 as unknown as string] })).toThrow(TypeError)
     expect(() => proxy(base, { request: {} as Request })).toThrow(TypeError)
     expect(() => proxy(base, { method: 123 as unknown as string })).toThrow(TypeError)
+    expect(() => proxy(base, { sensitiveHeaders: "authorization" as unknown as string[] })).toThrow(
+      TypeError,
+    )
+    expect(() => proxy(base, { sensitiveHeaders: [123 as unknown as string] })).toThrow(TypeError)
+    expect(() => proxy(base, { sensitiveHeaders: ["bad header"] })).toThrow(TypeError)
+    expect(() =>
+      proxy(base, { blockPrivateAddresses: "yes" as unknown as boolean }),
+    ).toThrow(TypeError)
+    expect(() => proxy(base, { lookupHost: "x" as unknown as never })).toThrow(TypeError)
   })
 
   test("rejects invalid runtime headers and malformed target builder results", async () => {
