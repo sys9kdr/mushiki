@@ -222,6 +222,11 @@
       "types": "./dist/middleware/derive.d.ts",
       "bun": "./middleware/derive.ts",
       "default": "./middleware/derive.ts"
+    },
+    "./plugin": {
+      "types": "./dist/middleware/plugin.d.ts",
+      "bun": "./middleware/plugin.ts",
+      "default": "./middleware/plugin.ts"
     }
   },
   "files": [

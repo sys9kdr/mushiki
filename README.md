@@ -42,7 +42,7 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus the `withHeaders` helper at `mushiki/headers`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/mcp`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus the `withHeaders` helper at `mushiki/headers` and the `definePlugin` helper at `mushiki/plugin`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/mcp`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ## Minimal bundle: `mushiki/tiny`
 
@@ -57,7 +57,7 @@ const app = createApp().use(cors()).get("/", () => new Response("Hello"))
 Bun.serve({ ...app.toBun() })
 ```
 
-`mushiki/tiny` exports `createApp`, `App`, and the core routing/context types (`Context`, `Handler`, `Middleware`, `Next`, `RouteHandler`, `Routes`, `ServeConfig`, and friends). It includes route registration, middleware composition (including scoped middleware), `onError`, `notFound`, `finalize`, `plugin`, and `toBun()`. The full root entry (`mushiki`) adds the in-process `app.request()` matcher, 405 `Allow` tables, lifecycle/shutdown (`start`/`stop`, `waitUntil`, `onFinish`), cron jobs, `staticDir` serving with middleware, `responseHeaders()`, and the `HttpError` JSON envelope. Both entries share the same middleware model and `toBun()` output contract; use the root entry when you need those extra runtime features. Run `bun scripts/size.ts [--gate]` to inspect bundle budgets.
+`mushiki/tiny` exports `createApp`, `App`, `definePlugin`, and the core routing/context types (`Context`, `Handler`, `Middleware`, `Next`, `RouteHandler`, `Routes`, `ServeConfig`, and friends). It includes route registration, middleware composition (including scoped middleware), `onError`, `notFound`, `finalize`, `plugin` (with the same explicit-id dedupe and dependency rules as the root entry; pass `{ duplicatePlugins }` as the second `createApp()` argument), and `toBun()`. The full root entry (`mushiki`) adds the in-process `app.request()` matcher, 405 `Allow` tables, lifecycle/shutdown (`start`/`stop`, `waitUntil`, `onFinish`), cron jobs, `staticDir` serving with middleware, `responseHeaders()`, and the `HttpError` JSON envelope. Both entries share the same middleware model and `toBun()` output contract; use the root entry when you need those extra runtime features. Run `bun scripts/size.ts [--gate]` to inspect bundle budgets.
 
 ---
 
@@ -542,6 +542,38 @@ app.plugin(healthPlugin())
 ```
 
 Plugins are intended for application-level extensions that need to inspect or modify the application definition. They must be synchronous: returning a promise throws, because async registrations would race `toBun()`.
+
+## Explicit plugin identity and duplicate registration
+
+Anonymous plugins keep the original behavior: every `app.plugin(fn)` call runs `fn`. To make registration idempotent, give the plugin an explicit id with `definePlugin()` (also exported from `mushiki/plugin` and `mushiki/tiny`):
+
+```ts
+import { createApp, definePlugin } from "mushiki"
+
+const healthPlugin = definePlugin({
+  id: "health",
+  version: "1.0.0",
+  dependsOn: ["config"],
+  fn: (app) => {
+    app.get("/health", () => Response.json({ status: "ok" }))
+  },
+})
+
+const app = createApp({ duplicatePlugins: "skip" })
+app.plugin(healthPlugin)
+app.plugin(healthPlugin) // skipped: the id "health" is already registered
+```
+
+The identity is the `id` string alone. `version` is informational metadata; registering the same id with a different version is still a duplicate, and the `"error"` message shows both versions. Different ids (even with the same function name) are independent plugins and both run. The returned function still has the `Plugin` signature and carries read-only `id`, `version`, and `dependsOn` properties; the `id` literal is preserved in its type.
+
+Duplicate policy is configured per app with `duplicatePlugins`:
+
+- `"skip"` (default): a second registration with the same id is ignored without invoking its body.
+- `"error"`: a second registration with the same id throws a `TypeError`.
+
+Dependencies are explicit ids that must already be registered on the same app before the dependent plugin runs. A missing dependency throws before the plugin body runs; self-dependencies and cycles through nested `app.plugin()` calls are reported as errors. Because dependencies must be registered first, an unresolvable mutual dependency fails with a missing-dependency error instead of looping.
+
+A plugin is marked registered only after its synchronous body completes successfully. If it throws or returns a promise/thenable, it is not recorded as registered and can be registered again later. The root `mushiki` entry enforces all of the rules above. `mushiki/tiny` applies the same explicit-id dedupe, duplicate policy, and failure atomicity (use `createApp(undefined, { duplicatePlugins: "error" })` on tiny to select `"error"`), but omits dependency (`dependsOn`) validation and option-value validation to stay within its bundle budget; register dependencies explicitly before passing a plugin to tiny.
 
 Most request-time concerns should simply be middleware.
 

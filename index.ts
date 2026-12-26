@@ -50,6 +50,11 @@ import {
   HttpError,
   httpErrorResponse,
 } from "./middleware/http-error.ts"
+import {
+  PluginRegistry,
+  type DuplicatePluginOption,
+  type Plugin,
+} from "./middleware/plugin.ts"
 export type Context<State = {}> = {
   req: Request
   params: Record<string, string>
@@ -85,8 +90,6 @@ export type Middleware<State = {}> = (
   ctx: Context<State>,
   next: Next<State>,
 ) => Response | Promise<Response>
-
-export type Plugin<State = {}> = (app: App<State>) => void
 
 /** Single source of truth: Bun's method union. `ALL_METHODS` below must stay exhaustive. */
 export type Method = Bun.Serve.HTTPMethod
@@ -166,6 +169,11 @@ export type AppOptions<State = {}> = {
   duplicateRoutes?: DuplicateRouteOption
   /** Alias for `duplicateRoutes`. */
   onDuplicateRoute?: DuplicateRouteOption
+  /**
+   * Duplicate handling for plugins defined with an explicit id via
+   * `definePlugin()`. Defaults to `"skip"` (idempotent registration).
+   */
+  duplicatePlugins?: DuplicatePluginOption
   /** Initial state when using the options-object form of `createApp()`. */
   initialState?: InitialState<State>
 }
@@ -384,6 +392,7 @@ export class App<State = {}> {
   }
   private readonly trailingSlashMode: TrailingSlashMode
   private readonly duplicateRouteMode: DuplicateRouteOption
+  private readonly pluginRegistry: PluginRegistry
   private readonly duplicateRouteDiagnostics: DuplicateRouteDiagnostic[] = []
   private readonly routeMethodIndex = new Map<string, Map<Method, string>>()
   private basePathPrefix = ""
@@ -518,6 +527,7 @@ export class App<State = {}> {
       )
     }
     this.duplicateRouteMode = duplicateOption
+    this.pluginRegistry = new PluginRegistry(options?.duplicatePlugins)
     if (options?.basePath !== undefined) {
       this.basePathPrefix = normalizeRoutePrefix(options.basePath, "basePath")
     }
@@ -1153,17 +1163,7 @@ export class App<State = {}> {
   }
 
   plugin(plugin: Plugin<State>): this {
-    assertFunction(plugin, "plugin")
-    const result: unknown = plugin(this)
-    if (
-      result !== null &&
-      (typeof result === "object" || typeof result === "function") &&
-      typeof (result as { then?: unknown }).then === "function"
-    ) {
-      throw new TypeError(
-        "plugins must be synchronous; an async plugin's registrations would race toBun()/start()",
-      )
-    }
+    this.pluginRegistry.run(this, plugin)
     return this
   }
 
@@ -1757,6 +1757,7 @@ const APP_OPTION_KEYS = new Set([
   "basePath",
   "duplicateRoutes",
   "onDuplicateRoute",
+  "duplicatePlugins",
   "initialState",
 ])
 
@@ -3362,6 +3363,13 @@ async function stripHeadBody(response: Response): Promise<Response> {
 }
 
 export { forkContext } from "./middleware/internal.ts"
+export { definePlugin } from "./middleware/plugin.ts"
+export type {
+  DuplicatePluginOption,
+  IdentifiedPlugin,
+  Plugin,
+  PluginDefinition,
+} from "./middleware/plugin.ts"
 export { errorResponse, HttpError, isHttpError } from "./middleware/http-error.ts"
 export type {
   ErrorEnvelope,

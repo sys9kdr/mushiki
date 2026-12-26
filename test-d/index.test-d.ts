@@ -22,6 +22,7 @@ import {
   cron,
   csrf,
   csrfToken,
+  definePlugin,
   derive,
   endTime,
   errorResponse,
@@ -67,6 +68,7 @@ import {
   type CronSchedule,
   type CsrfOptions,
   type DeriveCallback,
+  type DuplicatePluginOption,
   type DuplicateRouteDiagnostic,
   type CsrfTokenOptions,
   type CsrfTokenSource,
@@ -81,6 +83,7 @@ import {
   type HeaderPatchValue,
   type HttpErrorInit,
   type HttpErrorOptions,
+  type IdentifiedPlugin,
   type IpRestrictionOptions,
   type JwtClaims,
   type JwtVerifier,
@@ -90,6 +93,7 @@ import {
   type MultipartBody,
   type MultipartFile,
   type OutputOf,
+  type PluginDefinition,
   type ProxyAllowRule,
   type ProxyBaseOptions,
   type ProxyHeaders,
@@ -445,6 +449,53 @@ app.plugin((pluginApp) => {
 // Plugin must be a function.
 // @ts-expect-error plugin must be a plugin function
 app.plugin(123)
+
+// Explicit plugin identity preserves the id literal and metadata types.
+const typedPlugin = definePlugin({
+  id: "typed-plugin",
+  version: "1.0.0",
+  dependsOn: ["base"],
+  fn: (pluginApp: App<{ count: number }>) => {
+    pluginApp.get("/typed-plugin", (ctx) => {
+      const count: number = ctx.state.count
+      return new Response(String(count))
+    })
+  },
+})
+type _TypedPluginId = Expect<Equal<typeof typedPlugin.id, "typed-plugin">>
+const typedPluginId: "typed-plugin" = typedPlugin.id
+const typedPluginVersion: string | undefined = typedPlugin.version
+const typedPluginDeps: readonly string[] = typedPlugin.dependsOn
+const identifiedPlugin: IdentifiedPlugin<{ count: number }, "typed-plugin"> = typedPlugin
+const pluginDefinition: PluginDefinition<{ count: number }, "typed-plugin"> = {
+  id: "typed-plugin",
+  dependsOn: ["base"],
+  fn: (pluginApp) => {
+    pluginApp.get("/defined", () => new Response("ok"))
+  },
+}
+const pluginOptions: AppOptions<{ count: number }> = {
+  duplicatePlugins: "error",
+}
+const pluginPolicy: DuplicatePluginOption = "skip"
+app.plugin(typedPlugin)
+void typedPluginId
+void typedPluginVersion
+void typedPluginDeps
+void identifiedPlugin
+void pluginDefinition
+void pluginOptions
+void pluginPolicy
+
+// @ts-expect-error duplicatePlugins only accepts "skip" or "error"
+const badPluginOptions: AppOptions<{}> = { duplicatePlugins: "warn" }
+void badPluginOptions
+// @ts-expect-error plugin definition requires id
+definePlugin({ fn: () => {} })
+// @ts-expect-error plugin definition requires fn
+definePlugin({ id: "missing-fn" })
+// @ts-expect-error dependsOn entries must be strings
+definePlugin({ id: "bad-deps", dependsOn: [1], fn: () => {} })
 
 // --- state widening -------------------------------------------------------
 

@@ -5,6 +5,7 @@
 import {
   App,
   createApp,
+  definePlugin,
   type Context,
   type ErrorHandler,
   type FallbackHandler,
@@ -21,6 +22,8 @@ import {
   type ServeConfig,
   type ServeOptions,
   type StaticRouteValue,
+  type TinyAppOptions,
+  type IdentifiedPlugin,
 } from "../tiny.ts"
 
 type Equal<A, B> =
@@ -57,6 +60,18 @@ const finalizer: FinalizeHandler<{ count: number }> = (_ctx, response) => respon
 const plugin: Plugin<{ count: number }> = (pluginApp) => {
   pluginApp.get("/plugin", () => new Response("ok"))
 }
+const identifiedPlugin = definePlugin({
+  id: "tiny-identified",
+  fn: (pluginApp) => {
+    pluginApp.get("/identified", () => new Response("ok"))
+  },
+})
+type _TinyPluginId = Expect<Equal<typeof identifiedPlugin.id, "tiny-identified">>
+const tinyIdentified: IdentifiedPlugin<{}, "tiny-identified"> = identifiedPlugin
+const tinyOptions: TinyAppOptions = { duplicatePlugins: "error" }
+const tinyWithOptions = createApp(undefined, tinyOptions)
+void tinyIdentified
+void tinyWithOptions
 const initial: InitialState<{ count: number }> = () => ({ count: 1 })
 const method: Method = "GET"
 const serveOptions: ServeOptions = {}
@@ -76,6 +91,7 @@ const chained = app
   .onError(onError)
   .finalize(finalizer)
   .plugin(plugin)
+  .plugin(identifiedPlugin)
   .websocket({} as Bun.WebSocketHandler<any>)
 
 type _ChainReturnsApp = Expect<Equal<typeof chained, typeof app>>
