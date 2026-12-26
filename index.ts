@@ -4664,6 +4664,15 @@ export { generateLlmsTxt } from "./middleware/llms.ts"
 export type { LlmsTxtOptions } from "./middleware/llms.ts"
 export { generateMcpTools } from "./middleware/mcp.ts"
 export type { McpTool, McpToolsOptions } from "./middleware/mcp.ts"
+export { createMcpHandler, mcpEndpoint } from "./middleware/mcp-endpoint.ts"
+export type {
+  McpEndpointApp,
+  McpEndpointForwardHeaders,
+  McpEndpointOptions,
+  McpRequestContext,
+  McpRequestHandler,
+  McpServerInfo,
+} from "./middleware/mcp-endpoint.ts"
 export { apiKey, authenticate, authorize, basicAuth } from "./middleware/auth.ts"
 export type {
   ApiKeyOptions,

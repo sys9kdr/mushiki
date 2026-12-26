@@ -16,6 +16,7 @@
     "middleware/openapi-docs.ts",
     "middleware/llms.ts",
     "middleware/mcp.ts",
+    "middleware/mcp-endpoint.ts",
     "middleware/client.ts",
     "middleware/testing.ts",
     "jsx/index.ts",

@@ -148,6 +148,11 @@
       "bun": "./middleware/mcp.ts",
       "default": "./middleware/mcp.ts"
     },
+    "./mcp-endpoint": {
+      "types": "./dist/middleware/mcp-endpoint.d.ts",
+      "bun": "./middleware/mcp-endpoint.ts",
+      "default": "./middleware/mcp-endpoint.ts"
+    },
     "./metrics": {
       "types": "./dist/middleware/metrics.d.ts",
       "bun": "./middleware/metrics.ts",

@@ -89,6 +89,7 @@ const SUBPATHS: Record<string, string> = {
   logger: "logger",
   llms: "generateLlmsTxt",
   mcp: "generateMcpTools",
+  "mcp-endpoint": "mcpEndpoint",
   metrics: "createMetrics",
   observe: "observe",
   openapi: "generateOpenApi",
