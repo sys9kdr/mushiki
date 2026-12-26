@@ -10,6 +10,7 @@ import type {
   ClientOptions,
   ClientRoutes,
   FetchLike,
+  RoutesOf,
 } from "./client.ts"
 import { createClient } from "./client.ts"
 
@@ -25,6 +26,13 @@ export type TestClientOptions = Omit<ClientOptions, "fetch" | "routes"> & {
   fetch?: FetchLike
 }
 
+export function createTestClient<
+  AppLike extends TestableApp,
+  Routes extends ClientRoutes = never,
+>(
+  app: AppLike,
+  options?: TestClientOptions & { routes?: Routes },
+): Client<[Routes] extends [never] ? RoutesOf<AppLike> : Routes>
 export function createTestClient<Routes extends ClientRoutes = {}>(
   app: TestableApp,
   options?: TestClientOptions & { routes?: Routes },
@@ -79,6 +87,13 @@ export function createTestClient(
   return createClient(clientOptions)
 }
 
+export function testClient<
+  AppLike extends TestableApp,
+  Routes extends ClientRoutes = never,
+>(
+  app: AppLike,
+  options?: TestClientOptions & { routes?: Routes },
+): Client<[Routes] extends [never] ? RoutesOf<AppLike> : Routes>
 export function testClient<Routes extends ClientRoutes = {}>(
   app: TestableApp,
   options?: TestClientOptions & { routes?: Routes },

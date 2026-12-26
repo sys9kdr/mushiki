@@ -5,19 +5,26 @@
  */
 import {
   createApp,
+  defineRoutes,
+  validate,
   type Client,
   type ClientError,
+  type ClientOf,
   type ClientRequestOptions,
   type ClientResponse,
   type ClientRoutes,
   type ExtractParams,
+  type HandlerResponseBody,
   type InputOf,
   type ParseResult,
   type PathParams,
   type ResponseOfRouteMeta,
   type ResponseOfSchema,
   type ResponseOfValidation,
+  type RoutesOf,
   type StandardSchemaV1,
+  type StateOf,
+  type TypedResponse,
 } from "../index.ts"
 import {
   ClientError as ClientErrorValue,
@@ -50,6 +57,11 @@ type _OptionalAndRequired = Expect<
   Equal<PathParams<"/users/:id?/posts/:postId">, { id?: string; postId: string }>
 >
 type _DynamicString = Expect<Equal<PathParams<string>, {}>>
+type _TrailingSlash = Expect<Equal<PathParams<"/users/:id/">, { id: string }>>
+type _EncodedStatic = Expect<Equal<PathParams<"/caf%C3%A9/:id">, { id: string }>>
+type _WildcardMiddle = Expect<Equal<PathParams<"/files/*/meta">, {}>>
+type _Repeated = Expect<Equal<PathParams<"/users/:id/posts/:id">, { id: string }>>
+type _OptionalPair = Expect<Equal<PathParams<"/:a?/:b?">, { a?: string; b?: string }>>
 
 // --- Standard Schema input/output inference ---------------------------------
 
@@ -325,3 +337,141 @@ void testTypedOptions
 void testPositional
 void testAlias
 void testAliasTyped
+
+
+// --- App phantom route map and client inference ----------------------------
+
+const appWithRoutes = createApp<{ user?: { id: string } }>()
+  .describe("/users/:id", {
+    summary: "Get user",
+    responses: { "200": { schema: userResponseSchema } },
+  })
+  .get("/users/:id", (ctx) => {
+    const user: { id: string } | undefined = ctx.state.user
+    void user
+    return Response.json({ id: ctx.params.id, name: "alice" })
+  })
+  .post(
+    "/users",
+    validate(createBodySchema, { responseSchema: userResponseSchema }),
+    (ctx) => {
+      const name: string | undefined = ctx.state.body?.name
+      void name
+      return Response.json({ id: "1", name: "alice" }, { status: 201 })
+    },
+  )
+  .get("/files/*", () => new Response("file"))
+  .get("/optional/:id?", () => new Response("optional"))
+  .all("/any", () => new Response("any"))
+
+type _AppRoutes = Expect<
+  Equal<
+    keyof RoutesOf<typeof appWithRoutes>,
+    "/users/:id" | "/users" | "/files/*" | "/optional/:id?" | "/any"
+  >
+>
+type _AppState = Expect<Equal<StateOf<typeof appWithRoutes>, { user?: { id: string } }>>
+type _AppClient = Expect<Equal<ClientOf<typeof appWithRoutes>, Client<RoutesOf<typeof appWithRoutes>>>>
+
+const appClient = createClient<typeof appWithRoutes>({ baseUrl: "https://api.test" })
+const appGetUser = await appClient.get("/users/:id", { params: { id: "1" }, parse: "json" })
+type _AppGetResponse = Expect<Equal<typeof appGetUser, { id: string; name: string }>>
+const appPostUser = await appClient.post("/users", {
+  body: { name: "alice" },
+  parse: "json",
+})
+type _AppPostResponse = Expect<Equal<typeof appPostUser, { id: string; name: string }>>
+const appGetResponse = await appClient.get("/users/:id", { params: { id: 1 } })
+type _AppGetRaw = Expect<
+  Equal<typeof appGetResponse, ClientResponse<{ id: string; name: string }>>
+>
+const appWildcard = await appClient.get("/files/*")
+void appWildcard
+const appOptional = await appClient.get("/optional/:id?")
+void appOptional
+const appOptionalParam = await appClient.get("/optional/:id?", { params: { id: "x" } })
+void appOptionalParam
+const appAllViaGet = await appClient.get("/any")
+void appAllViaGet
+const appAllViaCall = await appClient.call("PATCH", "/any", { parse: "json" })
+void appAllViaCall
+// @ts-expect-error missing required path params inferred from the app map
+appClient.get("/users/:id")
+// @ts-expect-error method is not registered on this app route
+appClient.patch("/users/:id", { params: { id: "1" } })
+// @ts-expect-error unknown path in the app route map
+appClient.get("/missing")
+// @ts-expect-error extra path parameter for optional route
+appClient.get("/optional/:id?", { params: { id: "1", extra: "2" } })
+void appGetUser
+void appPostUser
+void appGetResponse
+
+// describe() after route registration merges into the method metadata too.
+const describedAfter = createApp()
+  .get("/late", () => new Response("late"))
+  .describe("/late", { responses: { "200": { schema: userResponseSchema } } })
+const describedAfterClient = createClient<typeof describedAfter>({ baseUrl: "https://api.test" })
+const lateBody: { id: string; name: string } = await describedAfterClient.get("/late", {
+  parse: "json",
+})
+void lateBody
+
+// routeMeta() is an alias for describe().
+const routeMetaAlias = createApp()
+  .routeMeta("/alias", { responses: { "200": { schema: userResponseSchema } } })
+  .get("/alias", () => new Response("alias"))
+const routeMetaClient = createClient<typeof routeMetaAlias>({ baseUrl: "https://api.test" })
+const aliasBody: { id: string; name: string } = await routeMetaClient.get("/alias", {
+  parse: "json",
+})
+void aliasBody
+
+// Typed handler responses flow into the route map when no schema/meta exists.
+const typedHandlerApp = createApp().get("/typed", () => {
+  return Response.json({ ok: true }) as TypedResponse<{ ok: boolean }>
+})
+const typedHandlerClient = createClient<typeof typedHandlerApp>({ baseUrl: "https://api.test" })
+const typedHandlerBody: { ok: boolean } = await typedHandlerClient.get("/typed", {
+  parse: "json",
+})
+void typedHandlerBody
+type _TypedHandlerBody = Expect<Equal<HandlerResponseBody<() => TypedResponse<{ ok: boolean }>>, { ok: boolean }>>
+
+// Groups, mounts, and defineRoutes() accumulate prefixed route paths.
+const groupedTyped = createApp().group("/api", (group) =>
+  group.get("/items/:id", () => new Response("item")),
+)
+type _GroupedRoutes = Expect<Equal<keyof RoutesOf<typeof groupedTyped>, "/api/items/:id">>
+const groupedClient = createClient<typeof groupedTyped>({ baseUrl: "https://api.test" })
+const groupedItem: ClientResponse<unknown> = await groupedClient.get("/api/items/:id", {
+  params: { id: "1" },
+})
+void groupedItem
+// @ts-expect-error grouped route requires the prefixed path
+groupedClient.get("/items/:id", { params: { id: "1" } })
+
+const subTypedApp = createApp().get("/ping", () => new Response("pong"))
+const mountedTyped = createApp().mount("/sub", subTypedApp)
+type _MountedRoutes = Expect<Equal<keyof RoutesOf<typeof mountedTyped>, "/sub/ping">>
+const mountedClient = createClient<typeof mountedTyped>({ baseUrl: "https://api.test" })
+void (await mountedClient.get("/sub/ping"))
+
+const definedTyped = defineRoutes((app) =>
+  app.get("/defined/:id", () => new Response("defined")),
+)
+type _DefinedRoutes = Expect<Equal<keyof RoutesOf<typeof definedTyped>, "/defined/:id">>
+const definedClient = createClient<typeof definedTyped>({ baseUrl: "https://api.test" })
+void (await definedClient.get("/defined/:id", { params: { id: "1" } }))
+
+// createTestClient(app) infers the app's route map without an explicit type arg.
+const inferredTestClient = createTestClient(appWithRoutes)
+const inferredTestUser: { id: string; name: string } = await inferredTestClient.get(
+  "/users/:id",
+  { params: { id: "1" }, parse: "json" },
+)
+void inferredTestUser
+// @ts-expect-error missing required params from inferred app route map
+inferredTestClient.get("/users/:id")
+// @ts-expect-error unknown route in inferred app route map
+inferredTestClient.get("/missing")

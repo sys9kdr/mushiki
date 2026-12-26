@@ -10,10 +10,16 @@
  * types can be supplied with an explicit `ClientRoutes` map, either as a type
  * argument or as a phantom route map value.
  */
-import type { JsonSchema, RouteOperationMeta } from "./route-meta.ts"
+import type { JsonSchema, RouteMeta, RouteOperationMeta } from "./route-meta.ts"
 import type { OutputOf, StandardSchemaV1 } from "./validate.ts"
 
-/** Extracts whole-segment `:name` path parameters from a route path. */
+/**
+ * Extracts whole-segment `:name` path parameters from a route path. Supports
+ * multiple parameters, optional `:name?` segments, trailing slashes, repeated
+ * names, and wildcard `*` segments (which contribute no parameters). Static
+ * percent-encoded segments are left untouched; runtime substitution encodes
+ * parameter values with `encodeURIComponent`.
+ */
 export type PathParams<P extends string> = Simplify<
   P extends `/${infer Rest}` ? PathParamsSegments<Rest> : PathParamsSegments<P>
 >
@@ -100,23 +106,74 @@ type MethodName<M extends ClientMethodInput> = Lowercase<M> extends ClientMethod
   : never
 
 /**
- * Per-operation description in an explicit client route map. Request schemas
- * are Standard Schema V1 schemas; the response schema may also be a JSON
- * Schema (typed as `unknown` at the type level, matching `RouteMeta`).
+ * Per-operation description in a route map. Request schemas are Standard
+ * Schema V1 schemas; the response schema may also be a JSON Schema (typed as
+ * `unknown` at the type level, matching `RouteMeta`).
+ *
+ * The `pathParams`, `handler`, `responseBody`, `state`, and `params` fields
+ * are phantom metadata populated by `App` route registration (and ignored by
+ * the client runtime). Explicit `defineClientRoutes()` maps may also provide
+ * a `params` Standard Schema to refine path parameter inputs.
  */
 export type ClientRouteSpec = {
   query?: StandardSchemaV1
   body?: StandardSchemaV1
   headers?: StandardSchemaV1
+  params?: StandardSchemaV1
   response?: StandardSchemaV1 | JsonSchema
-  meta?: RouteOperationMeta
+  meta?: RouteOperationMeta | RouteMeta
+  /** Path parameter keys/optionality accumulated from the route path. */
+  pathParams?: object
+  /** Raw handler/static return type accumulated from route registration. */
+  handler?: unknown
+  /** Response body inferred from a typed handler response, when available. */
+  responseBody?: unknown
+  /** Route handler state after route-level middleware composition. */
+  state?: unknown
+}
+
+/** Per-path route entry (methods plus optional path-level metadata). */
+export type ClientPathRoutes = Partial<Record<ClientMethod, ClientRouteSpec>> & {
+  meta?: RouteOperationMeta | RouteMeta
 }
 
 /** Explicit route map for `createClient<Routes>()` / `createTestClient<Routes>()`. */
-export type ClientRoutes = Record<
-  string,
-  Partial<Record<ClientMethod, ClientRouteSpec>>
->
+export type ClientRoutes = Record<string, ClientPathRoutes>
+
+/** Anything accepted as a route-map source: a route map or an App-like type. */
+export type ClientRouteSource =
+  | ClientRoutes
+  | { readonly __mushikiRoutes?: (route: any) => void }
+
+/** Extracts the phantom route map from an `App` type (or returns a route map). */
+export type RoutesOf<T> = T extends {
+  readonly __mushikiRoutes?: (route: infer R) => void
+}
+  ? R extends ClientRoutes
+    ? R
+    : {}
+  : T extends ClientRoutes
+    ? T
+    : {}
+
+/** The typed client for an `App` type or explicit route map. */
+export type ClientOf<T> = Client<RoutesOf<T>>
+
+/** A `Response` carrying a phantom JSON/body type for handler return inference. */
+export type TypedResponse<T = unknown> = Response & {
+  readonly __mushikiResponse?: T
+}
+
+/** Extracts a typed response body from a handler or static route value. */
+export type HandlerResponseBody<H> = H extends (...args: any[]) => infer R
+  ? Awaited<R> extends infer V
+    ? V extends { readonly __mushikiResponse?: infer T }
+      ? T
+      : never
+    : never
+  : H extends { readonly __mushikiResponse?: infer T }
+    ? T
+    : never
 
 /** Identity helper for declaring a phantom client route map. */
 export function defineClientRoutes<const Routes extends ClientRoutes>(
@@ -137,11 +194,19 @@ type RouteSpecOf<
 
 type SpecSchema<S, K extends string> = K extends keyof S ? NonNullable<S[K]> : never
 
+type HasMetaResponse<M> = [SuccessResponseSchemas<M>] extends [never] ? false : true
+
 type RouteSpecResponse<S> = "response" extends keyof S
   ? ResponseOfSchema<SpecSchema<S, "response">>
   : "meta" extends keyof S
-    ? ResponseOfRouteMeta<SpecSchema<S, "meta">>
-    : unknown
+    ? HasMetaResponse<SpecSchema<S, "meta">> extends true
+      ? ResponseOfRouteMeta<SpecSchema<S, "meta">>
+      : "responseBody" extends keyof S
+        ? NonNullable<S["responseBody"]>
+        : unknown
+    : "responseBody" extends keyof S
+      ? NonNullable<S["responseBody"]>
+      : unknown
 
 type RouteResponse<
   Routes extends ClientRoutes,
@@ -160,7 +225,10 @@ type MethodPaths<Routes extends ClientRoutes, M extends ClientMethod> = [
       string
     >
 
-type Scalar = string | number | boolean
+/** Value accepted for a path parameter by the runtime client. */
+export type PathParamValue = string | number | boolean
+
+type Scalar = PathParamValue
 
 type ParamsForPath<P extends string> = string extends P
   ? Record<string, Scalar | undefined>
@@ -169,12 +237,6 @@ type ParamsForPath<P extends string> = string extends P
 type RequiredKeys<T> = {
   [K in keyof T]-?: {} extends Pick<T, K> ? never : K
 }[keyof T]
-
-type HasRequiredParams<P extends string> = string extends P
-  ? false
-  : [RequiredKeys<PathParams<P>>] extends [never]
-    ? false
-    : true
 
 export type QueryValue =
   | string
@@ -194,6 +256,26 @@ export type ClientBody =
   | number
   | boolean
   | null
+
+type ParamsForSpec<S, P extends string> = "params" extends keyof S
+  ? SchemaInputOr<SpecSchema<S, "params">, ParamsForPath<P>>
+  : ParamsForPath<P>
+
+type ParamsForRoute<
+  Routes extends ClientRoutes,
+  P extends string,
+  M extends ClientMethod,
+> = ParamsForSpec<RouteSpecOf<Routes, P, M>, P>
+
+type HasRequiredRouteParams<
+  Routes extends ClientRoutes,
+  P extends string,
+  M extends ClientMethod,
+> = string extends P
+  ? false
+  : [RequiredKeys<ParamsForRoute<Routes, P, M>>] extends [never]
+    ? false
+    : true
 
 type SchemaInputOr<S, Fallback> = [S] extends [never]
   ? Fallback
@@ -237,27 +319,46 @@ export type ClientRequestOptionsFor<
   P extends string,
   M extends ClientMethod,
 > = ClientRequestOptions<
-  ParamsForPath<P>,
+  ParamsForRoute<Routes, P, M>,
   QueryFor<RouteSpecOf<Routes, P, M>>,
   BodyFor<RouteSpecOf<Routes, P, M>>,
   HeadersFor<RouteSpecOf<Routes, P, M>>
 >
 
-type ParamsKeys<P extends string> = string extends P ? string : keyof PathParams<P>
+type ParamsKeys<
+  Routes extends ClientRoutes,
+  P extends string,
+  M extends ClientMethod,
+> = string extends P ? string : keyof ParamsForRoute<Routes, P, M>
 
-type HasExtraParams<O, P extends string> = O extends { params: infer Params }
+type HasExtraParams<
+  O,
+  Routes extends ClientRoutes,
+  P extends string,
+  M extends ClientMethod,
+> = O extends { params: infer Params }
   ? Params extends object
-    ? Exclude<keyof Params, ParamsKeys<P>> extends never
+    ? Exclude<keyof Params, ParamsKeys<Routes, P, M>> extends never
       ? false
       : true
     : false
   : false
 
-type ExactOptions<O, P extends string> = HasExtraParams<O, P> extends true ? never : O
+type ExactOptions<
+  O,
+  Routes extends ClientRoutes,
+  P extends string,
+  M extends ClientMethod,
+> = HasExtraParams<O, Routes, P, M> extends true ? never : O
 
-type ArgsFor<O, P extends string> = HasRequiredParams<P> extends true
-  ? [options: ExactOptions<O, P>]
-  : [options?: ExactOptions<O, P>]
+type ArgsFor<
+  O,
+  Routes extends ClientRoutes,
+  P extends string,
+  M extends ClientMethod,
+> = HasRequiredRouteParams<Routes, P, M> extends true
+  ? [options: ExactOptions<O, Routes, P, M>]
+  : [options?: ExactOptions<O, Routes, P, M>]
 
 type ParseOption<O> = O extends { parse: infer P } ? P : undefined
 
@@ -292,8 +393,8 @@ export type ClientOptions = {
   credentials?: RequestInit["credentials"]
   /** Default for `throwOnError` (true). */
   throwOnError?: boolean
-  /** Phantom route map (also accepted as the first argument). */
-  routes?: ClientRoutes
+  /** Phantom route map or App-like source (also accepted as the first argument). */
+  routes?: ClientRouteSource
 }
 
 export type Client<Routes extends ClientRoutes = {}> = {
@@ -308,7 +409,7 @@ export type Client<Routes extends ClientRoutes = {}> = {
   >(
     method: M,
     path: P,
-    ...args: ArgsFor<O, P>
+    ...args: ArgsFor<O, Routes, P, MethodName<M>>
   ): Promise<MethodResult<O, RouteResponse<Routes, P, MethodName<M>>>>
   get<
     P extends MethodPaths<Routes, "get">,
@@ -319,7 +420,7 @@ export type Client<Routes extends ClientRoutes = {}> = {
     >,
   >(
     path: P,
-    ...args: ArgsFor<O, P>
+    ...args: ArgsFor<O, Routes, P, "get">
   ): Promise<MethodResult<O, RouteResponse<Routes, P, "get">>>
   post<
     P extends MethodPaths<Routes, "post">,
@@ -330,7 +431,7 @@ export type Client<Routes extends ClientRoutes = {}> = {
     >,
   >(
     path: P,
-    ...args: ArgsFor<O, P>
+    ...args: ArgsFor<O, Routes, P, "post">
   ): Promise<MethodResult<O, RouteResponse<Routes, P, "post">>>
   put<
     P extends MethodPaths<Routes, "put">,
@@ -341,7 +442,7 @@ export type Client<Routes extends ClientRoutes = {}> = {
     >,
   >(
     path: P,
-    ...args: ArgsFor<O, P>
+    ...args: ArgsFor<O, Routes, P, "put">
   ): Promise<MethodResult<O, RouteResponse<Routes, P, "put">>>
   patch<
     P extends MethodPaths<Routes, "patch">,
@@ -352,7 +453,7 @@ export type Client<Routes extends ClientRoutes = {}> = {
     >,
   >(
     path: P,
-    ...args: ArgsFor<O, P>
+    ...args: ArgsFor<O, Routes, P, "patch">
   ): Promise<MethodResult<O, RouteResponse<Routes, P, "patch">>>
   delete<
     P extends MethodPaths<Routes, "delete">,
@@ -363,7 +464,7 @@ export type Client<Routes extends ClientRoutes = {}> = {
     >,
   >(
     path: P,
-    ...args: ArgsFor<O, P>
+    ...args: ArgsFor<O, Routes, P, "delete">
   ): Promise<MethodResult<O, RouteResponse<Routes, P, "delete">>>
   head<
     P extends MethodPaths<Routes, "head">,
@@ -374,7 +475,7 @@ export type Client<Routes extends ClientRoutes = {}> = {
     >,
   >(
     path: P,
-    ...args: ArgsFor<O, P>
+    ...args: ArgsFor<O, Routes, P, "head">
   ): Promise<MethodResult<O, RouteResponse<Routes, P, "head">>>
   options<
     P extends MethodPaths<Routes, "options">,
@@ -385,7 +486,7 @@ export type Client<Routes extends ClientRoutes = {}> = {
     >,
   >(
     path: P,
-    ...args: ArgsFor<O, P>
+    ...args: ArgsFor<O, Routes, P, "options">
   ): Promise<MethodResult<O, RouteResponse<Routes, P, "options">>>
 }
 
@@ -437,15 +538,15 @@ function looksLikeRoutes(value: object): boolean {
   return keys.every((key) => key.startsWith("/"))
 }
 
-export function createClient<Routes extends ClientRoutes = {}>(
-  options?: ClientOptions & { routes?: Routes },
-): Client<Routes>
-export function createClient<Routes extends ClientRoutes>(
-  routes: Routes,
+export function createClient<Source extends ClientRouteSource = {}>(
+  options?: Omit<ClientOptions, "routes"> & { routes?: Source },
+): Client<RoutesOf<Source>>
+export function createClient<Source extends ClientRouteSource>(
+  routes: Source,
   options?: ClientOptions,
-): Client<Routes>
+): Client<RoutesOf<Source>>
 export function createClient(
-  optionsOrRoutes?: ClientOptions | ClientRoutes,
+  optionsOrRoutes?: ClientOptions | ClientRouteSource,
   maybeOptions?: ClientOptions,
 ): Client<any> {
   let options: ClientOptions
