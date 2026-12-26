@@ -285,3 +285,9 @@ export function resolveResponseSchema(
   }
   return undefined
 }
+
+/** Canonical OpenAPI response key: exact status, `1XX`-`5XX`, or `default`. */
+export function openApiResponseStatusKey(status: string): string {
+  const lower = status.toLowerCase()
+  return lower === "default" ? "default" : /^[1-5]xx$/.test(lower) ? lower.toUpperCase() : status
+}

@@ -1,12 +1,20 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, validate, type Middleware, type StandardSchemaV1 } from "../index.ts"
+import {
+  createApp,
+  validate,
+  validateResponse,
+  type Middleware,
+  type StandardSchemaV1,
+} from "../index.ts"
 import { createApp as createTinyApp } from "../tiny.ts"
 import {
   getMiddlewareMeta,
+  getResponseValidationMeta,
   getRouteMeta,
   getRouteMetaMap,
   getValidationMeta,
   inspectRoutes,
+  markResponseValidationMeta,
   markValidationMeta,
   mergeOperationMeta,
   mergeRouteMeta,
@@ -276,6 +284,87 @@ describe("route metadata", () => {
     expect(marked).toBe(plain)
     expect(getMiddlewareMeta(plain)?.kind).toBe("validate")
     expect(getValidationMeta(plain)?.source).toBe("body")
+  })
+
+  test("validateResponse metadata is attached and collected by inspect", () => {
+    const responseSchema: StandardSchemaV1<unknown, { ok: boolean }> = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (value) => ({ value: value as { ok: boolean } }),
+      },
+    }
+    const single = validateResponse(responseSchema, { parse: "text", maxSize: 2048 })
+    expect(getMiddlewareMeta(single)?.kind).toBe("validateResponse")
+    expect(getResponseValidationMeta(single)).toEqual({
+      responses: { "200": responseSchema },
+      parse: "text",
+      maxSize: 2048,
+    })
+    expect(getResponseValidationMeta(validate(bodySchema))).toBeUndefined()
+    expect(getResponseValidationMeta(null)).toBeUndefined()
+
+    const mapped = validateResponse(
+      { 201: bodySchema, "4xx": responseSchema, default: bodySchema },
+      { parse: "json" },
+    )
+    expect(getResponseValidationMeta(mapped)?.responses).toEqual({
+      "201": bodySchema,
+      "4xx": responseSchema,
+      default: bodySchema,
+    })
+    expect(getResponseValidationMeta(mapped)?.maxSize).toBe(1024 * 1024)
+
+    const plain: Middleware = (_ctx, next) => next()
+    markResponseValidationMeta(plain, {
+      responses: { "200": responseSchema },
+      parse: "auto",
+      maxSize: 16,
+    })
+    expect(getResponseValidationMeta(plain)?.responses["200"]).toBe(responseSchema)
+
+    const app = createApp()
+      .use(validateResponse(responseSchema, { parse: "text", maxSize: 2048 }))
+      .use("/api", validateResponse({ 200: bodySchema }, { parse: "json" }))
+      .get("/health", () => new Response("ok"))
+      .get(
+        "/api/users",
+        validateResponse({ 201: bodySchema, "4xx": responseSchema, default: bodySchema }),
+        () => new Response("ok"),
+      )
+
+    const routes = app.inspect()
+    const health = routes[0]!
+    expect(health.responseValidations).toEqual([
+      {
+        responses: { "200": responseSchema },
+        parse: "text",
+        maxSize: 2048,
+        origin: "global",
+      },
+    ])
+    expect(health.middlewares[0]!.responseValidation?.parse).toBe("text")
+
+    const users = routes[1]!
+    expect(users.responseValidations.map((v) => v.origin)).toEqual([
+      "global",
+      "scoped",
+      "route",
+    ])
+    expect(users.responseValidations[1]!.scope).toBe("/api")
+    expect(users.responseValidations[2]!.responses).toEqual({
+      "201": bodySchema,
+      "4xx": responseSchema,
+      default: bodySchema,
+    })
+    expect(users.responseValidations[2]!.parse).toBe("auto")
+    expect(users.middlewares[2]!.responseValidation?.responses).toEqual({
+      "201": bodySchema,
+      "4xx": responseSchema,
+      default: bodySchema,
+    })
+    // Response validation metadata is not mixed into request validations.
+    expect(users.validations).toEqual([])
   })
 
   test("inspectRoutes accepts direct route descriptors and preserves scope matching rules", () => {

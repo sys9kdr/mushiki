@@ -1,6 +1,7 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
+import { markResponseValidationMeta } from "./route-meta.ts"
 import {
   projectIssues,
   type StandardIssue,
@@ -112,9 +113,9 @@ export function validateResponse(
     throw new TypeError("validateResponse onError must be a function")
   }
 
-  const lookup = normalizeSchemas(schemaOrMap)
+  const { lookup, responses } = normalizeSchemas(schemaOrMap)
 
-  return markSingleNext(function validateResponseMiddleware(ctx, next) {
+  const middleware = markSingleNext(function validateResponseMiddleware(ctx, next) {
     try {
       const out = next(ctx)
       if (out instanceof Promise) {
@@ -127,13 +128,20 @@ export function validateResponse(
       return Promise.reject(error)
     }
   })
+  markResponseValidationMeta(middleware, { responses, parse, maxSize })
+  return middleware
 }
 
 type SchemaLookup = (status: number) => StandardSchemaV1 | undefined
 
+type NormalizedSchemas = {
+  lookup: SchemaLookup
+  responses: Readonly<Record<string, StandardSchemaV1>>
+}
+
 function normalizeSchemas(
   schemaOrMap: StandardSchemaV1 | ResponseValidationMap,
-): SchemaLookup {
+): NormalizedSchemas {
   if (schemaOrMap === null || typeof schemaOrMap !== "object" || Array.isArray(schemaOrMap)) {
     throw new TypeError(
       "validateResponse schema must be a Standard Schema V1 schema or a status map",
@@ -141,7 +149,12 @@ function normalizeSchemas(
   }
   if ("~standard" in schemaOrMap) {
     assertStandardSchema(schemaOrMap, "validateResponse schema")
-    return (status) => (status === 200 ? schemaOrMap : undefined)
+    const schema = schemaOrMap
+    const responses: Record<string, StandardSchemaV1> = { "200": schema }
+    return {
+      lookup: (status) => (status === 200 ? schema : undefined),
+      responses,
+    }
   }
   const entries = Object.entries(schemaOrMap)
   if (entries.length === 0) {
@@ -166,10 +179,15 @@ function normalizeSchemas(
     }
     normalized.set(key, schema)
   }
-  return (status) =>
-    normalized.get(String(status)) ??
-    normalized.get(`${Math.floor(status / 100)}xx`) ??
-    normalized.get("default")
+  const responses: Record<string, StandardSchemaV1> = {}
+  for (const [key, schema] of normalized) responses[key] = schema
+  return {
+    lookup: (status) =>
+      normalized.get(String(status)) ??
+      normalized.get(`${Math.floor(status / 100)}xx`) ??
+      normalized.get("default"),
+    responses,
+  }
 }
 
 function assertStandardSchema(

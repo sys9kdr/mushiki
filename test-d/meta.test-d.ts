@@ -5,16 +5,24 @@
 import {
   createApp,
   validate,
+  validateResponse,
   type JsonSchema,
+  type ResponseValidationMetadata,
   type RouteInspection,
   type RouteMeta,
+  type RouteResponseValidation,
   type StandardSchemaV1,
 } from "../index.ts"
 import { createApp as createTinyApp } from "../tiny.ts"
 import { generateOpenApi, type OpenApiDocument, type OpenApiOptions } from "../middleware/openapi.ts"
 import { generateLlmsTxt, type LlmsTxtOptions } from "../middleware/llms.ts"
 import { generateMcpTools, type McpTool, type McpToolsOptions } from "../middleware/mcp.ts"
-import { getValidationMeta, inspectRoutes, setRouteMeta } from "../middleware/route-meta.ts"
+import {
+  getResponseValidationMeta,
+  getValidationMeta,
+  inspectRoutes,
+  setRouteMeta,
+} from "../middleware/route-meta.ts"
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
@@ -78,6 +86,26 @@ void aliased
 
 const validationMeta = getValidationMeta(validate(schema))
 void validationMeta
+
+const responseValidationMeta: ResponseValidationMetadata | undefined =
+  getResponseValidationMeta(validateResponse(schema, { parse: "text", maxSize: 1024 }))
+void responseValidationMeta
+type _ResponseValidationParse = Expect<
+  Equal<ResponseValidationMetadata["parse"], "auto" | "json" | "text">
+>
+type _InspectResponseValidations = Expect<
+  Equal<RouteInspection["responseValidations"], RouteResponseValidation[]>
+>
+const responseValidatedApp = createApp().get(
+  "/validated-response",
+  validateResponse({ 200: schema, "4xx": schema, default: schema }),
+  () => Response.json({ name: "ok" }),
+)
+const responseValidatedInspection: RouteResponseValidation[] =
+  responseValidatedApp.inspect()[0]!.responseValidations
+void responseValidatedInspection
+// @ts-expect-error validateResponse parse mode is restricted
+validateResponse(schema, { parse: "xml" })
 
 const directInspect = inspectRoutes({
   app,
