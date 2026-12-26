@@ -44,6 +44,11 @@ export type MemoryCacheStore = CacheStore & {
   clear: () => void
 }
 
+type MemoryCacheStoreInternals = {
+  subscribe: (listener: (key: string) => void) => void
+}
+const memoryStoreInternals = new WeakMap<CacheStore, MemoryCacheStoreInternals>()
+
 export type CacheTagSource =
   | readonly string[]
   | ((ctx: Context<any>, response: Response) => readonly string[] | undefined)
@@ -77,6 +82,13 @@ export type CacheOptions = {
    * `cache()` after auth middleware, or use `bypass`/`private`/`no-store`.
    */
   cacheAuthenticated?: boolean
+  /**
+   * Cache requests carrying `Cookie` (and serve cached responses to them).
+   * Default false, so cookie/session-authenticated traffic bypasses the cache.
+   * Opt in only for cookie-bearing public traffic or with a user-aware
+   * `keyGenerator`/`vary` partition; the default key does not include cookies.
+   */
+  cacheCookies?: boolean
 }
 
 export type CacheMiddleware = Middleware & {
@@ -110,13 +122,16 @@ export function memoryCacheStore(options: MemoryCacheStoreOptions = {}): MemoryC
 
   // Map insertion order is the LRU order: a hit re-inserts the key at the end.
   const entries = new Map<string, CacheEntry>()
+  const listeners = new Set<(key: string) => void>()
   let totalBytes = 0
+  let setsSinceSweep = 0
 
   const remove = (key: string): void => {
     const entry = entries.get(key)
     if (!entry) return
     entries.delete(key)
     totalBytes -= entry.body.byteLength
+    for (const listener of listeners) listener(key)
   }
 
   const sweepExpired = (now: number): void => {
@@ -125,7 +140,7 @@ export function memoryCacheStore(options: MemoryCacheStoreOptions = {}): MemoryC
     }
   }
 
-  return {
+  const store: MemoryCacheStore = {
     get(key) {
       const entry = entries.get(key)
       if (!entry) return undefined
@@ -146,8 +161,11 @@ export function memoryCacheStore(options: MemoryCacheStoreOptions = {}): MemoryC
       const bytes = entry.body.byteLength
       if (bytes > maxBytes) return
       if (entries.has(key)) remove(key)
-      if (entries.size >= maxEntries || totalBytes + bytes > maxBytes) {
+      if (++setsSinceSweep >= 1024) {
+        setsSinceSweep = 0
         sweepExpired(now)
+      }
+      if (entries.size >= maxEntries || totalBytes + bytes > maxBytes) {
         while (
           entries.size >= maxEntries ||
           totalBytes + bytes > maxBytes
@@ -165,7 +183,7 @@ export function memoryCacheStore(options: MemoryCacheStoreOptions = {}): MemoryC
     },
     deleteByTag(tag) {
       let removed = 0
-      for (const [key, entry] of [...entries]) {
+      for (const [key, entry] of entries) {
         if (entry.tags?.includes(tag)) {
           remove(key)
           removed++
@@ -178,6 +196,12 @@ export function memoryCacheStore(options: MemoryCacheStoreOptions = {}): MemoryC
       totalBytes = 0
     },
   }
+  memoryStoreInternals.set(store, {
+    subscribe(listener) {
+      listeners.add(listener)
+    },
+  })
+  return store
 }
 
 /**
@@ -187,7 +211,11 @@ export function memoryCacheStore(options: MemoryCacheStoreOptions = {}): MemoryC
  * `204`/`205`/`206`, `Content-Range`, `Set-Cookie`, `Cache-Control:
  * no-store`/`private`, `Vary: *`, SSE, streaming, and bodies over
  * `maxBodyBytes` pass through untouched. Requests carrying `Authorization`
- * bypass the cache unless `cacheAuthenticated: true`.
+ * bypass the cache unless `cacheAuthenticated: true`; requests carrying
+ * `Cookie` bypass unless `cacheCookies: true`. Requests with `Range`,
+ * `If-Range`, `If-None-Match`, `If-Modified-Since`, `If-Match`, or
+ * `If-Unmodified-Since` bypass lookup and storage so downstream validators
+ * and range handlers still run.
  *
  * Bodies are buffered once from eligible small responses (never
  * `Response.clone()`/`body.tee()`) and every hit builds a fresh `Response`
@@ -197,8 +225,9 @@ export function memoryCacheStore(options: MemoryCacheStoreOptions = {}): MemoryC
  * call (single-flight) for cacheable responses.
  *
  * Register `cache()` after authentication/authorization when protected
- * routes must not be served from a hit before auth runs; the cache cannot
- * see session/cookie authentication on its own.
+ * routes must not be served from a hit before auth runs; cookie-bearing
+ * requests bypass by default, and opting in with `cacheCookies` requires
+ * user-aware keys for protected responses.
  */
 export function cache(options: CacheOptions = {}): CacheMiddleware {
   if (options === null || typeof options !== "object") {
@@ -255,6 +284,10 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
   if (typeof cacheAuthenticated !== "boolean") {
     throw new TypeError("cache cacheAuthenticated must be a boolean")
   }
+  const cacheCookies = options.cacheCookies ?? false
+  if (typeof cacheCookies !== "boolean") {
+    throw new TypeError("cache cacheCookies must be a boolean")
+  }
   const store = options.store ?? memoryCacheStore({ maxEntries, maxBytes })
   if (
     !store ||
@@ -265,10 +298,8 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     throw new TypeError("cache store must have get, set, and delete functions")
   }
 
-  const hasStoreTagInvalidation = typeof store.deleteByTag === "function"
-  const hasStoreClear = typeof store.clear === "function"
-  const hasStoreDeleteByTag = hasStoreTagInvalidation
-  const hasStoreClearMethod = hasStoreClear
+  const hasStoreDeleteByTag = typeof store.deleteByTag === "function"
+  const hasStoreClearMethod = typeof store.clear === "function"
 
   // In-flight misses keyed by the lookup key (GET/HEAD normalized).
   type FlightResult =
@@ -278,17 +309,17 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
   const flights = new Map<string, Promise<FlightResult>>()
 
   // Derived key bookkeeping, used for response-Vary variants and invalidation.
+  // It is bounded by maxEntries and pruned on store eviction/expiry and misses.
+  type TrackedKey = {
+    rawKey: string
+    lookupKey: string
+    tags?: readonly string[]
+  }
+  const trackedKeys = new Map<string, TrackedKey>()
   const derivedByRaw = new Map<string, Set<string>>()
   const responseVaryIndex = new Map<string, Set<string>>()
-
-  // Fallbacks when a custom store lacks clear()/deleteByTag().
-  const fallbackKeys = hasStoreClearMethod ? undefined : new Set<string>()
-  const tagFallback = hasStoreDeleteByTag
-    ? undefined
-    : {
-        tagKeys: new Map<string, Set<string>>(),
-        keyTags: new Map<string, string[]>(),
-      }
+  const tagKeys = new Map<string, Set<string>>()
+  const metadataLimit = maxEntries
 
   const rememberKey = (
     rawKey: string,
@@ -296,12 +327,38 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     fullKey: string,
     entry: CacheEntry,
   ): void => {
+    const previous = trackedKeys.get(fullKey)
+    if (previous) {
+      trackedKeys.delete(fullKey)
+      if (previous.tags) {
+        for (const tag of previous.tags) {
+          const set = tagKeys.get(tag)
+          if (!set) continue
+          set.delete(fullKey)
+          if (set.size === 0) tagKeys.delete(tag)
+        }
+      }
+    }
+    while (trackedKeys.size >= metadataLimit) {
+      const oldest = trackedKeys.keys().next().value as string | undefined
+      if (oldest === undefined) break
+      forgetKey(oldest)
+    }
+    const tags = entry.tags && entry.tags.length > 0 ? [...entry.tags] : undefined
+    trackedKeys.set(fullKey, { rawKey, lookupKey, tags })
+    if (tags) {
+      for (const tag of tags) {
+        let set = tagKeys.get(tag)
+        if (!set) tagKeys.set(tag, (set = new Set()))
+        set.add(fullKey)
+      }
+    }
     if (fullKey !== rawKey) {
       let keys = derivedByRaw.get(rawKey)
       if (!keys) derivedByRaw.set(rawKey, (keys = new Set()))
       keys.add(fullKey)
     }
-    if (lookupKey !== rawKey) {
+    if (lookupKey !== rawKey && lookupKey !== fullKey) {
       let keys = derivedByRaw.get(rawKey)
       if (!keys) derivedByRaw.set(rawKey, (keys = new Set()))
       keys.add(lookupKey)
@@ -311,54 +368,37 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
       if (!keys) responseVaryIndex.set(lookupKey, (keys = new Set()))
       keys.add(fullKey)
     }
-    fallbackKeys?.add(fullKey)
-    if (tagFallback) {
-      const previous = tagFallback.keyTags.get(fullKey)
-      if (previous) {
-        for (const tag of previous) {
-          const set = tagFallback.tagKeys.get(tag)
-          if (!set) continue
-          set.delete(fullKey)
-          if (set.size === 0) tagFallback.tagKeys.delete(tag)
-        }
+  }
+
+  const forgetKey = (key: string): void => {
+    const record = trackedKeys.get(key)
+    if (!record) return
+    trackedKeys.delete(key)
+    if (record.tags) {
+      for (const tag of record.tags) {
+        const set = tagKeys.get(tag)
+        if (!set) continue
+        set.delete(key)
+        if (set.size === 0) tagKeys.delete(tag)
       }
-      if (entry.tags && entry.tags.length > 0) {
-        const tags = [...entry.tags]
-        tagFallback.keyTags.set(fullKey, tags)
-        for (const tag of tags) {
-          let set = tagFallback.tagKeys.get(tag)
-          if (!set) tagFallback.tagKeys.set(tag, (set = new Set()))
-          set.add(fullKey)
-        }
-      } else {
-        tagFallback.keyTags.delete(fullKey)
+    }
+    if (record.rawKey !== key) {
+      const keys = derivedByRaw.get(record.rawKey)
+      if (keys) {
+        keys.delete(key)
+        if (keys.size === 0) derivedByRaw.delete(record.rawKey)
+      }
+    }
+    if (record.lookupKey !== key) {
+      const keys = responseVaryIndex.get(record.lookupKey)
+      if (keys) {
+        keys.delete(key)
+        if (keys.size === 0) responseVaryIndex.delete(record.lookupKey)
       }
     }
   }
 
-  const forgetKey = (key: string): void => {
-    fallbackKeys?.delete(key)
-    if (tagFallback) {
-      const tags = tagFallback.keyTags.get(key)
-      if (tags) {
-        for (const tag of tags) {
-          const set = tagFallback.tagKeys.get(tag)
-          if (!set) continue
-          set.delete(key)
-          if (set.size === 0) tagFallback.tagKeys.delete(tag)
-        }
-        tagFallback.keyTags.delete(key)
-      }
-    }
-    for (const [lookupKey, set] of responseVaryIndex) {
-      if (!set.delete(key)) continue
-      if (set.size === 0) responseVaryIndex.delete(lookupKey)
-    }
-    for (const [rawKey, set] of derivedByRaw) {
-      if (!set.delete(key)) continue
-      if (set.size === 0) derivedByRaw.delete(rawKey)
-    }
-  }
+  memoryStoreInternals.get(store)?.subscribe(forgetKey)
 
   const deleteKeys = (keys: Iterable<string>): void | Promise<void> => {
     const pending: Promise<void>[] = []
@@ -387,32 +427,34 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
   }
 
   const invalidateTag = (tag: string): void | Promise<void> => {
-    if (hasStoreTagInvalidation) {
-      const result = store.deleteByTag!(tag)
-      return result instanceof Promise ? result.then(() => undefined) : undefined
+    const keys = tagKeys.get(tag)
+    const snapshot = keys && keys.size > 0 ? [...keys] : undefined
+    const purge = (): void => {
+      if (!snapshot) return
+      for (const key of snapshot) forgetKey(key)
     }
-    if (!tagFallback) return undefined
-    const keys = tagFallback.tagKeys.get(tag)
-    if (!keys || keys.size === 0) return undefined
-    const snapshot = [...keys]
-    tagFallback.tagKeys.delete(tag)
+    if (hasStoreDeleteByTag) {
+      const result = store.deleteByTag!(tag)
+      if (result instanceof Promise) return result.then(() => { purge() })
+      purge()
+      return undefined
+    }
+    if (!snapshot) return undefined
+    tagKeys.delete(tag)
     return deleteKeys(snapshot)
   }
 
   const clear = (): void | Promise<void> => {
+    const keys = hasStoreClearMethod ? undefined : [...trackedKeys.keys()]
+    trackedKeys.clear()
     derivedByRaw.clear()
     responseVaryIndex.clear()
-    if (tagFallback) {
-      tagFallback.tagKeys.clear()
-      tagFallback.keyTags.clear()
-    }
+    tagKeys.clear()
     if (hasStoreClearMethod) {
       const result = store.clear!()
       return result instanceof Promise ? result.then(() => undefined) : undefined
     }
-    if (!fallbackKeys) return undefined
-    const keys = [...fallbackKeys]
-    fallbackKeys.clear()
+    if (!keys || keys.length === 0) return undefined
     const pending: Promise<void>[] = []
     for (const key of keys) {
       const result = store.delete(key)
@@ -441,6 +483,11 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     if (!set || set.size === 0) return undefined
     const candidates = [...set]
     let index = 0
+    const pruneCandidate = (candidate: string): void => {
+      set.delete(candidate)
+      if (set.size === 0) responseVaryIndex.delete(lookupKey)
+      forgetKey(candidate)
+    }
     const step = (): CacheEntry | undefined | Promise<CacheEntry | undefined> => {
       while (index < candidates.length) {
         const candidate = candidates[index++]!
@@ -448,12 +495,12 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
         if (result instanceof Promise) {
           return result.then((entry) => {
             if (isUsable(entry, req)) return entry!
-            if (!entry || entry.expiresAt <= Date.now()) set.delete(candidate)
+            if (!entry || entry.expiresAt <= Date.now()) pruneCandidate(candidate)
             return step()
           })
         }
         if (isUsable(result, req)) return result!
-        if (!result || result.expiresAt <= Date.now()) set.delete(candidate)
+        if (!result || result.expiresAt <= Date.now()) pruneCandidate(candidate)
       }
       if (set.size === 0) responseVaryIndex.delete(lookupKey)
       return undefined
@@ -466,14 +513,17 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     lookupKey: string,
   ): CacheEntry | undefined | Promise<CacheEntry | undefined> => {
     const result = store.get(lookupKey)
-    if (result instanceof Promise) {
-      return result.then((entry) => {
-        if (isUsable(entry, req)) return entry!
-        return lookupVariants(req, lookupKey)
-      })
+    const finish = (
+      entry: CacheEntry | undefined,
+    ): CacheEntry | undefined | Promise<CacheEntry | undefined> => {
+      if (isUsable(entry, req)) return entry!
+      if ((!entry || entry.expiresAt <= Date.now()) && trackedKeys.has(lookupKey)) {
+        forgetKey(lookupKey)
+      }
+      return lookupVariants(req, lookupKey)
     }
-    if (isUsable(result, req)) return result!
-    return lookupVariants(req, lookupKey)
+    if (result instanceof Promise) return result.then(finish)
+    return finish(result)
   }
 
   const buildResponse = (entry: CacheEntry, isHead: boolean): Response => {
@@ -756,6 +806,17 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
   ): Response | Promise<Response> => {
     const req = ctx.req
     if (!cacheAuthenticated && req.headers.has("authorization")) return next()
+    if (!cacheCookies && req.headers.has("cookie")) return next()
+    if (
+      req.headers.has("range") ||
+      req.headers.has("if-range") ||
+      req.headers.has("if-none-match") ||
+      req.headers.has("if-modified-since") ||
+      req.headers.has("if-match") ||
+      req.headers.has("if-unmodified-since")
+    ) {
+      return next()
+    }
     const requestCacheControl = req.headers.get("cache-control")
     if (
       requestCacheControl !== null &&
