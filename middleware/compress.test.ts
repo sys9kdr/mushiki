@@ -81,6 +81,40 @@ describe("compress", () => {
     })
   })
 
+  test("rebuilds the response when downstream headers are immutable", async () => {
+    const original = new Response("x".repeat(2000), {
+      headers: { "content-type": "text/plain" },
+    })
+    const realHeaders = original.headers
+    const immutable = new Proxy(realHeaders, {
+      get(target, prop) {
+        if (prop === "set" || prop === "append" || prop === "delete") {
+          return () => {
+            throw new TypeError("immutable headers")
+          }
+        }
+        const value = Reflect.get(target, prop, target)
+        return typeof value === "function" ? value.bind(target) : value
+      },
+    })
+    Object.defineProperty(original, "headers", { value: immutable })
+    const mw = compress({ threshold: 10 })
+    const res = await mw(
+      {
+        req: new Request("http://x/", {
+          headers: { "accept-encoding": "gzip" },
+        }),
+      } as any,
+      async () => original,
+    )
+    expect(res.headers.get("content-encoding")).toBe("gzip")
+    expect(res.headers.get("vary")).toContain("accept-encoding")
+    const decoded = await new Response(
+      res.body!.pipeThrough(new DecompressionStream("gzip")),
+    ).text()
+    expect(decoded.length).toBe(2000)
+  })
+
   test("compresses unknown-length streams", async () => {
     const app = createApp()
       .use(compress())

@@ -108,6 +108,32 @@ describe("cors", () => {
     )
   })
 
+  test("rebuilds the response when downstream headers are immutable", async () => {
+    const original = new Response("ok", { headers: { "x-original": "1" } })
+    const realHeaders = original.headers
+    const immutable = new Proxy(realHeaders, {
+      get(target, prop) {
+        if (prop === "set" || prop === "append" || prop === "delete") {
+          return () => {
+            throw new TypeError("immutable headers")
+          }
+        }
+        const value = Reflect.get(target, prop, target)
+        return typeof value === "function" ? value.bind(target) : value
+      },
+    })
+    Object.defineProperty(original, "headers", { value: immutable })
+    const mw = cors({ origin: "https://app.example.com" })
+    const res = await mw(
+      { req: new Request("http://x/", { headers: { origin: "https://app.example.com" } }) } as any,
+      async () => original,
+    )
+    expect(res.status).toBe(200)
+    expect(res.headers.get("access-control-allow-origin")).toBe("https://app.example.com")
+    expect(res.headers.get("x-original")).toBe("1")
+    expect(await res.text()).toBe("ok")
+  })
+
   test("does not run on preflight when origin is disallowed", async () => {
     await withCors(
       async (base) => {

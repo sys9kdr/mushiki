@@ -267,7 +267,11 @@ export class App<State = {}> {
   private waitUntilPending = new Set<Promise<unknown>>()
   private waitUntilErrorHandler?: WaitUntilErrorHandler
   private forceRequested = false
-  private requestPlan?: { routes: Routes; fetch: RouteHandler }
+  private requestPlan?: {
+    routes: Routes
+    fetch: RouteHandler
+    matcher: RequestMatcher
+  }
   private readonly lifecycle: LifecycleRuntime = {
     draining: () => this.drainingState,
     rejecting: () => this.rejectingRequests,
@@ -861,6 +865,31 @@ export class App<State = {}> {
   }
 
   /** Idempotent: concurrent SIGINT/SIGTERM/stop() share one shutdown. */
+  /**
+   * Swap static route values (Response/BunFile/staticDir) for drain handlers
+   * while shutting down. Function routes already check lifecycle.rejecting();
+   * static values bypass the wrapper and would otherwise keep serving 200.
+   * The normal zero-copy route table is untouched outside shutdown.
+   */
+  private reloadForDrain(server: Bun.Server<any> | undefined): void {
+    if (!server || typeof (server as any).reload !== "function") return
+    try {
+      const config = this.toBun()
+      const routes: Record<string, Record<string, unknown>> = {}
+      for (const [path, entry] of Object.entries(config.routes)) {
+        const methods: Record<string, unknown> = {}
+        for (const [method, value] of Object.entries(entry)) {
+          methods[method] = typeof value === "function" ? value : () => drainResponse()
+        }
+        routes[path] = methods
+      }
+      ;(server as any).reload({ ...config, routes })
+    } catch {
+      // Older runtimes without Server.reload keep the rejecting function
+      // routes; static routes are best-effort during shutdown.
+    }
+  }
+
   private shutdown(options: ShutdownOptions = {}): Promise<boolean> {
     if (this.shutdownPromise) {
       if (options.force === true) this.forceShutdown()
@@ -874,6 +903,7 @@ export class App<State = {}> {
       this.rejectingRequests = true
       this.shutdownErrors = []
       this.cronScheduler.stop()
+      this.reloadForDrain(server)
       const drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS
       const hookTimeoutMs = options.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS
       const waitUntilTimeoutMs = options.waitUntilTimeoutMs ?? DEFAULT_WAIT_UNTIL_TIMEOUT_MS
@@ -1126,10 +1156,10 @@ export class App<State = {}> {
     let plan = this.requestPlan
     if (!plan) {
       const { routes, fetch } = this.toBun()
-      plan = { routes, fetch }
+      plan = { routes, fetch, matcher: compileRequestMatcher(routes) }
       this.requestPlan = plan
     }
-    const { routes, fetch } = plan
+    const { fetch } = plan
     if (this.rejectingRequests) {
       const response = drainResponse()
       const finalizers = this.responseFinalizers
@@ -1141,12 +1171,17 @@ export class App<State = {}> {
       )
     }
     let pathname: string
-    try {
-      pathname = new URL(req.url).pathname
-    } catch {
-      pathname = req.url
+    const fast = fastPathname(req.url)
+    if (fast !== undefined) {
+      pathname = fast
+    } else {
+      try {
+        pathname = new URL(req.url).pathname
+      } catch {
+        pathname = req.url
+      }
     }
-    const match = matchRoute(routes, req.method, pathname)
+    const match = matchCompiledRoute(plan.matcher, req.method, pathname)
     // makeContext() reads params off the request, as Bun's router sets them.
     ;(req as Request & { params?: Record<string, string> }).params =
       match?.params ?? {}
@@ -1595,6 +1630,67 @@ function finishErrorResult<State>(
   return finishRouteResponse(req, lifecycle, route, epoch, result)
 }
 
+function handleErrorResult<State>(
+  error: unknown,
+  ctx: Context<State>,
+  req: Request,
+  lifecycle: LifecycleRuntime,
+  route: string | undefined,
+  epoch: number,
+  handleError: ErrorSink<State>,
+): Response | Promise<Response> {
+  return finishErrorResult(handleError(error, ctx), req, lifecycle, route, epoch)
+}
+
+function completeResponseResult<State>(
+  result: Response | Promise<Response>,
+  ctx: Context<State>,
+  req: Request,
+  lifecycle: LifecycleRuntime,
+  route: string | undefined,
+  epoch: number,
+  handleError: ErrorSink<State>,
+): Response | Promise<Response> {
+  if (result instanceof Response) {
+    return finishRouteResponse(req, lifecycle, route, epoch, result)
+  }
+  if (result instanceof Promise) {
+    return result.then(
+      (response) => {
+        let checked: Response
+        try {
+          checked = assertResponse(response, "handler/middleware", req)
+        } catch (error) {
+          return handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError)
+        }
+        return finishRouteResponse(req, lifecycle, route, epoch, checked)
+      },
+      (error) => handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError),
+    )
+  }
+  if (isThenable(result)) {
+    return Promise.resolve(result).then(
+      (response) => {
+        let checked: Response
+        try {
+          checked = assertResponse(response, "handler/middleware", req)
+        } catch (error) {
+          return handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError)
+        }
+        return finishRouteResponse(req, lifecycle, route, epoch, checked)
+      },
+      (error) => handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError),
+    )
+  }
+  let checked: Response
+  try {
+    checked = assertResponse(result, "handler/middleware", req)
+  } catch (error) {
+    return handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError)
+  }
+  return finishRouteResponse(req, lifecycle, route, epoch, checked)
+}
+
 /**
  * Specialized path for a handler with no middleware and no finalizers: skips
  * the generic compose/wrapRoute layers, onContext capture, and extra
@@ -1627,52 +1723,98 @@ function wrapBareHandler<State>(
       failRouteRequest(req, lifecycle, epoch, error)
       throw error
     }
-    const fail = (error: unknown): Response | Promise<Response> =>
-      finishErrorResult(handleError(error, ctx), req, lifecycle, route, epoch)
     let result: Response | Promise<Response>
     try {
       result = handler(ctx)
     } catch (error) {
-      return fail(error)
+      return handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError)
     }
-    if (result instanceof Response) {
-      return finishRouteResponse(req, lifecycle, route, epoch, result)
+    return completeResponseResult(
+      result,
+      ctx,
+      req,
+      lifecycle,
+      route,
+      epoch,
+      handleError,
+    )
+  }
+}
+
+/**
+ * Specialized path for middleware chains without finalizers: prebuilds the
+ * chain once and merges lifecycle/error completion into a single promise
+ * hop (the generic compose + wrapRoute path adds an extra .then layer).
+ */
+function wrapMiddlewareHandler<State>(
+  handler: Handler<State>,
+  chain: Middleware<State>[],
+  handleError: ErrorSink<State>,
+  initialState: () => State,
+  cloneParams: boolean,
+  route: string | undefined,
+  lifecycle: LifecycleRuntime,
+  allowDuringDrain: boolean,
+): RouteHandler {
+  let next: Next<State> = handler as Next<State>
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const middleware = chain[i]!
+    const inner = next
+    if (isSingleNext(middleware)) {
+      next = (ctx) => middleware(ctx!, inner)
+      continue
     }
-    if (result instanceof Promise) {
-      return result.then(
-        (response) => {
-          let checked: Response
-          try {
-            checked = assertResponse(response, "handler/middleware", req)
-          } catch (error) {
-            return fail(error)
+    next = (ctx) => {
+      let called = false
+      return middleware(ctx!, (c?) => {
+        if (called) {
+          throw new Error("next() called multiple times in the same middleware")
+        }
+        called = true
+        if (c !== undefined && c !== ctx && c.req === ctx!.req) {
+          if (!("signal" in (c as any))) (c as Context<State>).signal = ctx!.signal
+          if (!("clientIp" in (c as any))) {
+            const ip = ctx!.clientIp
+            if (ip !== undefined) (c as Context<State>).clientIp = ip
           }
-          return finishRouteResponse(req, lifecycle, route, epoch, checked)
-        },
-        (error) => fail(error),
-      )
+        }
+        return inner(c ?? ctx)
+      })
     }
-    if (isThenable(result)) {
-      return Promise.resolve(result).then(
-        (response) => {
-          let checked: Response
-          try {
-            checked = assertResponse(response, "handler/middleware", req)
-          } catch (error) {
-            return fail(error)
-          }
-          return finishRouteResponse(req, lifecycle, route, epoch, checked)
-        },
-        (error) => fail(error),
-      )
-    }
-    let checked: Response
+  }
+  return (req, server) => {
+    if (lifecycle.rejecting() && !allowDuringDrain) return drainResponse()
+    const epoch = lifecycle.beginRequest()
+    let ctx: Context<State>
     try {
-      checked = assertResponse(result, "handler/middleware", req)
+      ctx = makeContext<State>(
+        req,
+        server,
+        initialState,
+        cloneParams,
+        route,
+        lifecycle,
+        epoch,
+      )
     } catch (error) {
-      return fail(error)
+      failRouteRequest(req, lifecycle, epoch, error)
+      throw error
     }
-    return finishRouteResponse(req, lifecycle, route, epoch, checked)
+    let result: Response | Promise<Response>
+    try {
+      result = next(ctx)
+    } catch (error) {
+      return handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError)
+    }
+    return completeResponseResult(
+      result,
+      ctx,
+      req,
+      lifecycle,
+      route,
+      epoch,
+      handleError,
+    )
   }
 }
 
@@ -1771,18 +1913,27 @@ function toRouteValue<State>(
   finalizers?: readonly FinalizeHandler<any>[],
 ): RouteHandler | StaticRouteValue {
   if (typeof handler === "function") {
-    if (
-      chain.length === 0 &&
-      (finalizers === undefined || finalizers.length === 0)
-    ) {
-      return wrapBareHandler(
+    if (finalizers === undefined || finalizers.length === 0) {
+      if (chain.length === 0) {
+        return wrapBareHandler(
+          handler,
+          route,
+          lifecycle,
+          isAllowDuringDrain(handler),
+          handleError,
+          initialState,
+          cloneParams,
+        )
+      }
+      return wrapMiddlewareHandler(
         handler,
-        route,
-        lifecycle,
-        isAllowDuringDrain(handler),
+        chain,
         handleError,
         initialState,
         cloneParams,
+        route,
+        lifecycle,
+        isAllowDuringDrain(handler),
       )
     }
     return wrapRoute(
@@ -2047,6 +2198,7 @@ type RouteMatch = {
 type RouteAllowTable = {
   exact: Map<string, Method[]>
   dynamic: Array<{ segments: string[]; methods: Method[] }>
+  cache: Map<string, string | null>
 }
 
 /**
@@ -2075,7 +2227,7 @@ function compileRouteAllows(routes: Routes): RouteAllowTable {
     if (isDynamic) dynamic.push({ segments, methods })
     else exact.set(pattern, methods)
   }
-  return { exact, dynamic }
+  return { exact, dynamic, cache: new Map() }
 }
 
 /**
@@ -2087,6 +2239,14 @@ function methodNotAllowedForPath(
   table: RouteAllowTable,
   pathname: string,
 ): Response | undefined {
+  if (table.cache.has(pathname)) {
+    const cached = table.cache.get(pathname)!
+    if (cached === null) return undefined
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: { allow: cached },
+    })
+  }
   let allow: Set<Method> | undefined
   const exact = table.exact.get(pathname)
   if (exact !== undefined) allow = new Set(exact)
@@ -2101,20 +2261,93 @@ function methodNotAllowedForPath(
       }
     }
   }
-  if (allow === undefined) return undefined
+  if (allow === undefined) {
+    if (table.cache.size < 1024) table.cache.set(pathname, null)
+    return undefined
+  }
   let header = ""
   for (const method of ALLOW_METHOD_ORDER) {
     if (!allow.has(method)) continue
     header = header === "" ? method : `${header}, ${method}`
   }
+  if (table.cache.size < 1024) table.cache.set(pathname, header)
   return new Response("Method Not Allowed", {
     status: 405,
     headers: { allow: header },
   })
 }
 
-function matchRoute(
-  routes: Routes,
+type CompiledRequestRoute = {
+  pattern: string
+  segments: string[]
+  kinds: SegmentKind[]
+  handlers: Partial<Record<Method, RouteHandler | StaticRouteValue>>
+}
+
+type RequestMatcher = {
+  exact: Map<string, CompiledRequestRoute>
+  dynamic: CompiledRequestRoute[]
+}
+
+function compileRequestMatcher(routes: Routes): RequestMatcher {
+  const exact = new Map<string, CompiledRequestRoute>()
+  const dynamic: CompiledRequestRoute[] = []
+  for (const [pattern, handlers] of Object.entries(routes)) {
+    const segments = pattern.split("/")
+    const kinds: SegmentKind[] = []
+    let isDynamic = false
+    for (let i = 0; i < segments.length; i++) {
+      const segment = segments[i]!
+      const isLast = i === segments.length - 1
+      if (segment === "*" && isLast) {
+        kinds.push(2)
+        isDynamic = true
+      } else if (segment.startsWith(":")) {
+        kinds.push(1)
+        isDynamic = true
+      } else {
+        kinds.push(0)
+      }
+    }
+    const route: CompiledRequestRoute = { pattern, segments, kinds, handlers }
+    if (isDynamic) dynamic.push(route)
+    else exact.set(pattern, route)
+  }
+  return { exact, dynamic }
+}
+
+function matchCompiledPattern(
+  patternSegments: string[],
+  kinds: SegmentKind[],
+  pathSegments: string[],
+): Record<string, string> | undefined {
+  const length = patternSegments.length
+  let params: Record<string, string> | undefined
+  for (let i = 0; i < length; i++) {
+    const kind = kinds[i]!
+    if (kind === 2) {
+      if (pathSegments.length <= i) return undefined
+      return params ?? {}
+    }
+    const actual = pathSegments[i]
+    if (actual === undefined) return undefined
+    if (kind === 1) {
+      if (actual === "") return undefined
+      const name = patternSegments[i]!.slice(1)
+      if (name !== "") {
+        if (params === undefined) params = {}
+        setParam(params, name, decodeParam(actual))
+      }
+    } else if (patternSegments[i] !== actual) {
+      return undefined
+    }
+  }
+  if (pathSegments.length !== length) return undefined
+  return params ?? {}
+}
+
+function matchCompiledRoute(
+  matcher: RequestMatcher,
   method: string,
   pathname: string,
 ): RouteMatch | undefined {
@@ -2124,18 +2357,26 @@ function matchRoute(
   while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
     pathname = pathname.slice(1)
   }
+  const exact = matcher.exact.get(pathname)
+  if (exact !== undefined) {
+    const handler = exact.handlers[method as Method]
+    if (handler !== undefined) {
+      return { pattern: exact.pattern, handler, params: {}, kinds: exact.kinds }
+    }
+  }
+  if (matcher.dynamic.length === 0) return undefined
   const pathSegments = pathname.split("/")
   let best: RouteMatch | undefined
-  for (const [pattern, entry] of Object.entries(routes)) {
-    const handler = entry[method as Method]
-    if (!handler) continue
-    const matched = matchPattern(pattern.split("/"), pathSegments)
-    if (!matched) continue
-    const candidate: RouteMatch = { pattern, handler, ...matched }
+  for (let i = 0; i < matcher.dynamic.length; i++) {
+    const route = matcher.dynamic[i]!
+    const handler = route.handlers[method as Method]
+    if (handler === undefined) continue
+    const params = matchCompiledPattern(route.segments, route.kinds, pathSegments)
+    if (params === undefined) continue
     // `<=` (not `<`): on an identical shape the later registration wins,
     // matching both Bun's router and toBun()'s same-path overwrite.
-    if (!best || compareKinds(candidate.kinds, best.kinds) <= 0) {
-      best = candidate
+    if (!best || compareKinds(route.kinds, best.kinds) <= 0) {
+      best = { pattern: route.pattern, handler, params, kinds: route.kinds }
     }
   }
   return best

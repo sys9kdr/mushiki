@@ -52,6 +52,7 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
 
   return markSingleNext((ctx, next) => {
     const req = ctx.req
+    const headers = req.headers
 
     if (!req.body) {
       ;(ctx.state as BodyState).body = undefined
@@ -66,26 +67,45 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
       return invalid()
     }
 
-    const { essence, charset, boundary } = parseContentType(req.headers.get("content-type") ?? "")
+    const rawContentLength = headers.get("content-length")
+    const contentLength =
+      rawContentLength === null ? Number.NaN : Number(rawContentLength)
+    if (Number.isFinite(contentLength) && contentLength > limit) {
+      return tooLarge()
+    }
+    const knownLength =
+      Number.isFinite(contentLength) && contentLength >= 0 ? contentLength : undefined
+
+    const contentType = headers.get("content-type") ?? ""
+    const rawEncoding = headers.get("content-encoding")
+    // Hottest parser path: exact application/json with a known length and
+    // no raw/verify/encoding uses Bun's native req.text() fast path.
+    if (
+      contentType === "application/json" &&
+      rawEncoding === null &&
+      knownLength !== undefined &&
+      !raw &&
+      verify === undefined
+    ) {
+      return readJsonKnownLength(ctx, next, req, limit, knownLength)
+    }
+
+    const { essence, charset, boundary } = parseContentType(contentType)
 
     if (essence === "multipart/form-data" && (boundary === undefined || boundary === "")) {
       return invalid()
     }
 
-    const codings = parseContentEncoding(req.headers.get("content-encoding"))
+    const codings = rawEncoding === null ? EMPTY_CODINGS : parseContentEncoding(rawEncoding)
     if (codings === null) return unsupportedEncoding()
 
-    const contentLength = Number(req.headers.get("content-length"))
-    if (Number.isFinite(contentLength) && contentLength > limit) {
-      return tooLarge()
-    }
-
     // Enforce the limit while reading: a chunked body without
-    // Content-Length must not be buffered in full before rejection.
+    // Content-Length must not be buffered in full before rejection. Known
+    // Content-Length requests can use Bun's native body read fast path.
     return readBody(
       ctx,
       next,
-      req.body,
+      req,
       essence,
       charset,
       boundary,
@@ -93,14 +113,46 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
       limit,
       raw,
       verify,
+      knownLength,
     )
   })
+}
+
+const EMPTY_CODINGS: RequestEncoding[] = []
+
+async function readJsonKnownLength<State>(
+  ctx: Context<State>,
+  next: Next<State>,
+  req: Request,
+  limit: number,
+  knownLength: number,
+): Promise<Response> {
+  let text: string
+  try {
+    text = await req.text()
+  } catch {
+    return invalid()
+  }
+  if (text.length > limit) return tooLarge()
+  if (text.length === 0) {
+    ;(ctx.state as BodyState).body = undefined
+    return next(ctx)
+  }
+  if (text.includes("\uFFFD")) {
+    if (new TextEncoder().encode(text).byteLength !== knownLength) return invalid()
+  }
+  try {
+    ;(ctx.state as BodyState).body = JSON.parse(text)
+  } catch {
+    return invalid()
+  }
+  return next(ctx)
 }
 
 async function readBody<State>(
   ctx: Context<State>,
   next: Next<State>,
-  stream: ReadableStream<Uint8Array>,
+  req: Request,
   essence: string,
   charset: string | undefined,
   boundary: string | undefined,
@@ -108,12 +160,58 @@ async function readBody<State>(
   limit: number,
   raw: boolean,
   verify: BodyVerify<any> | undefined,
+  knownLength: number | undefined,
 ): Promise<Response> {
+  // Known-length non-multipart bodies with no transforms can use Bun's
+  // native text reader instead of a JS ReadableStream reader loop.
+  if (
+    knownLength !== undefined &&
+    codings.length === 0 &&
+    !raw &&
+    verify === undefined &&
+    essence !== "multipart/form-data" &&
+    (essence === "application/json" ||
+      essence.endsWith("+json") ||
+      essence === "application/x-www-form-urlencoded" ||
+      charset === undefined ||
+      charset.toLowerCase() === "utf-8" ||
+      charset.toLowerCase() === "utf8")
+  ) {
+    let text: string
+    try {
+      text = await req.text()
+    } catch {
+      return invalid()
+    }
+    if (text.length > limit) return tooLarge()
+    if (text.length === 0) {
+      ;(ctx.state as BodyState).body = undefined
+      return next(ctx)
+    }
+    if (text.includes("\uFFFD")) {
+      // TextDecoder replaced invalid UTF-8 bytes; compare against the
+      // declared length to distinguish that from a literal U+FFFD.
+      const bytes = new TextEncoder().encode(text).byteLength
+      if (bytes !== knownLength) return invalid()
+    }
+    try {
+      ;(ctx.state as BodyState).body = parseText(text, essence)
+    } catch {
+      return invalid()
+    }
+    return next(ctx)
+  }
+
   let rawBytes: Uint8Array
   try {
-    const read = await readLimited(stream, limit)
-    if (read === null) return tooLarge()
-    rawBytes = read
+    if (knownLength !== undefined) {
+      rawBytes = await req.bytes()
+      if (rawBytes.byteLength > limit) return tooLarge()
+    } else {
+      const read = await readLimited(req.body!, limit)
+      if (read === null) return tooLarge()
+      rawBytes = read
+    }
   } catch {
     // Locked/aborted body stream.
     return invalid()
@@ -327,40 +425,54 @@ function parse(
     return parseMultipart(buffer, boundary ?? "")
   }
 
-  if (essence === "application/json" || essence.endsWith("+json")) {
+  if (essenceIsJson(essence)) {
     // JSON exchanged between systems MUST be UTF-8 (RFC 8259 §8.1);
     // invalid bytes are a 400, not silently replaced with U+FFFD.
     return JSON.parse(decode(buffer, "utf-8"))
   }
 
   if (essence === "application/x-www-form-urlencoded") {
-    const out: Record<string, string | string[]> = {}
-    for (const [key, value] of new URLSearchParams(decode(buffer, "utf-8"))) {
-      // hasOwn, not out[key] === undefined: out["__proto__"] would read
-      // Object.prototype and the duplicate branch would assign to it.
-      const existing = Object.hasOwn(out, key) ? out[key] : undefined
-      if (existing === undefined) {
-        if (key === "__proto__") {
-          // defineProperty so "__proto__" becomes an own property.
-          Object.defineProperty(out, key, {
-            value,
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          })
-        } else {
-          out[key] = value
-        }
-      } else if (Array.isArray(existing)) {
-        existing.push(value)
-      } else {
-        out[key] = [existing, value]
-      }
-    }
-    return out
+    return parseFormText(decode(buffer, "utf-8"))
   }
 
   return decode(buffer, charset ?? "utf-8")
+}
+
+function parseText(text: string, essence: string): unknown {
+  if (essenceIsJson(essence)) return JSON.parse(text)
+  if (essence === "application/x-www-form-urlencoded") return parseFormText(text)
+  return text
+}
+
+function essenceIsJson(essence: string): boolean {
+  return essence === "application/json" || essence.endsWith("+json")
+}
+
+function parseFormText(text: string): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {}
+  for (const [key, value] of new URLSearchParams(text)) {
+    // hasOwn, not out[key] === undefined: out["__proto__"] would read
+    // Object.prototype and the duplicate branch would assign to it.
+    const existing = Object.hasOwn(out, key) ? out[key] : undefined
+    if (existing === undefined) {
+      if (key === "__proto__") {
+        // defineProperty so "__proto__" becomes an own property.
+        Object.defineProperty(out, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      } else {
+        out[key] = value
+      }
+    } else if (Array.isArray(existing)) {
+      existing.push(value)
+    } else {
+      out[key] = [existing, value]
+    }
+  }
+  return out
 }
 
 const decoders = new Map<string, TextDecoder>()

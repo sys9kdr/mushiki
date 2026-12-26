@@ -174,13 +174,14 @@ export function cors(options: CorsOptions = {}): Middleware {
   }
 
   return markSingleNext((ctx, next) => {
-    const reqOrigin = ctx.req.headers.get("origin") ?? undefined
+    const reqHeaders = ctx.req.headers
+    const reqOrigin = reqHeaders.get("origin") ?? undefined
     // A CORS preflight always carries an Origin header; ACRM alone is
     // just an OPTIONS request and must reach the handler.
     const isPreflight =
       ctx.req.method === "OPTIONS" &&
       reqOrigin !== undefined &&
-      ctx.req.headers.has("access-control-request-method")
+      reqHeaders.has("access-control-request-method")
 
     if (isPreflight) {
       const res = new Response(null, { status: 204 })
@@ -194,7 +195,7 @@ export function cors(options: CorsOptions = {}): Middleware {
       if (value) {
         headers.set("Access-Control-Allow-Methods", methodsHeader)
 
-        const requestedHeaders = ctx.req.headers.get("access-control-request-headers")
+        const requestedHeaders = reqHeaders.get("access-control-request-headers")
         const allowHeaders = allowedHeadersValue ?? requestedHeaders
         if (allowHeaders) {
           headers.set("Access-Control-Allow-Headers", allowHeaders)

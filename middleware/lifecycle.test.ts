@@ -3,6 +3,7 @@ import {
   abortableStream,
   bindSignal,
   createApp,
+  forkContext,
   health,
   idleTimeout,
   onCancel,
@@ -239,6 +240,33 @@ describe("lazy lifecycle fast path", () => {
     expect(await res.text()).toBe("ok")
     expect(observedIp).toBe("203.0.113.9")
     expect(observedSignal).toBeDefined()
+    expect(observedSignal?.aborted).toBe(false)
+    ac.abort()
+    await sleep(0)
+    expect(observedSignal?.aborted).toBe(true)
+  })
+
+  test("forkContext keeps lazy signal/clientIp and applies patches", async () => {
+    let observedSignal: AbortSignal | undefined
+    let observedIp: string | undefined
+    let tag: string | undefined
+    const app = createApp<{ tag?: string }>().get("/", (ctx) => {
+      const copy = forkContext(ctx, { state: { ...ctx.state, tag: "patched" } })
+      observedSignal = copy.signal
+      observedIp = copy.clientIp
+      tag = copy.state.tag
+      return new Response("ok")
+    })
+    const handler = app.toBun().routes["/"]!.GET! as any
+    const server = { requestIP: () => ({ address: "203.0.113.9" }) } as any
+    const ac = new AbortController()
+    const res = await handler(
+      new Request("http://localhost/", { signal: ac.signal }),
+      server,
+    )
+    expect(res.status).toBe(200)
+    expect(observedIp).toBe("203.0.113.9")
+    expect(tag).toBe("patched")
     expect(observedSignal?.aborted).toBe(false)
     ac.abort()
     await sleep(0)

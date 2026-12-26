@@ -185,7 +185,7 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     if (!emitEntry(ctx, status, undefined, false, incoming, start)) {
       return res as Response
     }
-    return withHeader(res as Response, header, incoming)
+    return withHeader(ctx, res as Response, header, incoming)
   }
 
   return markSingleNext((ctx, next) => {
@@ -258,7 +258,22 @@ function safePathname(url: string): string {
   }
 }
 
-function withHeader(response: Response, name: string, value: string): Response {
+function withHeader(
+  ctx: Context<LoggerState>,
+  response: Response,
+  name: string,
+  value: string,
+): Response {
+  if (hasRequestScope(ctx)) {
+    // Fresh request-scoped responses are owned by the chain; mutate in place
+    // instead of copying headers on every request.
+    try {
+      response.headers.set(name, value)
+      return response
+    } catch {
+      // Immutable headers: fall through to the clone path.
+    }
+  }
   if (response.status < 200 || response.status > 599) {
     response.headers.set(name, value)
     return response

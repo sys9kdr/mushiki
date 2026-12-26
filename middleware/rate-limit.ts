@@ -248,12 +248,7 @@ function storeKey(prefix: string, key: string): string {
   if (full.length <= 256) return full
   // Bound key size in the store (keys can be client-controlled) without
   // collapsing distinct long keys onto one bucket by truncation.
-  let hash = 0xcbf29ce484222325n
-  for (let i = 0; i < full.length; i++) {
-    hash ^= BigInt(full.charCodeAt(i))
-    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn
-  }
-  return `h:${hash.toString(16)}:${full.length}`
+  return `h:${Bun.hash(full).toString(16)}:${full.length}`
 }
 
 

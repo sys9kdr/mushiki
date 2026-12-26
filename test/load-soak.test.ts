@@ -226,6 +226,31 @@ describe("load/soak: graceful shutdown", () => {
 
     await expect(fetch(`${base}/live`)).rejects.toThrow()
   })
+
+  test("static routes also reject during shutdown hooks", async () => {
+    const gate = deferred()
+    const entered = deferred()
+    const app = createApp()
+      .onShutdown(async () => {
+        entered.resolve()
+        await gate.promise
+      })
+      .get("/static", new Response("static-ok"))
+    const server = await app.start({ port: 0, hostname: "127.0.0.1", handleSignals: false })
+    const base = `http://127.0.0.1:${server.port}`
+    try {
+      expect((await fetch(`${base}/static`)).status).toBe(200)
+      const stopping = app.stop()
+      await entered.promise
+      const during = await fetch(`${base}/static`)
+      expect(during.status).toBe(503)
+      gate.resolve()
+      await stopping
+    } finally {
+      gate.resolve()
+      await app.stop().catch(() => {})
+    }
+  })
 })
 
 describe("load/soak: bounded stores and queues", () => {
