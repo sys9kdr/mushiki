@@ -1,0 +1,7 @@
+# Bun-only project defaults. Keep runtime/compile-affecting flags out of here.
+telemetry = false
+
+[test]
+# Bun 1.5.0 excludes test files from coverage by default (despite docs saying
+# false); pin the behavior so coverage numbers stay stable across upgrades.
+coverageSkipTestFiles = true

@@ -40,7 +40,7 @@ export function parseCoverage(output: string): Metrics {
 }
 
 async function measure(): Promise<Metrics> {
-  const proc = Bun.spawn(["bun", "test", "--coverage"], {
+  const proc = Bun.spawn(["bun", "test", "--coverage", "--parallel"], {
     cwd: ROOT,
     stdout: "pipe",
     stderr: "pipe",
