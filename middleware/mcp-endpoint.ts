@@ -12,7 +12,6 @@ import {
   FALLBACK_OBJECT_SCHEMA,
   indexValidations,
   inspectionRevision,
-  pathParamNames,
   resolveRequestBody,
   schemaProperties,
 } from "./openapi-shared.ts"
@@ -103,6 +102,7 @@ type ResolvedOptions = {
   maxBodyBytes: number
   maxResponseBytes: number
   forwardHeaders: ForwardHeadersPolicy
+  excludedPaths?: string[]
 }
 
 type CompiledToolEntry = {
@@ -165,6 +165,8 @@ const NEVER_FORWARD_HEADERS = new Set([
   "connection",
   "content-length",
   "content-type",
+  "expect",
+  "forwarded",
   "host",
   "keep-alive",
   "last-event-id",
@@ -179,7 +181,7 @@ const NEVER_FORWARD_HEADERS = new Set([
   "upgrade",
 ])
 
-const TEXT_ENCODER = new TextEncoder()
+const COOKIE_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const JSON_HEADERS = new Headers({
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",
@@ -190,6 +192,10 @@ class McpInvalidParams extends Error {}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function isNeverForwardHeader(name: string): boolean {
+  return NEVER_FORWARD_HEADERS.has(name) || name.startsWith("x-forwarded-")
 }
 
 function assertEndpointPath(value: unknown, name: string): string {
@@ -362,7 +368,24 @@ function jsonResponse(
 }
 
 function textToBytes(text: string): number {
-  return TEXT_ENCODER.encode(text).byteLength
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) bytes += 1
+    else if (code < 0x800) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i++
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
 }
 
 async function readLimitedText(
@@ -389,7 +412,7 @@ async function readLimitedText(
   if (body === null) return { ok: true, text: "" }
   const reader = body.getReader()
   const decoder = new TextDecoder()
-  let text = ""
+  const chunks: string[] = []
   let total = 0
   try {
     while (true) {
@@ -405,10 +428,10 @@ async function readLimitedText(
         }
         return { ok: false, reason: "too_large" }
       }
-      text += decoder.decode(value, { stream: true })
+      chunks.push(decoder.decode(value, { stream: true }))
     }
-    text += decoder.decode()
-    return { ok: true, text }
+    chunks.push(decoder.decode())
+    return { ok: true, text: chunks.length === 1 ? chunks[0]! : chunks.join("") }
   } catch {
     try {
       await reader.cancel()
@@ -416,6 +439,12 @@ async function readLimitedText(
       // Ignore cleanup errors; report the read failure below.
     }
     return { ok: false, reason: "read_error" }
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {
+      // The stream may already have released its lock.
+    }
   }
 }
 
@@ -437,6 +466,81 @@ function collectSourceKeys(validations: readonly RouteValidation[]): {
   return { keys, nested }
 }
 
+type RoutePathParam = {
+  name: string
+  optional: boolean
+}
+
+function isOptionalSegment(segment: string): boolean {
+  return segment.startsWith(":") && segment.endsWith("?")
+}
+
+function parseRoutePathParams(routePath: string): {
+  params: RoutePathParam[]
+  wildcard: boolean
+} {
+  const params: RoutePathParam[] = []
+  let wildcard = false
+  const segments = routePath.split("/")
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i]!
+    if (segment.startsWith(":") && segment.length > 1) {
+      let name = segment.slice(1)
+      const optional = name.endsWith("?")
+      if (optional) name = name.slice(0, -1)
+      if (name && !params.some((param) => param.name === name)) {
+        params.push({ name, optional })
+      }
+    } else if (segment === "*" && i === segments.length - 1) {
+      wildcard = true
+    }
+  }
+  return { params, wildcard }
+}
+
+function normalizeOptionalToolSchema(
+  tool: McpTool,
+  inspection: RouteInspection,
+  meta: RouteOperationMeta | undefined,
+): McpTool {
+  if (meta?.mcp?.inputSchema !== undefined) return tool
+  const { params } = parseRoutePathParams(inspection.path)
+  if (!params.some((param) => param.optional)) return tool
+  const schema = tool.inputSchema
+  const properties: Record<string, any> = { ...(schema.properties ?? {}) }
+  const required = schema.required ? [...schema.required] : []
+  const indexed = indexValidations(inspection.validations)
+  for (const param of params) {
+    if (!param.optional) continue
+    const placeholder = `${param.name}?`
+    if (Object.hasOwn(properties, placeholder)) {
+      properties[param.name] ??= properties[placeholder]
+      delete properties[placeholder]
+    }
+    if (!Object.hasOwn(properties, param.name)) {
+      let property: any
+      for (const validation of indexed.params) {
+        const extracted = schemaProperties(
+          validation.jsonSchema ?? FALLBACK_OBJECT_SCHEMA,
+        ).properties[param.name]
+        if (extracted !== undefined) {
+          property = extracted
+          break
+        }
+      }
+      properties[param.name] = property ?? { type: "string" }
+    }
+    const requiredIndex = required.indexOf(param.name)
+    if (requiredIndex !== -1) required.splice(requiredIndex, 1)
+    const placeholderIndex = required.indexOf(placeholder)
+    if (placeholderIndex !== -1) required.splice(placeholderIndex, 1)
+  }
+  const inputSchema: McpTool["inputSchema"] = { type: "object" }
+  if (Object.keys(properties).length > 0) inputSchema.properties = properties
+  if (required.length > 0) inputSchema.required = required
+  return { ...tool, inputSchema }
+}
+
 function compileToolEntry(
   tool: McpTool,
   inspection: RouteInspection,
@@ -444,7 +548,9 @@ function compileToolEntry(
   meta: RouteOperationMeta | undefined,
 ): CompiledToolEntry {
   const indexed = indexValidations(inspection.validations)
-  const pathNames = pathParamNames(inspection.path)
+  const parsedPath = parseRoutePathParams(inspection.path)
+  const pathNames = parsedPath.params.map((param) => param.name)
+  if (parsedPath.wildcard) pathNames.push("wildcard")
   const query = collectSourceKeys(indexed.query)
   const headers = collectSourceKeys(indexed.headers)
   const cookie = collectSourceKeys(indexed.cookie)
@@ -497,6 +603,9 @@ function buildToolIndex(
 ): ToolIndex {
   const excluded = new Set<string>([options.path])
   if (options.jsonPath !== undefined) excluded.add(options.jsonPath)
+  if (options.excludedPaths !== undefined) {
+    for (const path of options.excludedPaths) excluded.add(path)
+  }
 
   const included: Array<{
     inspection: RouteInspection
@@ -530,9 +639,11 @@ function buildToolIndex(
 
   const entries = new Map<string, CompiledToolEntry>()
   for (let i = 0; i < included.length; i++) {
-    const tool = tools[i]
     const item = included[i]
-    if (!tool || !item) continue
+    const rawTool = tools[i]
+    if (!rawTool || !item) continue
+    const tool = normalizeOptionalToolSchema(rawTool, item.inspection, item.meta)
+    tools[i] = tool
     entries.set(
       tool.name,
       compileToolEntry(tool, item.inspection, item.method, item.meta),
@@ -611,6 +722,13 @@ function headerValue(value: unknown): string | undefined {
   return scalarToString(value)
 }
 
+function cookiePair(name: string, text: string): string {
+  if (!COOKIE_NAME_RE.test(name)) {
+    throw new McpInvalidParams(`Invalid cookie name: ${name}`)
+  }
+  return `${name}=${encodeURIComponent(text)}`
+}
+
 function cookiePairs(value: Record<string, unknown>): string[] {
   const pairs: string[] = []
   for (const [name, entry] of Object.entries(value)) {
@@ -618,7 +736,7 @@ function cookiePairs(value: Record<string, unknown>): string[] {
     const text = Array.isArray(entry)
       ? entry.map((item) => scalarToString(item)).join(".")
       : scalarToString(entry)
-    pairs.push(`${name}=${encodeURIComponent(text)}`)
+    pairs.push(cookiePair(name, text))
   }
   return pairs
 }
@@ -640,6 +758,7 @@ function buildForwardHeaders(
   if (policy.kind === "none") return target
   if (policy.kind === "list") {
     for (const name of policy.names) {
+      if (isNeverForwardHeader(name)) continue
       const value = source.get(name)
       if (value !== null) target.set(name, value)
     }
@@ -647,7 +766,7 @@ function buildForwardHeaders(
   }
   const copy = (name: string, value: string) => {
     const lower = name.toLowerCase()
-    if (NEVER_FORWARD_HEADERS.has(lower)) return
+    if (isNeverForwardHeader(lower)) return
     target.set(lower, value)
   }
   if (policy.kind === "all") {
@@ -660,35 +779,96 @@ function buildForwardHeaders(
   return target
 }
 
+function forwardPolicyAllows(
+  policy: ForwardHeadersPolicy,
+  name: string,
+  value: string,
+): boolean {
+  if (isNeverForwardHeader(name)) return false
+  if (policy.kind === "none") return false
+  if (policy.kind === "all") return true
+  if (policy.kind === "list") return policy.names.includes(name)
+  return policy.predicate(name, value)
+}
+
+function validPathValue(name: string, value: unknown): string {
+  const text = scalarToString(value)
+  if (text.length === 0 || text === "." || text === "..") {
+    throw new McpInvalidParams(`Invalid path parameter: ${name}`)
+  }
+  return text
+}
+
 function buildTargetPath(
   routePath: string,
-  pathNames: readonly string[],
   values: Record<string, unknown>,
 ): string {
   const segments = routePath.split("/")
+  const output: string[] = []
   for (let i = 0; i < segments.length; i++) {
     const segment = segments[i]!
     if (segment.startsWith(":") && segment.length > 1) {
-      const name = segment.slice(1)
-      if (pathNames.includes(name)) {
-        const value = values[name]
-        if (value === undefined || value === null) {
-          throw new McpInvalidParams(`Missing required path parameter: ${name}`)
-        }
-        segments[i] = encodeURIComponent(scalarToString(value))
+      let name = segment.slice(1)
+      const optional = isOptionalSegment(segment)
+      if (optional) name = name.slice(0, -1)
+      const value = values[name]
+      if (value === undefined || value === null) {
+        if (optional) continue
+        throw new McpInvalidParams(`Missing required path parameter: ${name}`)
       }
+      output.push(encodeURIComponent(validPathValue(name, value)))
     } else if (segment === "*" && i === segments.length - 1) {
       const value = values.wildcard ?? values["*"]
       if (value === undefined || value === null) {
         throw new McpInvalidParams("Missing required path parameter: wildcard")
       }
-      segments[i] = scalarToString(value)
-        .split("/")
-        .map((part) => encodeURIComponent(part))
-        .join("/")
+      const parts = scalarToString(value).split("/")
+      const encoded: string[] = []
+      for (const part of parts) {
+        if (part.length === 0 || part === "." || part === "..") {
+          throw new McpInvalidParams("Invalid path parameter: wildcard")
+        }
+        encoded.push(encodeURIComponent(part))
+      }
+      output.push(encoded.join("/"))
+    } else {
+      output.push(segment)
     }
   }
-  return segments.join("/")
+  return output.join("/")
+}
+
+function normalizeTargetPath(path: string): string {
+  let pathname: string
+  try {
+    pathname = new URL(path, "http://localhost").pathname
+  } catch {
+    pathname = path
+  }
+  while (pathname.startsWith("//")) pathname = pathname.slice(1)
+  return pathname
+}
+
+function matchRoutePattern(pattern: string, pathname: string): boolean {
+  const patternSegments = pattern.split("/")
+  const pathSegments = pathname.split("/")
+  const match = (pi: number, si: number): boolean => {
+    if (pi === patternSegments.length) return si === pathSegments.length
+    const segment = patternSegments[pi]!
+    if (segment === "*" && pi === patternSegments.length - 1) {
+      return si < pathSegments.length
+    }
+    if (segment.startsWith(":") && segment.length > 1) {
+      const optional = isOptionalSegment(segment)
+      if (si < pathSegments.length && pathSegments[si]!.length > 0) {
+        if (match(pi + 1, si + 1)) return true
+      }
+      return optional ? match(pi + 1, si) : false
+    }
+    if (si >= pathSegments.length || pathSegments[si] !== segment) return false
+    return match(pi + 1, si + 1)
+  }
+  return match(0, 0)
 }
 
 function responseEssence(contentType: string | null): string | undefined {
@@ -815,7 +995,10 @@ async function callTool(
     pathValues.wildcard = args["*"]
     consumed.add("*")
   }
-  const targetPath = buildTargetPath(inspection.path, pathNames, pathValues)
+  const targetPath = buildTargetPath(inspection.path, pathValues)
+  if (!matchRoutePattern(inspection.path, normalizeTargetPath(targetPath))) {
+    throw new McpInvalidParams("Invalid target path")
+  }
 
   const query = new URLSearchParams()
   const addQueryObject = (value: Record<string, unknown>) => {
@@ -850,17 +1033,31 @@ async function callTool(
   }
 
   const headers = buildForwardHeaders(outerReq.headers, options.forwardHeaders)
-  const setHeader = (name: string, value: unknown) => {
+  const setHeader = (
+    name: string,
+    value: unknown,
+    allow?: (lower: string, text: string) => boolean,
+  ) => {
+    const lower = name.toLowerCase()
+    if (isNeverForwardHeader(lower)) {
+      throw new McpInvalidParams(`Forbidden header: ${name}`)
+    }
     const text = headerValue(value)
     if (text === undefined) return
+    if (allow && !allow(lower, text)) {
+      throw new McpInvalidParams(`Header not allowed: ${name}`)
+    }
     try {
-      headers.set(name, text)
+      headers.set(lower, text)
     } catch {
       throw new McpInvalidParams(`Invalid header value for ${name}`)
     }
   }
-  const addHeaderObject = (value: Record<string, unknown>) => {
-    for (const [name, item] of Object.entries(value)) setHeader(name, item)
+  const addHeaderObject = (
+    value: Record<string, unknown>,
+    allow?: (lower: string, text: string) => boolean,
+  ) => {
+    for (const [name, item] of Object.entries(value)) setHeader(name, item, allow)
   }
 
   if (nestedHeaders && Object.hasOwn(args, "headers")) {
@@ -882,7 +1079,18 @@ async function callTool(
     !consumed.has("headers") &&
     isRecord(args.headers)
   ) {
-    addHeaderObject(args.headers)
+    const value = args.headers
+    if (headerKeys.size > 0) {
+      addHeaderObject(value, (lower) => {
+        if (headerKeys.has(lower)) return true
+        for (const key of headerKeys) if (key.toLowerCase() === lower) return true
+        return false
+      })
+    } else {
+      addHeaderObject(value, (lower, text) =>
+        forwardPolicyAllows(options.forwardHeaders, lower, text),
+      )
+    }
     consumed.add("headers")
   }
 
@@ -906,9 +1114,7 @@ async function callTool(
     if (!Object.hasOwn(args, name) || consumed.has(name)) continue
     const value = args[name]
     if (value !== undefined && value !== null) {
-      cookiePairsList.push(
-        `${name}=${encodeURIComponent(scalarToString(value))}`,
-      )
+      cookiePairsList.push(cookiePair(name, scalarToString(value)))
     }
     consumed.add(name)
   }
@@ -1281,6 +1487,84 @@ export function createMcpHandler(
   return makeHandler(app, resolveOptions(options))
 }
 
+type AppInternals = {
+  basePathPrefix?: unknown
+  groupPrefix?: unknown
+  trailingSlashMode?: unknown
+}
+
+function plannedRoutePath(app: App<any>, path: string): string {
+  const internals = app as unknown as AppInternals
+  const base = typeof internals.basePathPrefix === "string" ? internals.basePathPrefix : ""
+  const group = typeof internals.groupPrefix === "string" ? internals.groupPrefix : ""
+  const prefix = base + group
+  if (prefix === "") return path
+  return path === "/" ? prefix : prefix + path
+}
+
+function expandOptionalPaths(path: string): string[] {
+  const segments = path.split("/")
+  let optionalCount = 0
+  for (const segment of segments) if (isOptionalSegment(segment)) optionalCount++
+  if (optionalCount === 0) return [path]
+  if (optionalCount > 4) return [path]
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (let mask = (1 << optionalCount) - 1; mask >= 0; mask--) {
+    const parts: string[] = []
+    let optionalIndex = 0
+    for (const segment of segments) {
+      if (isOptionalSegment(segment)) {
+        if ((mask & (1 << optionalIndex)) !== 0) parts.push(segment.slice(0, -1))
+        optionalIndex++
+      } else {
+        parts.push(segment)
+      }
+    }
+    let candidate = parts.join("/")
+    if (candidate === "") candidate = "/"
+    if (!seen.has(candidate)) {
+      seen.add(candidate)
+      out.push(candidate)
+    }
+  }
+  return out
+}
+
+function collisionPaths(path: string, mode: string): string[] {
+  const expanded = expandOptionalPaths(path)
+  if (mode !== "ignore" && mode !== "redirect") return expanded
+  const out: string[] = []
+  const seen = new Set<string>()
+  const add = (value: string) => {
+    if (seen.has(value)) return
+    seen.add(value)
+    out.push(value)
+  }
+  for (const candidate of expanded) {
+    if (candidate !== "/" && !candidate.endsWith("/*")) {
+      if (candidate.endsWith("/")) {
+        add(candidate.replace(/\/+$/, "") || "/")
+        add(candidate)
+      } else {
+        add(candidate)
+        add(candidate + "/")
+      }
+    } else {
+      add(candidate)
+    }
+  }
+  return out
+}
+
+function collisionError(path: string, existing?: string): TypeError {
+  return new TypeError(
+    existing === undefined
+      ? `mcpEndpoint path ${JSON.stringify(path)} collides with an existing route`
+      : `mcpEndpoint path ${JSON.stringify(path)} collides with an existing route ${JSON.stringify(existing)}`,
+  )
+}
+
 /**
  * Register an MCP Streamable HTTP JSON-RPC endpoint on an app. The endpoint is
  * excluded from generated tools (marked hidden and `mcp.enabled: false`) to
@@ -1292,21 +1576,69 @@ export function mcpEndpoint(
 ): (app: App<any>) => void {
   const resolved = resolveOptions(options)
   return (app) => {
-    const handler = makeHandler(app, resolved)
-    const register = (path: string) => {
+    const existing = app.inspect()
+    const internals = app as unknown as AppInternals
+    const mode =
+      internals.trailingSlashMode === "ignore" ||
+      internals.trailingSlashMode === "redirect"
+        ? internals.trailingSlashMode
+        : "strict"
+    const planned = [
+      { configured: resolved.path, path: plannedRoutePath(app, resolved.path) },
+    ]
+    if (resolved.jsonPath !== undefined && resolved.jsonPath !== resolved.path) {
+      planned.push({
+        configured: resolved.jsonPath,
+        path: plannedRoutePath(app, resolved.jsonPath),
+      })
+    }
+    const reserved = new Set<string>()
+    for (const target of planned) {
+      const candidates = collisionPaths(target.path, mode)
+      const candidateSet = new Set(candidates)
+      for (const candidate of candidates) {
+        if (reserved.has(candidate)) throw collisionError(target.configured)
+      }
+      for (const inspection of existing) {
+        const existingPaths = collisionPaths(inspection.path, mode)
+        for (const existingPath of existingPaths) {
+          if (
+            candidateSet.has(existingPath) ||
+            candidates.some((candidate) =>
+              matchRoutePattern(existingPath, candidate),
+            ) ||
+            existingPaths.some((candidate) =>
+              matchRoutePattern(target.path, candidate),
+            )
+          ) {
+            throw collisionError(target.configured, inspection.path)
+          }
+        }
+      }
+      for (const candidate of candidates) reserved.add(candidate)
+    }
+    const appResolved: ResolvedOptions = {
+      ...resolved,
+      excludedPaths: [
+        ...new Set([
+          resolved.path,
+          ...(resolved.jsonPath === undefined ? [] : [resolved.jsonPath]),
+          ...planned.map((target) => target.path),
+        ]),
+      ],
+    }
+    const handler = makeHandler(app, appResolved)
+    const register = (configuredPath: string, plannedPath: string) => {
       const before = app.inspect().length
-      app.post(path, handler)
+      app.all(configuredPath, handler)
       const after = app.inspect()
       const actualPath =
-        after.length > before ? after[after.length - 1]!.path : path
+        after.length > before ? after[after.length - 1]!.path : plannedPath
       app.describe(actualPath, {
         hidden: true,
         mcp: { enabled: false },
       })
     }
-    register(resolved.path)
-    if (resolved.jsonPath !== undefined && resolved.jsonPath !== resolved.path) {
-      register(resolved.jsonPath)
-    }
+    for (const target of planned) register(target.configured, target.path)
   }
 }
