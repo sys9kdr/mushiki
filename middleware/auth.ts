@@ -182,10 +182,7 @@ export function basicAuth<User>(
         },
       }))
 
-  const isStatic = typeof source !== "function"
-  let staticCredentials: BasicAuthCredentials | undefined
-  let verify: BasicAuthVerify<User> | undefined
-  if (isStatic) {
+  if (typeof source !== "function") {
     if (source === null || typeof source !== "object") {
       throw new TypeError("basicAuth credentials must be an object or verify function")
     }
@@ -198,28 +195,35 @@ export function basicAuth<User>(
     ) {
       throw new TypeError("basicAuth credentials require non-empty username and password strings")
     }
-    staticCredentials = { username, password }
-  } else {
-    verify = source as BasicAuthVerify<User>
+    const expectedUsername = UTF8.encode(username)
+    const expectedPassword = UTF8.encode(password)
+    return markSingleNext((ctx, next) => {
+      try {
+        const req = ctx.req
+        const credentials = parseBasicCredentials(req)
+        if (!credentials) return unauthorized()
+
+        // Always compare both fields so a wrong username and a wrong password
+        // are indistinguishable and neither leaks through short-circuiting.
+        const userOk = timingSafeEqualBytes(UTF8.encode(credentials.username), expectedUsername)
+        const passOk = timingSafeEqualBytes(UTF8.encode(credentials.password), expectedPassword)
+        if (!(userOk && passOk)) return unauthorized()
+        ctx.state.user = { username: credentials.username } as User | BasicAuthUser
+        return next(ctx)
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    })
   }
 
+  const verify = source as BasicAuthVerify<User>
   return markSingleNext((ctx, next) => {
     try {
       const req = ctx.req
       const credentials = parseBasicCredentials(req)
       if (!credentials) return unauthorized()
 
-      if (staticCredentials) {
-        // Always compare both fields so a wrong username and a wrong password
-        // are indistinguishable and neither leaks through short-circuiting.
-        const userOk = timingSafeEqualString(credentials.username, staticCredentials.username)
-        const passOk = timingSafeEqualString(credentials.password, staticCredentials.password)
-        if (!(userOk && passOk)) return unauthorized()
-        ctx.state.user = { username: credentials.username } as User | BasicAuthUser
-        return next(ctx)
-      }
-
-      const user = verify!(credentials.username, credentials.password, req)
+      const user = verify(credentials.username, credentials.password, req)
       if (user instanceof Promise) {
         return user.then((resolved) => {
           if (resolved === null || resolved === undefined) return unauthorized()
@@ -245,7 +249,9 @@ function parseBasicCredentials(
   // Headers and rejected by the anchored pattern.
   const match = /^Basic +(\S+)$/i.exec(header)
   if (!match) return null
-  const bytes = base64Decode(match[1]!)
+  const encoded = match[1]
+  if (encoded === undefined) return null
+  const bytes = base64Decode(encoded)
   if (!bytes) return null
   let decoded: string
   try {
@@ -308,21 +314,23 @@ export function apiKey(
   if (options === null || typeof options !== "object") {
     throw new TypeError("apiKey options must be an object")
   }
-  const hasKey = options.key !== undefined
-  const hasVerify = options.verify !== undefined
+  const keyOption = options.key
+  const verifyOption = options.verify
+  const hasKey = keyOption !== undefined
+  const hasVerify = verifyOption !== undefined
   if (hasKey === hasVerify) {
     throw new TypeError("apiKey requires exactly one of key or verify")
   }
-  if (hasVerify && typeof options.verify !== "function") {
+  if (hasVerify && typeof verifyOption !== "function") {
     throw new TypeError("apiKey verify must be a function")
   }
   if (options.extract !== undefined && typeof options.extract !== "function") {
     throw new TypeError("apiKey extract must be a function")
   }
 
-  let keys: string[] = []
+  let keys: string[] | undefined
   if (hasKey) {
-    const raw = typeof options.key === "string" ? [options.key] : options.key
+    const raw = typeof keyOption === "string" ? [keyOption] : keyOption
     if (!Array.isArray(raw) || raw.length === 0) {
       throw new TypeError("apiKey key must be a non-empty string or array of strings")
     }
@@ -366,48 +374,77 @@ export function apiKey(
         headers: { "Cache-Control": "no-store" },
       }))
 
-  const extractKey = (req: Request): string | null => {
-    let value: string | null | undefined
-    if (extract) {
-      value = extract(req)
-    } else if (headerName !== null) {
-      const raw = req.headers.get(headerName)
+  let extractRaw: (req: Request) => unknown
+  if (extract !== undefined) {
+    extractRaw = extract
+  } else if (headerName !== null && queryName !== null) {
+    const header = headerName
+    const query = queryName
+    extractRaw = (req) => {
+      const raw = req.headers.get(header)
       if (raw !== null) {
         // Duplicate headers are joined with ", " by Headers; treat that as
         // ambiguous rather than trying either value.
-        if (raw.length === 0 || raw.includes(",")) return null
-        value = raw
-      } else if (queryName !== null) {
-        value = readQueryKey(req, queryName)
+        return raw.length === 0 || raw.includes(",") ? null : raw
       }
-    } else if (queryName !== null) {
-      value = readQueryKey(req, queryName)
+      return readQueryKey(req, query)
     }
+  } else if (headerName !== null) {
+    const header = headerName
+    extractRaw = (req) => {
+      const raw = req.headers.get(header)
+      if (raw === null) return null
+      return raw.length === 0 || raw.includes(",") ? null : raw
+    }
+  } else {
+    const query = queryName
+    if (query === null) {
+      throw new TypeError("apiKey requires a header, query, or extract source")
+    }
+    extractRaw = (req) => readQueryKey(req, query)
+  }
+  const extractKey = (req: Request): string | null => {
+    const value = extractRaw(req)
     if (typeof value !== "string" || value.length === 0 || value.length > maxLength) {
       return null
     }
     return value
   }
 
+  if (keys !== undefined) {
+    const encodedKeys = keys.map((key) => UTF8.encode(key))
+    return markSingleNext((ctx, next) => {
+      try {
+        const req = ctx.req
+        const candidate = extractKey(req)
+        if (candidate === null) return unauthorized()
+        const candidateBytes = UTF8.encode(candidate)
+        let matched = false
+        // Compare every configured key (no short-circuit) for constant-time
+        // behavior across multi-key rotations.
+        for (const key of encodedKeys) {
+          matched = timingSafeEqualBytes(candidateBytes, key) || matched
+        }
+        if (!matched) return unauthorized()
+        ctx.state.user = { apiKey: true }
+        return next(ctx)
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    })
+  }
+
+  if (typeof verifyOption !== "function") {
+    throw new TypeError("apiKey verify must be a function")
+  }
+  const verify = verifyOption
   return markSingleNext((ctx, next) => {
     try {
       const req = ctx.req
       const candidate = extractKey(req)
       if (candidate === null) return unauthorized()
 
-      if (keys.length > 0) {
-        let matched = false
-        // Compare every configured key (no short-circuit) for constant-time
-        // behavior across multi-key rotations.
-        for (const key of keys) {
-          matched = timingSafeEqualString(candidate, key) || matched
-        }
-        if (!matched) return unauthorized()
-        ctx.state.user = { apiKey: true }
-        return next(ctx)
-      }
-
-      const user = options.verify!(candidate, req)
+      const user = verify(candidate, req)
       if (user instanceof Promise) {
         return user.then((resolved) => {
           if (resolved === null || resolved === undefined) return unauthorized()
@@ -432,8 +469,8 @@ function readQueryKey(req: Request, name: string): string | null {
     return null
   }
   const values = url.searchParams.getAll(name)
-  if (values.length > 1) return null
-  return values.length === 1 ? values[0]! : null
+  if (values.length !== 1) return null
+  return values[0] ?? null
 }
 
 // --- shared credential helpers ---------------------------------------------
@@ -444,8 +481,10 @@ function readQueryKey(req: Request, name: string): string | null {
  * visited so mismatched lengths do not short-circuit the loop.
  */
 export function timingSafeEqualString(a: string, b: string): boolean {
-  const left = UTF8.encode(a)
-  const right = UTF8.encode(b)
+  return timingSafeEqualBytes(UTF8.encode(a), UTF8.encode(b))
+}
+
+function timingSafeEqualBytes(left: Uint8Array, right: Uint8Array): boolean {
   const length = Math.max(left.length, right.length)
   let diff = left.length ^ right.length
   for (let i = 0; i < length; i++) {
