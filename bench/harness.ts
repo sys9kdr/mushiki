@@ -4,8 +4,10 @@
  * `measureSync` / `measureAsync` calibrate a batch size and take the median
  * of several batches so short operations are not dominated by scheduler
  * jitter. `runHttpLoad` drives loopback HTTP with a fixed request count and
- * concurrency. `bench/compare.ts` uses these to compare Mushiki with raw
- * Bun.serve, Hono, and Elysia under identical conditions.
+ * concurrency, reusing Bun fetch's keep-alive connection pool, and measures
+ * each request's latency for `avgMs`. `bench/compare.ts` uses these to
+ * compare Mushiki with raw Bun.serve, Hono, and Elysia under identical
+ * conditions.
  */
 
 export type MeasureOptions = {
@@ -35,14 +37,23 @@ export type HttpLoadOptions = {
   concurrency?: number
   method?: string
   headers?: Headers | Record<string, string> | Array<[string, string]>
+  /** Request body sent on every request (e.g. JSON for POST scenarios). */
+  body?: string | Uint8Array | ArrayBuffer
+  /**
+   * Status that counts as success. When unset, any 2xx (`response.ok`)
+   * counts as success; fallback scenarios pass 404/405 explicitly.
+   */
+  expectedStatus?: number
 }
 
 export type HttpLoadResult = {
   requests: number
   ok: number
   failed: number
+  /** Total wall-clock duration of the load run in milliseconds. */
   ms: number
   rps: number
+  /** Mean measured latency per request in milliseconds (not wall ms / requests). */
   avgMs: number
 }
 
@@ -146,7 +157,13 @@ export async function measureAsync(
   return finishResult(iterations, samples)
 }
 
-/** Drive a fixed number of HTTP requests at a fixed concurrency and consume each body. */
+/**
+ * Drive a fixed number of HTTP requests at a fixed concurrency and consume
+ * each body. Bun's fetch pools keep-alive connections by default, so workers
+ * reuse sockets across requests. Each request is timed individually so
+ * `avgMs` is an actual mean latency rather than wall-clock time / requests
+ * (which is only the throughput inverse and ignores concurrency).
+ */
 export async function runHttpLoad(options: HttpLoadOptions): Promise<HttpLoadResult> {
   const {
     baseUrl,
@@ -155,6 +172,8 @@ export async function runHttpLoad(options: HttpLoadOptions): Promise<HttpLoadRes
     concurrency = 64,
     method = "GET",
     headers,
+    body,
+    expectedStatus,
   } = options
   if (!Number.isInteger(requests) || requests <= 0) {
     throw new RangeError("requests must be a positive integer")
@@ -166,31 +185,38 @@ export async function runHttpLoad(options: HttpLoadOptions): Promise<HttpLoadRes
   let next = requests
   let ok = 0
   let failed = 0
+  let latencyNs = 0
   const start = Bun.nanoseconds()
   await Promise.all(
     Array.from({ length: Math.min(concurrency, requests) }, async () => {
       while (true) {
         const index = next--
         if (index <= 0) return
+        const requestStart = Bun.nanoseconds()
         try {
-          const response = await fetch(url, { method, headers })
+          const response = await fetch(url, { method, headers, body })
           await response.arrayBuffer()
-          if (response.ok) ok++
+          latencyNs += Bun.nanoseconds() - requestStart
+          const success =
+            expectedStatus === undefined ? response.ok : response.status === expectedStatus
+          if (success) ok++
           else failed++
         } catch {
+          latencyNs += Bun.nanoseconds() - requestStart
           failed++
         }
       }
     }),
   )
   const ms = (Bun.nanoseconds() - start) / 1e6
+  const completed = ok + failed
   return {
     requests,
     ok,
     failed,
     ms,
     rps: ms > 0 ? requests / (ms / 1000) : Number.POSITIVE_INFINITY,
-    avgMs: ms / requests,
+    avgMs: completed > 0 ? latencyNs / completed / 1e6 : 0,
   }
 }
 

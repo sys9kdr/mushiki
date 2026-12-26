@@ -10,22 +10,6 @@ const REQUESTS = Number(process.env.BENCH_REQUESTS ?? 20_000)
 const CONCURRENCY = Number(process.env.BENCH_CONCURRENCY ?? 64)
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 3)
 
-async function bench(name: string, baseUrl: string) {
-  const samples: number[] = []
-  await runHttpLoad({ baseUrl, path: "/users/42", requests: 200, concurrency: 32 })
-  for (let round = 0; round < ROUNDS; round++) {
-    const result = await runHttpLoad({
-      baseUrl,
-      path: "/users/42",
-      requests: REQUESTS,
-      concurrency: CONCURRENCY,
-    })
-    samples.push(result.rps)
-  }
-  const rps = median(samples)
-  console.log(`${name.padEnd(20)} ${formatRps(rps)} (median of ${ROUNDS})`)
-}
-
 const raw = Bun.serve({
   port: 0,
   routes: {
@@ -40,9 +24,35 @@ const mushiki = Bun.serve({
     .toBun(),
 })
 
+const impls = [
+  { name: "raw Bun.serve", baseUrl: `http://localhost:${raw.port}` },
+  { name: "mushiki", baseUrl: `http://localhost:${mushiki.port}` },
+]
+
 try {
-  await bench("raw Bun.serve", `http://localhost:${raw.port}`)
-  await bench("mushiki", `http://localhost:${mushiki.port}`)
+  // Warm every server before measuring, then rotate order each round so CPU
+  // drift does not consistently favor one implementation.
+  for (const impl of impls) {
+    await runHttpLoad({ baseUrl: impl.baseUrl, path: "/users/42", requests: 200, concurrency: 32 })
+  }
+  const samples = new Map<string, number[]>(impls.map((impl) => [impl.name, []]))
+  for (let round = 0; round < ROUNDS; round++) {
+    for (let offset = 0; offset < impls.length; offset++) {
+      const impl = impls[(round + offset) % impls.length]!
+      const result = await runHttpLoad({
+        baseUrl: impl.baseUrl,
+        path: "/users/42",
+        requests: REQUESTS,
+        concurrency: CONCURRENCY,
+      })
+      if (result.failed > 0) throw new Error(`${impl.name} failed ${result.failed} requests`)
+      samples.get(impl.name)!.push(result.rps)
+    }
+  }
+  for (const impl of impls) {
+    const rps = median(samples.get(impl.name)!)
+    console.log(`${impl.name.padEnd(20)} ${formatRps(rps)} (median of ${ROUNDS})`)
+  }
 } finally {
   raw.stop(true)
   mushiki.stop(true)
