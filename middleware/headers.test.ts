@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { withHeaders } from "../index.ts"
+import { validateHeaderPatch } from "./headers.ts"
 
 function immutableResponse(options: {
   status?: number
@@ -182,8 +183,21 @@ describe("withHeaders", () => {
     expect(() => withHeaders(res, { "bad header": "1" })).toThrow(TypeError)
     expect(() => withHeaders(res, { "x-a": "bad\r\nvalue" })).toThrow(TypeError)
     expect(() => withHeaders(res, { "x-a": 1 as any })).toThrow(TypeError)
+    expect(() => withHeaders(res, { "x-a": [1] as any })).toThrow(/values must be strings/)
     expect(() => withHeaders(res, [["x-a"]] as any)).toThrow(TypeError)
     expect(() => withHeaders(res, [["x-a", 1]] as any)).toThrow(TypeError)
     expect(res.headers.get("x-a")).toBe("1")
+    expect(() => validateHeaderPatch({ "x-ok": "1" })).not.toThrow()
+    expect(() => validateHeaderPatch({ "bad header": "1" })).toThrow(TypeError)
+  })
+
+  test("case-insensitive delete overrides an earlier patch entry and preserves error responses", () => {
+    const res = new Response("ok", { headers: { "X-A": "1" } })
+    withHeaders(res, { "X-A": "1", "x-a": null })
+    expect(res.headers.has("x-a")).toBe(false)
+
+    const { response } = immutableResponse({ status: 0, statusText: "", body: null })
+    const out = withHeaders(response, { "x-added": "yes" })
+    expect(out).toBe(response)
   })
 })

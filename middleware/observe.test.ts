@@ -118,6 +118,31 @@ describe("observe", () => {
     expect(err.status).toBe(0)
   })
 
+  test("replaces immutable response headers when adding trace headers", async () => {
+    const app = createApp()
+      .use(observe())
+      .get("/immutable", () => {
+        const response = new Response("ok", { status: 201 })
+        const real = response.headers
+        Object.defineProperty(response, "headers", {
+          value: {
+            set() {
+              throw new TypeError("immutable headers")
+            },
+            get: (name: string) => real.get(name),
+            has: (name: string) => real.has(name),
+            [Symbol.iterator]: () => real[Symbol.iterator](),
+          },
+        })
+        return response
+      })
+    const res = await app.request("/immutable")
+    expect(res.status).toBe(201)
+    expect(await res.text()).toBe("ok")
+    expect(res.headers.get("x-request-id")).toMatch(UUID_RE)
+    expect(res.headers.get("traceparent")).toMatch(TRACE_RE)
+  })
+
   test("parseTraceparent/formatTraceparent/ensureTrace reuse valid state", () => {
     expect(parseTraceparent(undefined)).toBeUndefined()
     expect(parseTraceparent("not-a-trace")).toBeUndefined()

@@ -370,6 +370,105 @@ describe("mushiki/client", () => {
     })
   })
 
+  test("validates overload shapes, paths, params, headers, and bodies", async () => {
+    expect(() => createClient({} as any, null as any)).toThrow(/client options must be an object/)
+    expect(() => createClient(null as any, {})).toThrow(/createClient routes must be an object/)
+    expect(() => createClient([] as any, {})).toThrow(/createClient routes must be an object/)
+    expect(() => createClient("routes" as any, {})).toThrow(/createClient routes must be an object/)
+    const routesOnly = createClient({ "/health": { get: {} } } as any)
+    expect(typeof routesOnly.get).toBe("function")
+    const noOptions = createClient()
+    expect(typeof noOptions.get).toBe("function")
+
+    const { calls, fetchImpl } = captureFetch()
+    const client = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+    expect(() => client.get("/hash#frag")).toThrow(/must not contain a hash/)
+    expect(() => client.get("/x", { params: [] as any })).toThrow(/path params must be an object/)
+    expect(() => client.get("/x", { headers: "bad" as any })).toThrow(
+      /headers must be HeadersInit or an object/,
+    )
+    expect(() => client.post("/x", { body: (() => {}) as any })).toThrow(
+      /body is not JSON-serializable/,
+    )
+
+    await client.patch("/items/:id", { params: { id: 1 }, headers: new Headers({ "x-h": "1" }) })
+    await client.head("/items/:id", { params: { id: 2 } })
+    await client.options("/items/:id", { params: { id: 3 } })
+    await client.get("/headers", {
+      headers: [
+        ["x-pair", "1"],
+        ["broken"],
+      ] as any,
+    })
+    await client.get("/headers", {
+      headers: { "x-list": ["a", null, undefined, "b"], "x-skip": null } as any,
+    })
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("stream"))
+        controller.close()
+      },
+    })
+    await client.post("/stream", { body: stream })
+
+    expect(calls[0]!.init.method).toBe("PATCH")
+    expect(calls[0]!.url).toBe("https://api.test/items/1")
+    expect(calls[0]!.headers.get("x-h")).toBe("1")
+    expect(calls[1]!.init.method).toBe("HEAD")
+    expect(calls[1]!.url).toBe("https://api.test/items/2")
+    expect(calls[2]!.init.method).toBe("OPTIONS")
+    expect(calls[2]!.url).toBe("https://api.test/items/3")
+    expect(calls[3]!.headers.get("x-pair")).toBe("1")
+    expect(calls[4]!.headers.get("x-list")).toBe("a, b")
+    expect(calls[4]!.headers.has("x-skip")).toBe(false)
+    expect(calls[5]!.init.body).toBe(stream)
+  })
+
+  test("supports URL credentials, JSON parse errors, consumed error bodies, and invalid modes", async () => {
+    const { calls, fetchImpl } = captureFetch()
+    const withCredentials = createClient({
+      baseUrl: "https://user:secret@api.test/base",
+      fetch: fetchImpl,
+    })
+    await withCredentials.get("/users")
+    const userOnly = createClient({
+      baseUrl: "https://user@api.test",
+      fetch: fetchImpl,
+    })
+    await userOnly.get("/users")
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://user:secret@api.test/base/users",
+      "https://user@api.test/users",
+    ])
+
+    const invalidJsonClient = createClient({
+      baseUrl: "https://api.test",
+      fetch: async () => new Response("{not json", { status: 400 }),
+    })
+    await expect(invalidJsonClient.get("/broken")).rejects.toMatchObject({
+      status: 400,
+      code: "http_400",
+      message: "{not json",
+      body: "{not json",
+    })
+
+    const consumed = new Response("gone", { status: 500 })
+    await consumed.text()
+    const consumedClient = createClient({
+      baseUrl: "https://api.test",
+      fetch: async () => consumed,
+    })
+    await expect(consumedClient.get("/gone")).rejects.toMatchObject({
+      status: 500,
+      code: "http_500",
+      message: "HTTP 500",
+    })
+
+    await expect(parseResponse(new Response("x"), "xml" as any)).rejects.toThrow(
+      /unsupported client parse mode/,
+    )
+  })
+
   test("client bundle is small and does not include the server runtime", async () => {
     const entry = tempPath("mushiki-client-bundle").concat(".ts")
     const clientPath = new URL("./client.ts", import.meta.url).pathname
