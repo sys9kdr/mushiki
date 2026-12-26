@@ -66,12 +66,14 @@ type PackResult = {
 /** Public subpaths: the tiny entry plus every middleware module except internal helpers. */
 const SUBPATHS: Record<string, string> = {
   tiny: "createApp",
+  accepts: "accepts",
   auth: "authenticate",
   body: "body",
   cache: "cache",
   "cache-policy": "cachePolicy",
   client: "createClient",
   "client-ip": "clientIp",
+  combine: "combine",
   compress: "compress",
   cookie: "cookie",
   cors: "cors",
