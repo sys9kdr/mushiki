@@ -116,6 +116,7 @@ import {
   type ProxyTarget,
   type RawBodyState,
   type ResponseHeadersPatch,
+  type ResponseJsonSchemaMap,
   type ResponseOfSchema,
   type ResponseStatusClass,
   type ResponseValidationMap,
@@ -1794,16 +1795,55 @@ const responseValidateOptions: ValidateResponseOptions = {
 const responseParse: ValidateResponseParse = "auto"
 const responseStatusClass: ResponseStatusClass = "2xx"
 const responseSelector: ResponseValidationSelector = 201
+const responseSelectorUpperClass: ResponseValidationSelector = "2XX"
+const responseSelectorDefault: ResponseValidationSelector = "default"
+const arbitraryStatus: number = 200
+// @ts-expect-error exact response status codes must be 100-599
+const responseSelectorTooLow: ResponseValidationSelector = 99
+// @ts-expect-error exact response status codes must be 100-599
+const responseSelectorTooHigh: ResponseValidationSelector = 600
+// @ts-expect-error arbitrary numbers are not valid response selectors
+const responseSelectorArbitrary: ResponseValidationSelector = arbitraryStatus
+// @ts-expect-error invalid status class is rejected
+const responseSelectorBadClass: ResponseValidationSelector = "6xx"
 const responseMap: ResponseValidationMap = {
   200: typedSchema,
   "2xx": typedSchema,
   default: typedSchema,
 }
+// @ts-expect-error response map status codes must be 100-599
+const invalidResponseMap: ResponseValidationMap = { 600: typedSchema }
+const responseJsonSchemaMap: ResponseJsonSchemaMap = {
+  200: { type: "object" },
+  "2XX": true,
+  "4xx": false,
+  default: { type: "string" },
+}
 const responseValidateMap = validateResponse(responseMap, responseValidateOptions)
+const responseValidateByStatus = validateResponse(
+  { "2xx": typedSchema, "4XX": typedSchema, default: typedSchema },
+  {
+    jsonSchemaByStatus: {
+      200: { type: "object" },
+      "2XX": true,
+      "4xx": false,
+      default: { type: "string" },
+    },
+  },
+)
 void responseValidateMap
+void responseValidateByStatus
+void responseJsonSchemaMap
 void responseParse
 void responseStatusClass
 void responseSelector
+void responseSelectorUpperClass
+void responseSelectorDefault
+void responseSelectorTooLow
+void responseSelectorTooHigh
+void responseSelectorArbitrary
+void responseSelectorBadClass
+void invalidResponseMap
 const responseError: ValidateResponseError = () => new Response(null, { status: 500 })
 void responseError
 
@@ -1811,10 +1851,20 @@ createApp().get("/response-validated", validateResponse(typedSchema), () => Resp
 
 // @ts-expect-error response schema must be a Standard Schema
 validateResponse({ 200: { nope: true } })
+// @ts-expect-error response map status codes must be 100-599
+validateResponse({ 600: typedSchema })
 // @ts-expect-error parse mode is restricted
 validateResponse(typedSchema, { parse: "xml" })
 // @ts-expect-error onError must be a function
 validateResponse(typedSchema, { onError: "nope" })
+// @ts-expect-error jsonSchemaByStatus requires a status map, not a single schema
+validateResponse(typedSchema, { jsonSchemaByStatus: { type: "object" } })
+// @ts-expect-error jsonSchemaByStatus rejects boolean JSON Schema values
+validateResponse(typedSchema, { jsonSchemaByStatus: true })
+// @ts-expect-error jsonSchemaByStatus rejects invalid status keys
+validateResponse(typedSchema, { jsonSchemaByStatus: { "6xx": true } })
+// @ts-expect-error jsonSchemaByStatus values must be JSON Schema values
+validateResponse(typedSchema, { jsonSchemaByStatus: { 200: "nope" } })
 
 const derivedMiddleware = derive(({ req }) => ({
   derivedUser: req.headers.get("x-user") ?? "anonymous",

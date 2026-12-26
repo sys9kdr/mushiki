@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, validateResponse, type Middleware, type StandardSchemaV1 } from "../index.ts"
+import {
+  createApp,
+  generateMcpTools,
+  generateOpenApi,
+  validateResponse,
+  withJsonSchema,
+  type Middleware,
+  type StandardSchemaV1,
+} from "../index.ts"
+import { getResponseValidationMeta } from "./route-meta.ts"
 import { testContext } from "../test/helpers.ts"
 
 function schema<T = unknown>(
@@ -505,5 +514,118 @@ describe("validateResponse", () => {
     const res = await app.request("/json-schema-only")
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ name: "alice" })
+  })
+
+  test("jsonSchemaByStatus explicitly normalizes status maps and boolean schemas", () => {
+    const objectSchema = { type: "object", properties: { name: { type: "string" } } }
+    const middleware = validateResponse(
+      { "2xx": userSchema, "4xx": userSchema, default: userSchema },
+      {
+        jsonSchemaByStatus: {
+          "2XX": objectSchema,
+          "4XX": true,
+          default: false,
+        },
+      },
+    )
+    const meta = getResponseValidationMeta(middleware)!
+    expect(meta.jsonSchema).toEqual({
+      "2xx": objectSchema,
+      "4xx": true,
+      default: false,
+    })
+
+    const upperDefault = validateResponse(
+      { default: userSchema },
+      { jsonSchemaByStatus: { DEFAULT: { type: "object" } } as any },
+    )
+    expect(getResponseValidationMeta(upperDefault)?.jsonSchema).toEqual({
+      default: { type: "object" },
+    })
+
+    const exactBoolean = validateResponse(
+      { 200: userSchema, 201: userSchema },
+      { jsonSchemaByStatus: { 200: true, 201: false } },
+    )
+    expect(getResponseValidationMeta(exactBoolean)?.jsonSchema).toEqual({
+      "200": true,
+      "201": false,
+    })
+  })
+
+  test("jsonSchemaByStatus overrides attached metadata while preserving other statuses", () => {
+    const attached = withJsonSchema(userSchema, { type: "string" })
+    const middleware = validateResponse(
+      { 200: attached, 201: attached },
+      { jsonSchemaByStatus: { 200: { type: "object" } } },
+    )
+    expect(getResponseValidationMeta(middleware)?.jsonSchema).toEqual({
+      "200": { type: "object" },
+      "201": { type: "string" },
+    })
+  })
+
+  test("legacy jsonSchema heuristic keeps single schemas with default metadata", () => {
+    const schemaWithDefault = { type: "string", default: "fallback" }
+    const middleware = validateResponse(
+      { 200: userSchema, "4xx": userSchema },
+      { jsonSchema: schemaWithDefault },
+    )
+    expect(getResponseValidationMeta(middleware)?.jsonSchema).toEqual({
+      "200": schemaWithDefault,
+      "4xx": schemaWithDefault,
+    })
+
+    const legacyMap = validateResponse(
+      { "2xx": userSchema },
+      { jsonSchema: { "2XX": true } },
+    )
+    expect(getResponseValidationMeta(legacyMap)?.jsonSchema).toEqual({ "2xx": true })
+  })
+
+  test("construction validates jsonSchemaByStatus maps strictly", () => {
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: null as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: [] as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: true as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: "nope" as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: {} as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: { abc: true } as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: { "6xx": true } as any })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: { 200: null as any } })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: { 200: [] as any } })).toThrow(TypeError)
+    expect(() => validateResponse(userSchema, { jsonSchemaByStatus: { 404: true } })).toThrow(TypeError)
+    expect(() =>
+      validateResponse(
+        { "2xx": userSchema },
+        { jsonSchemaByStatus: { "2xx": true, "2XX": false } as any },
+      ),
+    ).toThrow(TypeError)
+    expect(() =>
+      validateResponse(userSchema, {
+        jsonSchema: true,
+        jsonSchemaByStatus: { 200: true },
+      }),
+    ).toThrow(TypeError)
+  })
+
+  test("jsonSchemaByStatus metadata flows to OpenAPI and MCP output", () => {
+    const schemaJson = { type: "object", properties: { name: { type: "string" } } }
+    const app = createApp().get(
+      "/user",
+      validateResponse(
+        { 200: userSchema, "4xx": userSchema },
+        { jsonSchemaByStatus: { 200: schemaJson, "4XX": true } },
+      ),
+      () => Response.json({ name: "alice" }),
+    )
+    const doc = generateOpenApi(app)
+    expect(doc.paths["/user"]!.get!.responses["200"]).toMatchObject({
+      content: { "application/json": { schema: schemaJson } },
+    })
+    expect(doc.paths["/user"]!.get!.responses["4XX"]).toMatchObject({
+      content: { "application/json": { schema: true } },
+    })
+    const tools = generateMcpTools(app)
+    expect(tools[0]!.outputSchema).toEqual(schemaJson)
   })
 })

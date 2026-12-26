@@ -17,8 +17,18 @@ export type ResponseStatusClass =
   | `${"1" | "2" | "3" | "4" | "5"}${"x" | "X"}${"x" | "X"}`
   | "default"
 
+type ResponseStatusDigit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
+
+/** Exact HTTP response status codes (`100`-`599`) accepted at runtime. */
+type ResponseStatusCode =
+  `${"1" | "2" | "3" | "4" | "5"}${ResponseStatusDigit}${ResponseStatusDigit}` extends infer Status
+    ? Status extends `${infer Code extends number}`
+      ? Code
+      : never
+    : never
+
 /** Exact status code (e.g. `201`), status class (`"2xx"`), or `"default"`. */
-export type ResponseValidationSelector = number | ResponseStatusClass
+export type ResponseValidationSelector = ResponseStatusCode | ResponseStatusClass
 
 /**
  * Per-status response schemas. Lookup prefers an exact status code, then the
@@ -29,7 +39,11 @@ export type ResponseValidationMap = Partial<
   Record<ResponseValidationSelector, StandardSchemaV1>
 >
 
-/** Per-status JSON Schema documentation map for `validateResponse()`. */
+/**
+ * Per-status JSON Schema documentation map for `validateResponse()`. Prefer
+ * the explicit `jsonSchemaByStatus` option over `jsonSchema` so status maps
+ * are unambiguous at the type level.
+ */
 export type ResponseJsonSchemaMap = Partial<
   Record<ResponseValidationSelector, JsonSchema>
 >
@@ -37,7 +51,9 @@ export type ResponseJsonSchemaMap = Partial<
 /**
  * Documentation-only JSON Schema for `validateResponse()` responses: either a
  * single JSON Schema (applied to every runtime response status) or a status
- * selector map normalized case-insensitively alongside runtime schemas.
+ * selector map normalized case-insensitively alongside runtime schemas. The
+ * legacy union relies on runtime key-shape detection for maps; use
+ * `jsonSchemaByStatus` when passing a status map explicitly.
  */
 export type ValidateResponseJsonSchema = JsonSchema | ResponseJsonSchemaMap
 
@@ -70,11 +86,21 @@ export type ValidateResponseOptions = {
   /**
    * Optional JSON Schema describing the validated response body(s), used by
    * OpenAPI/MCP metadata generation. Accepts a single JSON Schema (applied to
-   * every runtime response status) or a status selector map normalized
-   * case-insensitively alongside the runtime schema map. Runtime validation
-   * remains Standard Schema V1 only.
+   * every runtime response status) or, for backward compatibility, a status
+   * selector map detected by key shape and normalized case-insensitively
+   * alongside the runtime schema map. Prefer `jsonSchemaByStatus` for status
+   * maps so keys are checked at the type level. Runtime validation remains
+   * Standard Schema V1 only.
    */
   jsonSchema?: ValidateResponseJsonSchema
+  /**
+   * Per-status JSON Schema documentation map keyed by exact status code,
+   * status class, or `"default"` (normalized case-insensitively alongside the
+   * runtime schema map). Unlike `jsonSchema`, this field is always treated as
+   * a status map; pass a single JSON Schema through `jsonSchema`. Cannot be
+   * combined with `jsonSchema`.
+   */
+  jsonSchemaByStatus?: ResponseJsonSchemaMap
 }
 
 const DEFAULT_MAX_SIZE = 1024 * 1024
@@ -118,11 +144,11 @@ export function validateResponse(
   schemaOrMap: StandardSchemaV1 | ResponseValidationMap,
   options: ValidateResponseOptions = {},
 ): Middleware {
-  if (options === null || typeof options !== "object" || Array.isArray(options)) {
+  if (!options || typeof options !== "object" || Array.isArray(options)) {
     throw new TypeError("bad options")
   }
   const maxSize = options.maxSize ?? DEFAULT_MAX_SIZE
-  if (typeof maxSize !== "number" || Number.isNaN(maxSize) || maxSize < 0) {
+  if (typeof maxSize !== "number" || !(maxSize >= 0)) {
     throw new TypeError("bad maxSize")
   }
   const parse = options.parse ?? "auto"
@@ -133,9 +159,25 @@ export function validateResponse(
   if (onError !== undefined && typeof onError !== "function") {
     throw new TypeError("bad onError")
   }
+  const byStatus = options.jsonSchemaByStatus
+  if (byStatus !== undefined) {
+    if (options.jsonSchema !== undefined) throw new TypeError("bad options")
+    if (
+      !byStatus ||
+      typeof byStatus !== "object" ||
+      Array.isArray(byStatus) ||
+      !Object.keys(byStatus).length
+    ) {
+      throw new TypeError("bad jsonSchemaByStatus")
+    }
+  }
 
   const { lookup, responses } = normalizeSchemas(schemaOrMap)
-  const jsonSchema = normalizeJsonSchemas(options.jsonSchema, responses)
+  const jsonSchema = normalizeJsonSchemas(
+    byStatus ?? options.jsonSchema,
+    responses,
+    byStatus !== undefined,
+  )
 
   const middleware = markSingleNext(function validateResponseMiddleware(ctx, next) {
     try {
@@ -169,7 +211,7 @@ type NormalizedSchemas = {
 function normalizeSchemas(
   schemaOrMap: StandardSchemaV1 | ResponseValidationMap,
 ): NormalizedSchemas {
-  if (schemaOrMap === null || typeof schemaOrMap !== "object" || Array.isArray(schemaOrMap)) {
+  if (!schemaOrMap || typeof schemaOrMap !== "object" || Array.isArray(schemaOrMap)) {
     throw new TypeError("bad schema")
   }
   if ("~standard" in schemaOrMap) {
@@ -184,7 +226,7 @@ function normalizeSchemas(
     }
   }
   const entries = Object.entries(schemaOrMap)
-  if (entries.length === 0) {
+  if (!entries.length) {
     throw new TypeError("empty status map")
   }
   const responses: Record<string, StandardSchemaV1> = {}
@@ -236,14 +278,16 @@ function mapAllResponseStatuses(
 function normalizeJsonSchemas(
   option: ValidateResponseJsonSchema | undefined,
   responses: Readonly<Record<string, StandardSchemaV1>>,
+  explicit = false,
 ): Readonly<Record<string, JsonSchema>> | undefined {
   const attached: Record<string, JsonSchema> = {}
   for (const [key, schema] of Object.entries(responses)) {
     const jsonSchema = getAttachedJsonSchema(schema)
     if (jsonSchema !== undefined) attached[key] = jsonSchema
   }
-  const hasAttached = Object.keys(attached).length > 0
-  if (option === undefined) return hasAttached ? attached : undefined
+  if (option === undefined) {
+    return Object.keys(attached).length ? attached : undefined
+  }
   if (typeof option === "boolean") return mapAllResponseStatuses(responses, option)
   if (!isJsonSchema(option)) {
     throw new TypeError("bad jsonSchema")
@@ -254,7 +298,7 @@ function normalizeJsonSchemas(
     !entries.length ||
     !entries.every(([key]) => JSON_SCHEMA_STATUS_KEY_RE.test(key))
   ) {
-    return mapAllResponseStatuses(responses, record as JsonSchema)
+    if (!explicit) return mapAllResponseStatuses(responses, record as JsonSchema)
   }
   const jsonSchema: Record<string, JsonSchema> = { ...attached }
   const seen: Record<string, boolean> = {}
@@ -288,8 +332,15 @@ function validateResponseValue(
   const status = res.status
   const schema = lookup(status)
   if (!schema) return res
-  if (ctx.req.method === "HEAD") return res
-  if (status === 101 || status === 204 || status === 205 || status === 304) return res
+  if (
+    ctx.req.method === "HEAD" ||
+    status === 101 ||
+    status === 204 ||
+    status === 205 ||
+    status === 304
+  ) {
+    return res
+  }
   const headers = res.headers
   if (hasUnsafeEncoding(headers)) return res
   if (status === 206 || headers.has("content-range")) return res
@@ -442,7 +493,7 @@ function finishResponse(
   hadBody: boolean,
   onError: ValidateResponseError | undefined,
 ): Response | Promise<Response> {
-  if (result === null || typeof result !== "object") {
+  if (!result || typeof result !== "object") {
     throw new TypeError("bad validate result")
   }
   const issues = (result as { issues?: unknown }).issues
@@ -517,10 +568,9 @@ function validationFailure(
 ): Response | Promise<Response> {
   if (onError) {
     const response = onError(issues, ctx, res, status)
-    if (response instanceof Promise) {
-      return response.then(assertOnErrorResponse)
-    }
-    return assertOnErrorResponse(response)
+    return response instanceof Promise
+      ? response.then(assertOnErrorResponse)
+      : assertOnErrorResponse(response)
   }
   return errorResponse(500, "Response validation failed", {
     code: "response_validation_failed",
@@ -704,8 +754,7 @@ function releaseReader(reader: BodyReader): void {
 }
 
 function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
-  if (chunks.length === 0) return EMPTY_BYTES
-  if (chunks.length === 1) return chunks[0]!
+  if (chunks.length < 2) return chunks[0] ?? EMPTY_BYTES
   const bytes = new Uint8Array(total)
   let offset = 0
   for (const chunk of chunks) {
@@ -734,13 +783,13 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 
 function hasUnsafeEncoding(headers: Headers): boolean {
   const encoding = headers.get("content-encoding")
-  if (encoding === null) return false
+  if (!encoding) return false
   const normalized = encoding.trim().toLowerCase()
-  return normalized !== "" && normalized !== "identity"
+  return !!normalized && normalized !== "identity"
 }
 
 function contentTypeEssence(value: string | null): string {
-  if (value === null) return ""
+  if (!value) return ""
   const semi = value.indexOf(";")
   return (semi === -1 ? value : value.slice(0, semi)).trim().toLowerCase()
 }
@@ -749,7 +798,7 @@ function resolveParseMode(
   parse: ValidateResponseParse,
   essence: string,
 ): "json" | "text" | undefined {
-  if (parse === "json" || parse === "text") return parse
+  if (parse !== "auto") return parse
   if (essence === "application/json" || essence.endsWith("+json")) return "json"
   if (essence === "" || essence.startsWith("text/")) return "text"
   return undefined
@@ -757,7 +806,7 @@ function resolveParseMode(
 
 function parseContentLength(headers: Headers): number | undefined {
   const raw = headers.get("content-length")
-  if (raw === null) return undefined
+  if (!raw) return undefined
   const trimmed = raw.trim()
   if (!CONTENT_LENGTH_RE.test(trimmed)) return undefined
   const value = Number(trimmed)
