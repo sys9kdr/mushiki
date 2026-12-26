@@ -432,9 +432,10 @@ export function finishRouteResponse(
   response: Response,
   ctx?: Context<any>,
   finalizers?: readonly FinalizeHandler<any>[],
+  initialState?: () => any,
 ): Response | Promise<Response> {
   if (finalizers !== undefined && finalizers.length > 0) {
-    const finalContext = ctx ?? fallbackContext(req, route)
+    const finalContext = ctx ?? fallbackContext(req, route, initialState)
     const finalized = runAppFinalizers(finalizers, finalContext, response)
     if (finalized instanceof Promise) {
       return finalized.then((res) =>
@@ -446,12 +447,16 @@ export function finishRouteResponse(
   return finishRouteResponseSync(req, runtime, route, epoch, response)
 }
 
-function fallbackContext(req: Request, route: string | undefined): Context<any> {
+function fallbackContext(
+  req: Request,
+  route: string | undefined,
+  initialState?: () => any,
+): Context<any> {
   const params = (req as Request & { params?: Record<string, string> }).params
   return {
     req,
     params: params ? { ...params } : {},
-    state: {},
+    state: initialState ? initialState() : {},
     route,
     signal: req.signal,
   } as unknown as Context<any>

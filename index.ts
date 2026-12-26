@@ -217,7 +217,13 @@ type MiddlewareEntry<State> = {
   fn: Middleware<State>
 }
 
-type RouteArgs<State> = [...Middleware<any>[], Handler<State> | StaticRouteValue]
+type MiddlewareState<M> = M extends Middleware<infer S> ? S : unknown
+type MergeMiddlewareStates<Ms extends readonly unknown[]> = Ms extends readonly [
+  infer Head,
+  ...infer Tail,
+]
+  ? MiddlewareState<Head> & MergeMiddlewareStates<Tail>
+  : unknown
 
 const defaultErrorHandler: ErrorHandler<any> = (error, _ctx) => {
   if (error instanceof HttpError) {
@@ -381,24 +387,39 @@ export class App<State = {}> {
     if (typeof initialState === "function") {
       this.initialState = initialState as () => State
     } else if (initialState !== undefined) {
-      this.initialState = () => ({ ...initialState })
+      const nested = Object.values(initialState as object).some(
+        (value) => value !== null && typeof value === "object",
+      )
+      if (nested) {
+        // Nested mutable values must not be shared between requests. Validate
+        // cloneability up front so requests never fail with DataCloneError.
+        try {
+          structuredClone(initialState)
+        } catch (error) {
+          throw new TypeError(
+            "initialState with nested values must be structured-cloneable; pass a factory instead",
+            { cause: error },
+          )
+        }
+        this.initialState = () => structuredClone(initialState) as State
+      } else {
+        // Flat primitive/function state can be copied safely with a shallow
+        // spread, keeping the common path allocation-cheap.
+        this.initialState = () => ({ ...initialState })
+      }
     } else {
       this.initialState = () => ({}) as State
     }
   }
 
   use(...middlewares: [Middleware<State>, ...Middleware<State>[]]): this
-  use<S extends object>(
-    ...middlewares: [Middleware<S>, ...Middleware<S>[]]
-  ): App<State & S>
+  use<Ms extends readonly [Middleware<any>, ...Middleware<any>[]]>(
+    ...middlewares: Ms
+  ): App<State & MergeMiddlewareStates<Ms>>
   use(
     scope: string,
-    ...middlewares: [Middleware<State>, ...Middleware<State>[]]
+    ...middlewares: [Middleware<any>, ...Middleware<any>[]]
   ): this
-  use<S extends object>(
-    scope: string,
-    ...middlewares: [Middleware<S>, ...Middleware<S>[]]
-  ): App<State & S>
   use(
     scope: string | Middleware<any>,
     ...middlewares: Middleware<any>[]
@@ -479,73 +500,185 @@ export class App<State = {}> {
     return this.finalize((_ctx, response) => withHeaders(response, patch))
   }
 
-  get(path: string, ...args: RouteArgs<State>): this
-  get<S extends object>(
+  get(path: string, handler: Handler<State> | StaticRouteValue): this
+  get<S1 extends object>(
     path: string,
-    ...args: [...Middleware<S>[], Handler<State & S>]
+    mw1: Middleware<S1>,
+    handler: Handler<State & S1> | StaticRouteValue,
+  ): this
+  get<S1 extends object, S2 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handler: Handler<State & S1 & S2> | StaticRouteValue,
+  ): this
+  get<S1 extends object, S2 extends object, S3 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
   ): this
   get(path: string, ...args: any[]): this {
     return this.add(["GET"], path, args)
   }
 
-  post(path: string, ...args: RouteArgs<State>): this
-  post<S extends object>(
+  post(path: string, handler: Handler<State> | StaticRouteValue): this
+  post<S1 extends object>(
     path: string,
-    ...args: [...Middleware<S>[], Handler<State & S>]
+    mw1: Middleware<S1>,
+    handler: Handler<State & S1> | StaticRouteValue,
+  ): this
+  post<S1 extends object, S2 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handler: Handler<State & S1 & S2> | StaticRouteValue,
+  ): this
+  post<S1 extends object, S2 extends object, S3 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
   ): this
   post(path: string, ...args: any[]): this {
     return this.add(["POST"], path, args)
   }
 
-  put(path: string, ...args: RouteArgs<State>): this
-  put<S extends object>(
+  put(path: string, handler: Handler<State> | StaticRouteValue): this
+  put<S1 extends object>(
     path: string,
-    ...args: [...Middleware<S>[], Handler<State & S>]
+    mw1: Middleware<S1>,
+    handler: Handler<State & S1> | StaticRouteValue,
+  ): this
+  put<S1 extends object, S2 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handler: Handler<State & S1 & S2> | StaticRouteValue,
+  ): this
+  put<S1 extends object, S2 extends object, S3 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
   ): this
   put(path: string, ...args: any[]): this {
     return this.add(["PUT"], path, args)
   }
 
-  patch(path: string, ...args: RouteArgs<State>): this
-  patch<S extends object>(
+  patch(path: string, handler: Handler<State> | StaticRouteValue): this
+  patch<S1 extends object>(
     path: string,
-    ...args: [...Middleware<S>[], Handler<State & S>]
+    mw1: Middleware<S1>,
+    handler: Handler<State & S1> | StaticRouteValue,
+  ): this
+  patch<S1 extends object, S2 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handler: Handler<State & S1 & S2> | StaticRouteValue,
+  ): this
+  patch<S1 extends object, S2 extends object, S3 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
   ): this
   patch(path: string, ...args: any[]): this {
     return this.add(["PATCH"], path, args)
   }
 
-  delete(path: string, ...args: RouteArgs<State>): this
-  delete<S extends object>(
+  delete(path: string, handler: Handler<State> | StaticRouteValue): this
+  delete<S1 extends object>(
     path: string,
-    ...args: [...Middleware<S>[], Handler<State & S>]
+    mw1: Middleware<S1>,
+    handler: Handler<State & S1> | StaticRouteValue,
+  ): this
+  delete<S1 extends object, S2 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handler: Handler<State & S1 & S2> | StaticRouteValue,
+  ): this
+  delete<S1 extends object, S2 extends object, S3 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
   ): this
   delete(path: string, ...args: any[]): this {
     return this.add(["DELETE"], path, args)
   }
 
-  head(path: string, ...args: RouteArgs<State>): this
-  head<S extends object>(
+  head(path: string, handler: Handler<State> | StaticRouteValue): this
+  head<S1 extends object>(
     path: string,
-    ...args: [...Middleware<S>[], Handler<State & S>]
+    mw1: Middleware<S1>,
+    handler: Handler<State & S1> | StaticRouteValue,
+  ): this
+  head<S1 extends object, S2 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handler: Handler<State & S1 & S2> | StaticRouteValue,
+  ): this
+  head<S1 extends object, S2 extends object, S3 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
   ): this
   head(path: string, ...args: any[]): this {
     return this.add(["HEAD"], path, args)
   }
 
-  options(path: string, ...args: RouteArgs<State>): this
-  options<S extends object>(
+  options(path: string, handler: Handler<State> | StaticRouteValue): this
+  options<S1 extends object>(
     path: string,
-    ...args: [...Middleware<S>[], Handler<State & S>]
+    mw1: Middleware<S1>,
+    handler: Handler<State & S1> | StaticRouteValue,
+  ): this
+  options<S1 extends object, S2 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handler: Handler<State & S1 & S2> | StaticRouteValue,
+  ): this
+  options<S1 extends object, S2 extends object, S3 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
   ): this
   options(path: string, ...args: any[]): this {
     return this.add(["OPTIONS"], path, args)
   }
 
-  all(path: string, ...args: RouteArgs<State>): this
-  all<S extends object>(
+  all(path: string, handler: Handler<State> | StaticRouteValue): this
+  all<S1 extends object>(
     path: string,
-    ...args: [...Middleware<S>[], Handler<State & S>]
+    mw1: Middleware<S1>,
+    handler: Handler<State & S1> | StaticRouteValue,
+  ): this
+  all<S1 extends object, S2 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    handler: Handler<State & S1 & S2> | StaticRouteValue,
+  ): this
+  all<S1 extends object, S2 extends object, S3 extends object>(
+    path: string,
+    mw1: Middleware<S1>,
+    mw2: Middleware<S2>,
+    mw3: Middleware<S3>,
+    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
   ): this
   all(path: string, ...args: any[]): this {
     return this.add([...ALL_METHODS], path, args)
@@ -864,6 +997,7 @@ export class App<State = {}> {
           lifecycle,
           false,
           combineFinalizers(appFinalizers, pathInfo.routeFinalizers),
+          this.initialState,
         )
       }
     }
@@ -898,6 +1032,7 @@ export class App<State = {}> {
       lifecycle,
       false,
       appFinalizers,
+      this.initialState,
     )
 
     const base: ServeConfigWithoutWebSocket = {
@@ -908,7 +1043,12 @@ export class App<State = {}> {
         const finalize = (res: Response) =>
           runAppFinalizers(
             appFinalizers,
-            makeDrainContext(new Request("http://localhost/"), undefined, undefined),
+            makeDrainContext(
+              new Request("http://localhost/"),
+              undefined,
+              undefined,
+              this.initialState,
+            ),
             res,
           )
         return response instanceof Promise ? response.then(finalize) : finalize(response)
@@ -982,7 +1122,7 @@ export class App<State = {}> {
       if (finalizers.length === 0) return response
       return runAppFinalizers(
         finalizers.slice(),
-        makeDrainContext(req, undefined, undefined),
+        makeDrainContext(req, undefined, undefined, this.initialState),
         response,
       )
     }
@@ -1149,16 +1289,6 @@ function compose<State>(
           throw new Error("next() called multiple times in the same middleware")
         }
         called = true
-        if (
-          c !== undefined &&
-          c !== ctx &&
-          c.req === ctx!.req &&
-          !("signal" in (c as any))
-        ) {
-          // `{ ...ctx }` cannot copy the lazy prototype signal accessor;
-          // materialize it on the copy so downstream sees ctx.signal.
-          ;(c as Context<State>).signal = ctx!.signal
-        }
         return inner(c ?? ctx)
       })
     }
@@ -1277,12 +1407,77 @@ async function runWithTimeout(
 
 const RESOLVED_SIGNAL = Symbol("mushiki.signal")
 
+// Own enumerable lazy accessors: reading or spreading a context materializes
+// the value, so `{ ...ctx }` keeps `signal` and `clientIp` (unlike prototype
+// getters), while contexts that never read/spread them stay allocation-free.
+function getContextSignal(this: RequestContext<any>): AbortSignal {
+  const existing = (this as any)[RESOLVED_SIGNAL] as AbortSignal | undefined
+  if (existing !== undefined) return existing
+  const signal = signalForContext(this as unknown as Context<any>)
+  ;(this as any)[RESOLVED_SIGNAL] = signal
+  return signal
+}
+
+function setContextSignal(this: RequestContext<any>, value: AbortSignal): void {
+  ;(this as any)[RESOLVED_SIGNAL] = value
+}
+
+function getContextClientIp(this: RequestContext<any>): string | undefined {
+  let value: string | undefined
+  const server = this.server
+  if (server !== undefined) {
+    try {
+      const info = server.requestIP(this.req)
+      if (info !== undefined && info !== null) {
+        const address = info.address
+        if (typeof address === "string" && address) value = address
+      }
+    } catch {
+      // A server-like object without a working requestIP (tests, adapters)
+      // must not break request handling; clientIp stays undefined.
+    }
+  }
+  Object.defineProperty(this, "clientIp", {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+  return value
+}
+
+function setContextClientIp(this: RequestContext<any>, value: string | undefined): void {
+  Object.defineProperty(this, "clientIp", {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+}
+
+const CONTEXT_ACCESSORS: PropertyDescriptorMap = {
+  signal: {
+    enumerable: true,
+    configurable: true,
+    get: getContextSignal,
+    set: setContextSignal,
+  },
+  clientIp: {
+    enumerable: true,
+    configurable: true,
+    get: getContextClientIp,
+    set: setContextClientIp,
+  },
+}
+
 class RequestContext<State> {
   req: Request
   params: Record<string, string>
   state: State
   route: string | undefined
   server: Bun.Server<any> | undefined
+  declare signal: AbortSignal
+  declare clientIp: string | undefined
 
   constructor(
     req: Request,
@@ -1300,57 +1495,7 @@ class RequestContext<State> {
     this.server = server
     ;(this as any)[LIFECYCLE_RUNTIME] = runtime
     ;(this as any)[LIFECYCLE_EPOCH] = epoch
-  }
-
-  // Lazy per-request signal: no AbortSignal composition or scope allocation
-  // unless a handler/middleware actually reads ctx.signal. Resolved signal is
-  // cached on a symbol so reading it never changes the object shape.
-  get signal(): AbortSignal {
-    const existing = (this as any)[RESOLVED_SIGNAL] as AbortSignal | undefined
-    if (existing !== undefined) return existing
-    const signal = signalForContext(this as unknown as Context<State>)
-    ;(this as any)[RESOLVED_SIGNAL] = signal
-    return signal
-  }
-
-  set signal(value: AbortSignal) {
-    ;(this as any)[RESOLVED_SIGNAL] = value
-  }
-
-  // One shared prototype accessor for every request. On first read/write,
-  // promote to an own enumerable data property (caches the resolved IP and
-  // matches the previous field/spread semantics once accessed).
-  get clientIp(): string | undefined {
-    let value: string | undefined
-    const server = this.server
-    if (server !== undefined) {
-      try {
-        const info = server.requestIP(this.req)
-        if (info !== undefined && info !== null) {
-          const address = info.address
-          if (typeof address === "string" && address) value = address
-        }
-      } catch {
-        // A server-like object without a working requestIP (tests, adapters)
-        // must not break request handling; clientIp stays undefined.
-      }
-    }
-    Object.defineProperty(this, "clientIp", {
-      value,
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    })
-    return value
-  }
-
-  set clientIp(value: string | undefined) {
-    Object.defineProperty(this, "clientIp", {
-      value,
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    })
+    Object.defineProperties(this, CONTEXT_ACCESSORS)
   }
 }
 
@@ -1391,13 +1536,14 @@ function makeDrainContext<State>(
   req: Request,
   server: Bun.Server<any> | undefined,
   route: string | undefined,
+  initialState?: () => State,
 ): Context<State> {
   const params = (req as Request & { params?: Record<string, string> }).params
   const drainParams = params ? { ...params } : {}
   return {
     req,
     params: drainParams,
-    state: {} as State,
+    state: initialState ? initialState() : ({} as State),
     route,
     server,
     signal: req.signal,
@@ -1410,6 +1556,7 @@ function wrapRoute<State>(
   lifecycle: LifecycleRuntime,
   allowDuringDrain = false,
   finalizers?: readonly FinalizeHandler<any>[],
+  initialState?: () => State,
 ): RouteHandler {
   const composed = handler as unknown as ComposedHandler
   if (finalizers === undefined || finalizers.length === 0) {
@@ -1439,7 +1586,7 @@ function wrapRoute<State>(
     if (lifecycle.rejecting() && !allowDuringDrain) {
       return runAppFinalizers(
         finalizers,
-        makeDrainContext(req, server, route),
+        makeDrainContext(req, server, route, initialState),
         drainResponse(),
       )
     }
@@ -1458,14 +1605,32 @@ function wrapRoute<State>(
     if (result instanceof Promise) {
       return result.then(
         (response) =>
-          finishRouteResponse(req, lifecycle, route, epoch, response, ctx, finalizers),
+          finishRouteResponse(
+            req,
+            lifecycle,
+            route,
+            epoch,
+            response,
+            ctx,
+            finalizers,
+            initialState,
+          ),
         (error) => {
           failRouteRequest(req, lifecycle, epoch, error)
           throw error
         },
       )
     }
-    return finishRouteResponse(req, lifecycle, route, epoch, result, ctx, finalizers)
+    return finishRouteResponse(
+      req,
+      lifecycle,
+      route,
+      epoch,
+      result,
+      ctx,
+      finalizers,
+      initialState,
+    )
   }
 }
 
@@ -1486,6 +1651,7 @@ function toRouteValue<State>(
       lifecycle,
       isAllowDuringDrain(handler),
       finalizers,
+      initialState,
     )
   }
   // Bun-native fast path: no middleware and no finalize hooks, Bun serves the
@@ -1499,7 +1665,59 @@ function toRouteValue<State>(
     lifecycle,
     false,
     finalizers,
+    initialState,
   )
+}
+
+const STATIC_RESPONSE_BODIES = new WeakMap<Response, Uint8Array | Blob>()
+
+/**
+ * Snapshot a static Response body once so each request gets a fresh Response
+ * without `clone()`/tee buffering. Buffered and file-backed bodies resolve
+ * synchronously via Bun.peek; a live streaming body cannot be replayed safely
+ * and is rejected.
+ */
+function staticResponseBody(snapshot: Response): Uint8Array | Blob {
+  const cached = STATIC_RESPONSE_BODIES.get(snapshot)
+  if (cached !== undefined) return cached
+  if (snapshot.body === null) {
+    const empty = new Uint8Array(0)
+    STATIC_RESPONSE_BODIES.set(snapshot, empty)
+    return empty
+  }
+  // Clone so the shared original (which Bun may still serve directly) is not
+  // consumed. Buffered/file-backed Responses resolve synchronously.
+  const blob = Bun.peek(snapshot.clone().blob())
+  if (!(blob instanceof Blob)) {
+    throw new Error(
+      "Static Response routes with streaming bodies cannot be wrapped by middleware/finalize; use a function handler instead",
+    )
+  }
+  const buffer = Bun.peek(blob.arrayBuffer())
+  if (buffer instanceof ArrayBuffer) {
+    const bytes = new Uint8Array(buffer)
+    STATIC_RESPONSE_BODIES.set(snapshot, bytes)
+    return bytes
+  }
+  STATIC_RESPONSE_BODIES.set(snapshot, blob)
+  return blob
+}
+
+function responseWithSnapshotBody(snapshot: Response, body: Uint8Array | Blob | null): Response {
+  const response = new Response(body, {
+    status: snapshot.status,
+    statusText: snapshot.statusText,
+    headers: snapshot.headers,
+  })
+  // Constructing from a Blob adds its type as content-type; keep the
+  // snapshot's original headers exactly.
+  if (!snapshot.headers.has("content-type")) response.headers.delete("content-type")
+  return response
+}
+
+function freshStaticResponse(snapshot: Response): Response {
+  if (snapshot.body === null) return responseWithSnapshotBody(snapshot, null)
+  return responseWithSnapshotBody(snapshot, staticResponseBody(snapshot))
 }
 
 // A static value as a per-request factory, so middleware still runs.
@@ -1507,7 +1725,8 @@ function toRouteValue<State>(
 function staticTerminal<State>(value: StaticRouteValue, route: string): Next<State> {
   if (value instanceof Response) {
     const snapshot = value
-    return () => snapshot.clone() as Response
+    const body = snapshot.body === null ? null : staticResponseBody(snapshot)
+    return () => responseWithSnapshotBody(snapshot, body)
   }
 
   if (value instanceof Blob) {
@@ -1782,6 +2001,17 @@ function matchRoute(
   return best
 }
 
+function setParam(params: Record<string, string>, name: string, value: string): void {
+  // defineProperty makes dangerous names such as "__proto__" own data
+  // properties instead of invoking Object.prototype setters.
+  Object.defineProperty(params, name, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+}
+
 function matchPattern(
   patternSegments: string[],
   pathSegments: string[],
@@ -1808,7 +2038,7 @@ function matchPattern(
       // matches exactly one non-empty segment.
       if (actual === "") return undefined
       const name = segment.slice(1)
-      if (name !== "") params[name] = decodeParam(actual)
+      if (name !== "") setParam(params, name, decodeParam(actual))
       kinds.push(1)
     } else {
       // Exact segments compare against the raw (percent-encoded) pathname,
@@ -1870,7 +2100,7 @@ function invokeRouteValue(
   pattern: string,
 ): Response | Promise<Response> {
   if (typeof value === "function") return value(req)
-  if (value instanceof Response) return value.clone() as Response
+  if (value instanceof Response) return freshStaticResponse(value)
   if (value instanceof Blob) return new Response(value as Bun.BunFile)
   if (isStaticDirRoute(value)) return serveStaticDirRoute(value, req, pattern)
   throw new Error("Static HTMLBundle routes are not supported by app.request()")
@@ -1886,8 +2116,36 @@ async function stripHeadBody(response: Response): Promise<Response> {
   if (!(response instanceof Response) || response.body === null) return response
   const headers = new Headers(response.headers)
   if (!headers.has("content-length")) {
-    const body = await response.clone().arrayBuffer()
-    headers.set("content-length", String(body.byteLength))
+    // Read only a synchronously available body. Buffered Responses finish in
+    // microtasks; a live stream stays pending, so cancel it and omit the
+    // length instead of hanging the HEAD request forever.
+    const reader = response.body.getReader()
+    let total = 0
+    let complete = false
+    try {
+      while (true) {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const timeout = new Promise<"timeout">((resolve) => {
+          timer = setTimeout(() => resolve("timeout"), 0)
+        })
+        const result = await Promise.race([reader.read(), timeout])
+        clearTimeout(timer!)
+        if (result === "timeout") break
+        if (result.done) {
+          complete = true
+          headers.set("content-length", String(total))
+          break
+        }
+        total += result.value.byteLength
+      }
+    } finally {
+      if (!complete) {
+        reader.cancel().catch(() => {})
+      }
+    }
+  } else {
+    // Body is discarded for HEAD; release streaming resources without reading.
+    response.body.cancel().catch(() => {})
   }
   return new Response(null, {
     status: response.status,

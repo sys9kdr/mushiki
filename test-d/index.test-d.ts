@@ -153,6 +153,20 @@ app.get("/bad-return", () => "bad")
 // @ts-expect-error use(scope) without middleware is an error
 app.use("/api")
 
+// Scoped middleware state must not leak into the app-wide state type.
+const scopedApp = createApp<{ count: number }>({ count: 0 }).use(
+  "/api",
+  authenticate(async () => ({ name: "scoped" })),
+)
+type _ScopedDoesNotWiden = Expect<Equal<typeof scopedApp, App<{ count: number }>>>
+scopedApp.get("/public", (ctx) => {
+  const count: number = ctx.state.count
+  void count
+  // @ts-expect-error scoped middleware state is not visible outside its scope
+  ctx.state.user
+  return new Response()
+})
+
 // Route methods chain and return the same App type.
 const chained = app.get("/chain-a", () => new Response()).post("/chain-b", () => new Response())
 type _ChainReturnsApp = Expect<Equal<typeof chained, typeof app>>
@@ -402,6 +416,19 @@ app.get("/route-widened", authenticate(async () => ({ id: 1 })), (ctx) => {
   const id: number | undefined = ctx.state.user?.id
   return new Response(`${count}:${id}`)
 })
+
+// Multiple route-level middleware state shapes compose in registration order.
+app.get(
+  "/route-composed",
+  authenticate(async () => ({ id: 1 })),
+  body(),
+  (ctx) => {
+    const count: number = ctx.state.count
+    const id: number | undefined = ctx.state.user?.id
+    void ctx.state.body
+    return new Response(`${count}:${id}`)
+  },
+)
 
 // body() and session() widen with their own state shapes.
 const withBody = app.use(body())

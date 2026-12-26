@@ -531,6 +531,19 @@ describe("static routes", () => {
     const app = createApp().use((ctx, next) => next(ctx)).get("/h", bundle)
     expect(() => app.toBun()).toThrow("HTMLBundle")
   })
+
+  test("streaming static Response with middleware is rejected instead of tee-buffering", () => {
+    const streaming = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("chunk"))
+          controller.close()
+        },
+      }),
+    )
+    const app = createApp().use((ctx, next) => next(ctx)).get("/s", streaming)
+    expect(() => app.toBun()).toThrow("streaming bodies")
+  })
 })
 
 describe("error context", () => {

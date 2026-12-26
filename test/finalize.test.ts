@@ -152,6 +152,21 @@ describe("app.finalize single exit", () => {
     }
   })
 
+  test("error-callback finalizers receive the initial state", async () => {
+    const seen: string[] = []
+    const app = createApp<{ requestId: string }>(() => ({ requestId: "seed" }))
+      .onError(() => new Response("handled", { status: 500 }))
+      .finalize((ctx, response) => {
+        seen.push(ctx.state.requestId)
+        return response
+      })
+      .get("/", () => new Response("ok"))
+    const config = app.toBun()
+    const res = await config.error(new Error("outside-route"))
+    expectStatus(res, 500)
+    expect(seen).toEqual(["seed"])
+  })
+
   test("can mutate in place, return a replacement, and runs finalizers in order", async () => {
     const order: string[] = []
     const app = createApp()

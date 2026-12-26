@@ -412,7 +412,7 @@ describe("apiKey", () => {
   })
 
   test("typed state widening works and scoped protection does not leak", async () => {
-    const app = createApp<{ count: number }>({ count: 1 })
+    const app = createApp<{ count: number; user?: ApiKeyUser }>({ count: 1 })
       .use("/api", apiKey({ key: "k" }))
       .get("/api/me", ({ state }) => {
         const user: ApiKeyUser | undefined = state.user

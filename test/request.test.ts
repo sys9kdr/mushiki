@@ -620,6 +620,32 @@ describe("app.request API", () => {
     await expectText(res, "")
   })
 
+  test("HEAD on a live stream resolves and cancels without buffering forever", async () => {
+    let cancelled = 0
+    const app = createApp().get(
+      "/live",
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("first"))
+            },
+            cancel() {
+              cancelled++
+            },
+          }),
+          { headers: { "x-live": "1" } },
+        ),
+    )
+    const res = await app.request("/live", { method: "HEAD" })
+    expectStatus(res, 200)
+    expect(res.headers.get("x-live")).toBe("1")
+    expect(res.headers.get("content-length")).toBeNull()
+    await expectText(res, "")
+    await Bun.sleep(0)
+    expect(cancelled).toBe(1)
+  })
+
   test("HEAD on the fallback is stripped too", async () => {
     const app = createApp().get("/", () => new Response("ok"))
     const res = await app.request("/missing", { method: "HEAD" })

@@ -937,6 +937,27 @@ test("initialState factory is called per request, not at createApp", async () =>
   expect(second).toEqual({ id: 2 });
 });
 
+test("initialState value deep-clones nested mutable values per request", async () => {
+  const app = createApp<{ nested: { n: number }; items: string[] }>({
+    nested: { n: 0 },
+    items: [],
+  })
+  app.get("/", (ctx) => {
+    ctx.state.nested.n++
+    ctx.state.items.push("x")
+    return Response.json(ctx.state)
+  })
+  const url = await start(app)
+  expect(await (await fetch(url)).json()).toEqual({ nested: { n: 1 }, items: ["x"] })
+  expect(await (await fetch(url)).json()).toEqual({ nested: { n: 1 }, items: ["x"] })
+})
+
+test("initialState with non-cloneable nested values rejects at createApp", () => {
+  expect(() =>
+    createApp<{ nested: { fn: () => void } }>({ nested: { fn: () => {} } }),
+  ).toThrow(TypeError)
+})
+
 test("state is fresh per request when no initialState is supplied", async () => {
   const app = createApp<{ hits?: number }>();
   app.use((ctx, next) => {

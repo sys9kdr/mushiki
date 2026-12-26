@@ -234,7 +234,7 @@ describe("jwt HS256 middleware", () => {
       "secret",
       { kid: "ignored-for-hs" },
     )
-    const app = createApp<{ count: number }>({ count: 2 })
+    const app = createApp<{ count: number; user?: JwtClaims }>({ count: 2 })
       .use("/api", jwt({ secret: "secret", now: clock.now }))
       .get("/api/me", ({ state }) => {
         const user: JwtClaims | undefined = state.user

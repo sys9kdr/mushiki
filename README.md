@@ -276,7 +276,7 @@ Type the app's state once and it flows to every handler:
 const app = createApp<{ user?: User }>()
 ```
 
-State starts empty per request unless you seed it: `createApp(initialState)` accepts a value (shallow-cloned per request) or a factory called per request. Middleware that provides state widens the app type when chained, so `createApp().use(logger()).get("/", ({ state }) => ...)` knows `state.requestId` is a `string`.
+State starts empty per request unless you seed it: `createApp(initialState)` accepts a value or a factory called per request. Flat values are copied with a shallow spread; nested mutable values are deep-cloned with `structuredClone` (non-cloneable nested values throw at creation, so use a factory for those). Unscoped and route-level middleware that provides state widens the app type when chained, so `createApp().use(logger()).get("/", ({ state }) => ...)` knows `state.requestId` is a `string`, and multiple route middleware contributions compose in registration order. Scoped `use("/api", mw)` applies at runtime but does not widen the app-wide state type, because its state exists only inside that path scope.
 
 Reserved state keys used by built-in middleware (pre-1.0): `requestId` and `trace` (`observe()`/`logger()`), `signal` (`timeout()`, kept for backwards compatibility with `ctx.signal`), `body` (`body()`/`validate()`), `cookies` (`cookie()`), `user` (`authenticate()`/`authorize()`/`basicAuth()`/`apiKey()`/`jwt()`), and `session` (`session()`). Avoid reusing these names for unrelated data.
 
