@@ -65,6 +65,7 @@ export type {
 import {
   combineRoutePrefixes,
   expandRoutePaths,
+  expandRouteRedirectPaths,
   getFinalizeHook,
   isAllowDuringDrain,
   isSingleNext,
@@ -130,7 +131,7 @@ export type ResponseHeadersPatch<State = {}> =
       response: Response,
     ) => HeaderPatch | Promise<HeaderPatch>)
 
-export type TrailingSlashMode = "strict" | "ignore"
+export type TrailingSlashMode = "strict" | "ignore" | "redirect"
 
 /** Raw Fetch-style handler accepted by `mount(prefix, handler)`. */
 export type FetchHandler = (
@@ -169,7 +170,11 @@ export type DuplicateRouteOption =
 
 /** Application-level options accepted by `createApp()`. */
 export type AppOptions<State = {}, Base extends string = string> = {
-  /** `"strict"` (default) keeps `/x` and `/x/` distinct; `"ignore"` matches both. */
+  /**
+   * `"strict"` (default) keeps `/x` and `/x/` distinct; `"ignore"` matches
+   * both; `"redirect"` matches both and 308-redirects non-canonical slash
+   * variants to the declared route path.
+   */
   trailingSlash?: TrailingSlashMode
   /** Alias for `trailingSlash`: `true` = strict, `false` = ignore. */
   strict?: boolean
@@ -2701,8 +2706,20 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
 
     for (const route of this.routes) {
       if (route.wsHandlers !== undefined) hasWsRoutes = true
-      const expandedPaths = expandRoutePaths(route.path, this.trailingSlashMode)
-      for (const path of expandedPaths) {
+      const redirectExpansion =
+        this.trailingSlashMode === "redirect"
+          ? expandRouteRedirectPaths(route.path)
+          : undefined
+      const expandedPaths =
+        redirectExpansion !== undefined
+          ? redirectExpansion.paths
+          : expandRoutePaths(route.path, this.trailingSlashMode)
+      for (let pathIndex = 0; pathIndex < expandedPaths.length; pathIndex++) {
+        const path = expandedPaths[pathIndex]!
+        const redirectTo =
+          redirectExpansion === undefined
+            ? undefined
+            : redirectExpansion.redirects.get(path)
         let pathInfo = info.get(path)
         if (!pathInfo) {
           const chain = routeMiddlewareChain(this.middlewares, path, rootPathnameOf)
@@ -2728,7 +2745,9 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
 
         const chain = [...pathInfo.chain, ...route.middlewares]
         const value = toRouteValue(
-          route.handler,
+          redirectTo === undefined
+            ? route.handler
+            : makeTrailingSlashRedirect(path, redirectTo),
           chain,
           handleError,
           this.initialState,
@@ -3098,10 +3117,11 @@ function resolveTrailingSlashMode(options?: AppOptions<any>): TrailingSlashMode 
   if (
     trailingSlash !== undefined &&
     trailingSlash !== "strict" &&
-    trailingSlash !== "ignore"
+    trailingSlash !== "ignore" &&
+    trailingSlash !== "redirect"
   ) {
     throw new TypeError(
-      `trailingSlash must be "strict" or "ignore" (got ${JSON.stringify(trailingSlash)})`,
+      `trailingSlash must be "strict", "ignore", or "redirect" (got ${JSON.stringify(trailingSlash)})`,
     )
   }
   if (options?.strict !== undefined) {
@@ -3468,6 +3488,47 @@ function rootPathnameOf(ctx: Context<any>): string {
   }
   ;(ctx as Record<symbol, string>)[PATHNAME] = pathname
   return pathname
+}
+
+function trailingSlashSuffix(path: string): string {
+  let index = path.length
+  while (index > 0 && path.charCodeAt(index - 1) === 47) index--
+  return path.slice(index)
+}
+
+function requestQuery(url: string): string {
+  const hash = url.indexOf("#")
+  const end = hash === -1 ? url.length : hash
+  const query = url.indexOf("?")
+  if (query === -1 || query > end) return ""
+  return url.slice(query, end)
+}
+
+/**
+ * Build the handler for a non-canonical slash variant in "redirect" mode.
+ * Redirects are permanent and method-preserving (308 for every method), keep
+ * the query string, and preserve the matched concrete path (including params
+ * and optional-expansion shapes) while toggling the declared trailing slash.
+ */
+function makeTrailingSlashRedirect<State>(
+  aliasPath: string,
+  canonicalPath: string,
+): Handler<State> {
+  const fromSuffix = trailingSlashSuffix(aliasPath)
+  const toSuffix = trailingSlashSuffix(canonicalPath)
+  const fromLength = fromSuffix.length
+  return (ctx) => {
+    let pathname = rootPathnameOf(ctx)
+    if (fromLength > 0) {
+      pathname = pathname.slice(0, pathname.length - fromLength) || "/"
+    }
+    if (toSuffix !== "") pathname += toSuffix
+    const query = requestQuery(ctx.req.url)
+    return new Response(null, {
+      status: 308,
+      headers: { location: query === "" ? pathname : pathname + query },
+    })
+  }
 }
 
 function isSafeRelativeUrlChar(code: number): boolean {

@@ -134,30 +134,20 @@ function buildOptionalPath(rawSegments: string[], mask: number): string {
   return parts.join("/")
 }
 
+type TrailingSlashOption = "strict" | "ignore" | "redirect"
+
 /**
- * Expand a route path at definition time:
+ * Expand optional whole-segment params (`:id?`) into all concrete patterns
+ * and validate the route path at definition time:
  * - rejects regex params (`:id{[0-9]+}`) unsupported by Bun's native router
- * - expands optional whole-segment params (`:id?`) into all concrete patterns
- *   (at most MAX_OPTIONAL_ROUTE_SEGMENTS, otherwise a clear TypeError)
- * - when `trailingSlash` is "ignore", registers both slash and non-slash forms
+ * - at most MAX_OPTIONAL_ROUTE_SEGMENTS optional segments
  *
  * Optional masks are emitted from the most inclusive to the least inclusive
  * combination so that an earlier optional parameter wins on an ambiguous
  * request (e.g. `/a/:x?/:y?` matching `/a/42` captures `x=42`, not `y=42`),
  * matching Bun's later-registration-wins rule for identical shapes.
  */
-export function expandRoutePaths(
-  path: string,
-  trailingSlash: "strict" | "ignore" = "strict",
-): string[] {
-  if (
-    trailingSlash === "strict" &&
-    !path.includes("?") &&
-    !path.includes("{") &&
-    !path.includes("}")
-  ) {
-    return [path]
-  }
+function expandOptionalRoutePaths(path: string): string[] {
   const rawSegments: string[] = path.split("/")
   let optionalCount = 0
   for (let i = 0; i < rawSegments.length; i++) {
@@ -182,27 +172,23 @@ export function expandRoutePaths(
       `route ${JSON.stringify(path)} has ${optionalCount} optional parameters; at most ${MAX_OPTIONAL_ROUTE_SEGMENTS} optional parameters are supported`,
     )
   }
+  if (optionalCount === 0) return [path]
 
-  let expanded: string[]
-  if (optionalCount === 0) {
-    expanded = [path]
-  } else {
-    const out: string[] = []
-    const seen = new Set<string>()
-    const total = 1 << optionalCount
-    for (let mask = total - 1; mask >= 0; mask--) {
-      let candidate = buildOptionalPath(rawSegments, mask)
-      if (candidate === "") candidate = "/"
-      if (!seen.has(candidate)) {
-        seen.add(candidate)
-        out.push(candidate)
-      }
+  const out: string[] = []
+  const seen = new Set<string>()
+  const total = 1 << optionalCount
+  for (let mask = total - 1; mask >= 0; mask--) {
+    let candidate = buildOptionalPath(rawSegments, mask)
+    if (candidate === "") candidate = "/"
+    if (!seen.has(candidate)) {
+      seen.add(candidate)
+      out.push(candidate)
     }
-    expanded = out
   }
+  return out
+}
 
-  if (trailingSlash !== "ignore") return expanded
-
+function addSlashVariants(expanded: readonly string[]): string[] {
   const withSlashVariants: string[] = []
   const seenVariants = new Set<string>()
   for (let i = 0; i < expanded.length; i++) {
@@ -226,4 +212,72 @@ export function expandRoutePaths(
     }
   }
   return withSlashVariants
+}
+
+/**
+ * Expand a route path at definition time:
+ * - rejects regex params (`:id{[0-9]+}`) unsupported by Bun's native router
+ * - expands optional whole-segment params (`:id?`) into all concrete patterns
+ *   (at most MAX_OPTIONAL_ROUTE_SEGMENTS, otherwise a clear TypeError)
+ * - when `trailingSlash` is "ignore" or "redirect", registers both slash and
+ *   non-slash forms
+ *
+ * Optional masks are emitted from the most inclusive to the least inclusive
+ * combination so that an earlier optional parameter wins on an ambiguous
+ * request (e.g. `/a/:x?/:y?` matching `/a/42` captures `x=42`, not `y=42`),
+ * matching Bun's later-registration-wins rule for identical shapes.
+ */
+export function expandRoutePaths(
+  path: string,
+  trailingSlash: TrailingSlashOption = "strict",
+): string[] {
+  if (
+    trailingSlash === "strict" &&
+    !path.includes("?") &&
+    !path.includes("{") &&
+    !path.includes("}")
+  ) {
+    return [path]
+  }
+  const expanded = expandOptionalRoutePaths(path)
+  if (trailingSlash === "strict") return expanded
+  return addSlashVariants(expanded)
+}
+
+export type RedirectRoutePaths = {
+  /** All concrete route table paths (canonical expansions and slash aliases). */
+  paths: string[]
+  /** Maps each non-canonical slash alias to the canonical expansion it redirects to. */
+  redirects: Map<string, string>
+}
+
+/**
+ * Expand a route path for "redirect" mode. The route table gets the same
+ * slash/non-slash variants as "ignore", and each alias records the declared
+ * canonical expansion (root "/" and trailing "/*" wildcards are unchanged).
+ */
+export function expandRouteRedirectPaths(path: string): RedirectRoutePaths {
+  const expanded = expandOptionalRoutePaths(path)
+  const paths: string[] = []
+  const redirects = new Map<string, string>()
+  const seen = new Set<string>()
+  const add = (variant: string, canonical?: string) => {
+    if (seen.has(variant)) return
+    seen.add(variant)
+    paths.push(variant)
+    if (canonical !== undefined) redirects.set(variant, canonical)
+  }
+  for (let i = 0; i < expanded.length; i++) {
+    const candidate = expanded[i]!
+    if (candidate === "/" || candidate.endsWith("/*")) {
+      add(candidate)
+    } else if (candidate.endsWith("/")) {
+      add(candidate.replace(/\/+$/, "") || "/", candidate)
+      add(candidate)
+    } else {
+      add(candidate)
+      add(candidate + "/", candidate)
+    }
+  }
+  return { paths, redirects }
 }

@@ -211,11 +211,14 @@ Trailing-slash matching defaults to `"strict"`, preserving Bun's native distinct
 
 ```ts
 const app = createApp({ trailingSlash: "ignore" })
-// or: createApp({ strict: false })
+// or: createApp({ trailingSlash: "redirect" })
+// or: createApp({ strict: false }) // alias for "ignore"
 // or: createApp({ count: 0 }, { trailingSlash: "ignore" })
 ```
 
 In `"ignore"` mode, each registered path also registers its slash/non-slash counterpart at compile time (for example `/users` and `/users/`, `/users/:id` and `/users/:id/`, and both forms of optional expansions). The expansion applies to `Bun.serve()` routes and `app.request()` alike, including `HEAD`/`OPTIONS`, `405`/`Allow`, scoped middleware, groups, and mounted routes. Root `/` is unchanged; trailing `/*` wildcards keep their existing "at least one segment" behavior (so `/files/*` still does not match `/files`). Passing conflicting `trailingSlash` and `strict` options throws `TypeError`.
+
+In `"redirect"` mode, routes match both forms like `"ignore"`, but requests to the non-canonical variant redirect to the declared canonical path. The canonical path is the route path after optional expansion and `basePath`/`group`/`mount` flattening: a route declared as `/users` redirects `/users/` to `/users`, while a route declared as `/users/` redirects `/users` to `/users/`; each optional-param expansion has its own canonical form (so `/users/:id?` redirects `/users/` to `/users` and `/users/42/` to `/users/42`). Redirects are permanent and method-preserving for every method (`308` with `Location`, preserving the query string), and keep the concrete matched path including dynamic params. Root `/` is unchanged, trailing `/*` wildcards keep their existing behavior without a slash redirect, and scoped/global/route middleware and response finalizers run normally on redirect responses. Auto `HEAD` mirrors the `GET` redirect, explicit `OPTIONS` redirects like any other registered method, and auto `OPTIONS`/`405`/`Allow` behavior matches `"ignore"`. `"redirect"` cannot be combined with the `strict` boolean alias (`strict: true` or `strict: false`) and conflicts throw `TypeError`.
 
 ## Duplicate route diagnostics
 

@@ -246,6 +246,11 @@ const routesOptionsApp = createApp<{ count: number }>(
   { trailingSlash: "ignore", duplicateRoutes: "error" },
 )
 const mode: TrailingSlashMode = "ignore"
+const redirectMode: TrailingSlashMode = "redirect"
+const redirectOptionsApp = createApp({ trailingSlash: redirectMode }).get(
+  "/redirected",
+  () => new Response("ok"),
+)
 const options: AppOptions<{ count: number }> = {
   trailingSlash: mode,
   strict: false,
@@ -308,9 +313,10 @@ type _MountedBasedRoutes = Expect<
 >
 void routesOptionsApp
 void optionsOnlyApp
+void redirectOptionsApp
 void diagnostics
 
-// @ts-expect-error trailingSlash accepts only strict or ignore
+// @ts-expect-error trailingSlash accepts only strict, ignore, or redirect
 const badTrailingSlash: AppOptions = { trailingSlash: "loose" }
 // @ts-expect-error basePath must be a string
 const badBasePath: AppOptions = { basePath: 123 }
