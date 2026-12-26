@@ -47,6 +47,7 @@ import {
   wrapTime,
   type ApiKeyUser,
   type App,
+  type AppOptions,
   type AuthState,
   type BasicAuthUser,
   type BodyVerify,
@@ -63,6 +64,7 @@ import {
   type CronParseOptions,
   type CronSchedule,
   type CsrfOptions,
+  type DuplicateRouteDiagnostic,
   type CsrfTokenOptions,
   type CsrfTokenSource,
   type ErrorEnvelope,
@@ -101,6 +103,7 @@ import {
   type TimingData,
   type TimingMetric,
   type TimingState,
+  type TrailingSlashMode,
   type ValidateOptions,
   type ValidationSource,
   type ValidationState,
@@ -197,6 +200,50 @@ inferredApp.get("/inferred", (ctx) => {
   const count: number = ctx.state.count
   return new Response(String(count))
 })
+
+// Route groups, mounts, basePath, and options preserve the app state type.
+const routesOptionsApp = createApp<{ count: number }>(
+  { count: 0 },
+  { trailingSlash: "ignore", duplicateRoutes: "error" },
+)
+const mode: TrailingSlashMode = "ignore"
+const options: AppOptions<{ count: number }> = {
+  trailingSlash: mode,
+  strict: false,
+  basePath: "/v1",
+  duplicateRoutes: (diagnostic: DuplicateRouteDiagnostic) => {
+    const path: string = diagnostic.path
+    void path
+  },
+}
+const optionsOnlyApp = createApp(options)
+const basePathApp = createApp<{ count: number }>({ basePath: "/v1" }).basePath("/v2")
+const groupedApp = basePathApp.group("/api", (group) => {
+  group.use((ctx, next) => next(ctx))
+  group.get("/users/:id?", (ctx) => {
+    const count: number = ctx.state.count
+    void count
+    return new Response(ctx.params.id ?? "none")
+  })
+  group.group("/admin", (admin) => {
+    admin.get("/stats", () => new Response("ok"))
+  })
+})
+const subApp = createApp().get("/ping", () => new Response("pong"))
+const mountedApp = groupedApp.route("/sub", subApp).mount("/sub2", subApp)
+const diagnostics: DuplicateRouteDiagnostic[] = mountedApp.diagnostics()
+void routesOptionsApp
+void optionsOnlyApp
+void diagnostics
+
+// @ts-expect-error trailingSlash accepts only strict or ignore
+const badTrailingSlash: AppOptions = { trailingSlash: "loose" }
+// @ts-expect-error basePath must be a string
+const badBasePath: AppOptions = { basePath: 123 }
+void badTrailingSlash
+void badBasePath
+// @ts-expect-error group callback receives an App
+createApp().group("/api", (group: string) => { void group })
 
 // Context params are a string record; values may be absent.
 app.get("/users/:id", (ctx) => {
