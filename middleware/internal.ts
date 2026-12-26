@@ -6,7 +6,7 @@ import type { Context, Middleware } from "./core.ts"
  * middleware can receive the downstream runner directly, skipping the
  * per-request single-call guard closure in `compose()`.
  */
-export const SINGLE_NEXT = Symbol.for("mushiki.singleNext")
+const SINGLE_NEXT = Symbol.for("mushiki.singleNext")
 
 export function markSingleNext(middleware: Middleware<any>): Middleware<any> {
   Object.defineProperty(middleware, SINGLE_NEXT, { value: true })
@@ -17,7 +17,7 @@ export function isSingleNext(middleware: Middleware<any>): boolean {
   return (middleware as any)[SINGLE_NEXT] === true
 }
 
-export const ALLOW_DURING_DRAIN = Symbol.for("mushiki.allowDuringDrain")
+const ALLOW_DURING_DRAIN = Symbol.for("mushiki.allowDuringDrain")
 
 export function markAllowDuringDrain<T extends Function>(fn: T): T {
   Object.defineProperty(fn, ALLOW_DURING_DRAIN, { value: true })
@@ -39,7 +39,7 @@ export type MiddlewareFinalizeHook = (
   response: Response,
 ) => Response | void
 
-export const FINALIZE_HOOK = Symbol.for("mushiki.finalizeHook")
+const FINALIZE_HOOK = Symbol.for("mushiki.finalizeHook")
 
 export function markFinalizeHook<T extends Middleware<any>>(
   middleware: T,
@@ -75,7 +75,7 @@ export function forkContext<State>(
 // --- Route definition helpers shared by index.ts and tiny.ts ---------------
 
 /** Maximum optional segments expanded into Bun routes per registration. */
-export const MAX_OPTIONAL_ROUTE_SEGMENTS = 4
+const MAX_OPTIONAL_ROUTE_SEGMENTS = 4
 
 /**
  * Normalize a route-group / mount / base-path prefix: must start with "/",
@@ -244,7 +244,7 @@ export function expandRoutePaths(
   return addSlashVariants(expanded)
 }
 
-export type RedirectRoutePaths = {
+type RedirectRoutePaths = {
   /** All concrete route table paths (canonical expansions and slash aliases). */
   paths: string[]
   /** Maps each non-canonical slash alias to the canonical expansion it redirects to. */
