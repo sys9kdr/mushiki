@@ -63,6 +63,8 @@ const MIDDLEWARE = [
   "llms",
   "client",
   "testing",
+  "validate-response",
+  "derive",
 ] as const
 
 const ENTRIES: Entry[] = [
@@ -79,7 +81,7 @@ const ENTRIES: Entry[] = [
 const BUDGETS: Record<string, Budget> = {
   tiny: { min: 15 * 1024, gzip: 5 * 1024 },
   "root-minimal": { min: 64 * 1024, gzip: 20 * 1024 },
-  "root-all": { min: 210 * 1024, gzip: 66 * 1024 },
+  "root-all": { min: 220 * 1024, gzip: 67 * 1024 },
   cors: { min: 3500, gzip: 1600 },
   helmet: { min: 7000, gzip: 2600 },
   body: { min: 13500, gzip: 5000 },
@@ -117,6 +119,8 @@ const BUDGETS: Record<string, Budget> = {
   llms: { min: 1500, gzip: 800 },
   client: { min: 9000, gzip: 3400 },
   testing: { min: 9500, gzip: 3500 },
+  "validate-response": { min: 12000, gzip: 4500 },
+  derive: { min: 2500, gzip: 1100 },
 }
 
 type Measurement = {

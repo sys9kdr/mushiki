@@ -3399,6 +3399,17 @@ export type {
   ValidationSource,
   ValidationState,
 } from "./middleware/validate.ts"
+export { validateResponse } from "./middleware/validate-response.ts"
+export type {
+  ResponseStatusClass,
+  ResponseValidationMap,
+  ResponseValidationSelector,
+  ValidateResponseError,
+  ValidateResponseOptions,
+  ValidateResponseParse,
+} from "./middleware/validate-response.ts"
+export { derive } from "./middleware/derive.ts"
+export type { DeriveCallback } from "./middleware/derive.ts"
 export type {
   Client,
   ClientBody,

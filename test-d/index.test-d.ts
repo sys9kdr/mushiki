@@ -22,6 +22,7 @@ import {
   cron,
   csrf,
   csrfToken,
+  derive,
   endTime,
   errorResponse,
   etag,
@@ -42,6 +43,7 @@ import {
   sse,
   startTime,
   validate,
+  validateResponse,
   verifyJwt,
   withHeaders,
   wrapTime,
@@ -64,6 +66,7 @@ import {
   type CronParseOptions,
   type CronSchedule,
   type CsrfOptions,
+  type DeriveCallback,
   type DuplicateRouteDiagnostic,
   type CsrfTokenOptions,
   type CsrfTokenSource,
@@ -95,6 +98,9 @@ import {
   type ProxyTarget,
   type RawBodyState,
   type ResponseHeadersPatch,
+  type ResponseStatusClass,
+  type ResponseValidationMap,
+  type ResponseValidationSelector,
   type ServeConfig,
   type ServerTimingOptions,
   type StandardSchemaV1,
@@ -105,6 +111,9 @@ import {
   type TimingState,
   type TrailingSlashMode,
   type ValidateOptions,
+  type ValidateResponseError,
+  type ValidateResponseOptions,
+  type ValidateResponseParse,
   type ValidationSource,
   type ValidationState,
   type WsData,
@@ -1116,6 +1125,82 @@ const badValidationState: ValidationState<typeof typedSchema, "input"> = { input
 void badValidationState
 // @ts-expect-error validate source must be a ValidationSource
 validate(typedSchema, { source: "form" })
+
+// --- response validation and derive ----------------------------------------
+
+const responseValidate = validateResponse(typedSchema)
+type _ResponseValidate = Expect<Equal<typeof responseValidate, Middleware<{}>>>
+const responseValidateOptions: ValidateResponseOptions = {
+  maxSize: 1024 * 1024,
+  parse: "json",
+  onError: (issues, ctx, response, status) => {
+    const first: string | undefined = issues[0]?.message
+    const method: string = ctx.req.method
+    const code: number = response.status
+    const exact: number = status
+    void first
+    void method
+    void code
+    void exact
+    return new Response(null, { status: 502 })
+  },
+}
+const responseParse: ValidateResponseParse = "auto"
+const responseStatusClass: ResponseStatusClass = "2xx"
+const responseSelector: ResponseValidationSelector = 201
+const responseMap: ResponseValidationMap = {
+  200: typedSchema,
+  "2xx": typedSchema,
+  default: typedSchema,
+}
+const responseValidateMap = validateResponse(responseMap, responseValidateOptions)
+void responseValidateMap
+void responseParse
+void responseStatusClass
+void responseSelector
+const responseError: ValidateResponseError = () => new Response(null, { status: 500 })
+void responseError
+
+createApp().get("/response-validated", validateResponse(typedSchema), () => Response.json({ name: "ok" }))
+
+// @ts-expect-error response schema must be a Standard Schema
+validateResponse({ 200: { nope: true } })
+// @ts-expect-error parse mode is restricted
+validateResponse(typedSchema, { parse: "xml" })
+// @ts-expect-error onError must be a function
+validateResponse(typedSchema, { onError: "nope" })
+
+const derivedMiddleware = derive(({ req }) => ({
+  derivedUser: req.headers.get("x-user") ?? "anonymous",
+  derivedCount: 1,
+}))
+type _DerivedMiddleware = Expect<
+  Equal<typeof derivedMiddleware, Middleware<{ derivedUser: string; derivedCount: number }>>
+>
+const derivedAsync = derive(async () => ({ asyncFlag: true }))
+type _DerivedAsync = Expect<Equal<typeof derivedAsync, Middleware<{ asyncFlag: boolean }>>>
+const deriveCallback: DeriveCallback<{ ok: boolean }> = () => ({ ok: true })
+void deriveCallback
+
+createApp()
+  .use(derivedMiddleware)
+  .get("/derived", (ctx) => {
+    const user: string = ctx.state.derivedUser
+    const count: number = ctx.state.derivedCount
+    void user
+    void count
+    return new Response()
+  })
+  .get("/derived-route", derivedAsync, (ctx) => {
+    const flag: boolean = ctx.state.asyncFlag
+    void flag
+    return new Response()
+  })
+
+// @ts-expect-error derive callback must return an object
+derive(() => null)
+// @ts-expect-error derive callback must return an object
+derive(() => "nope")
 
 // --- WebSocket endpoint contract -------------------------------------------
 
