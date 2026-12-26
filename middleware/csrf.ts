@@ -1,4 +1,4 @@
-import type { Context, Middleware } from "../index.ts"
+import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
 
@@ -126,7 +126,6 @@ export type CsrfOptions = {
   bodyField?: string | boolean
 }
 
-const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"])
 const DEFAULT_CSRF_HEADER = "x-csrf-token"
 const DEFAULT_CSRF_FORM_FIELD = "_csrf"
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
@@ -227,15 +226,7 @@ export function csrf(options: CsrfOptions = {}): Middleware {
 
   return markSingleNext((ctx, next) => {
     try {
-      const method = ctx.req.method
-      if (
-        method === "GET" ||
-        method === "HEAD" ||
-        method === "OPTIONS" ||
-        SAFE_METHODS.has(method.toUpperCase())
-      ) {
-        return next(ctx)
-      }
+      if (isSafeMethod(ctx.req.method)) return next(ctx)
       if (isAllowed(ctx.req, allowed, allowMissingOrigin, allowSameSite)) return next(ctx)
 
       const response = onForbidden(ctx)
@@ -287,40 +278,45 @@ function createTokenCsrf(
   // One accessor function shared by every request: no secret/token is
   // stored as a visible context property and cloning via spread keeps it.
   const configAccessor = () => config
+  const extract = compileTokenExtractor(config.source)
+  const verify = compileTokenVerifier(config)
+  const processToken = (
+    ctx: Context<any>,
+    next: Next<any>,
+  ): Response | Promise<Response> => {
+    const extracted = extract(ctx)
+    if (extracted instanceof Promise) {
+      return extracted.then((token) => {
+        if (token === undefined || !verify(ctx, token)) {
+          return forbiddenResponse(ctx, onForbidden)
+        }
+        ;(ctx as CsrfContext)[CSRF_CONFIG] = configAccessor
+        return next(ctx)
+      })
+    }
+    if (extracted === undefined || !verify(ctx, extracted)) {
+      return forbiddenResponse(ctx, onForbidden)
+    }
+    ;(ctx as CsrfContext)[CSRF_CONFIG] = configAccessor
+    return next(ctx)
+  }
+  const handleUnsafe =
+    mode === "both"
+      ? (ctx: Context<any>, next: Next<any>): Response | Promise<Response> => {
+          if (!isAllowed(ctx.req, allowed, allowMissingOrigin, allowSameSite)) {
+            return forbiddenResponse(ctx, onForbidden)
+          }
+          return processToken(ctx, next)
+        }
+      : processToken
 
   return markSingleNext((ctx, next) => {
     try {
-      const method = ctx.req.method
-      if (
-        method === "GET" ||
-        method === "HEAD" ||
-        method === "OPTIONS" ||
-        SAFE_METHODS.has(method.toUpperCase())
-      ) {
+      if (isSafeMethod(ctx.req.method)) {
         ;(ctx as CsrfContext)[CSRF_CONFIG] = configAccessor
         return next(ctx)
       }
-      if (
-        mode === "both" &&
-        !isAllowed(ctx.req, allowed, allowMissingOrigin, allowSameSite)
-      ) {
-        return forbiddenResponse(ctx, onForbidden)
-      }
-      const extracted = extractToken(ctx, config.source)
-      if (extracted instanceof Promise) {
-        return extracted.then((token) => {
-          if (token === undefined || !verifyToken(ctx, token, config)) {
-            return forbiddenResponse(ctx, onForbidden)
-          }
-          ;(ctx as CsrfContext)[CSRF_CONFIG] = configAccessor
-          return next(ctx)
-        })
-      }
-      if (extracted === undefined || !verifyToken(ctx, extracted, config)) {
-        return forbiddenResponse(ctx, onForbidden)
-      }
-      ;(ctx as CsrfContext)[CSRF_CONFIG] = configAccessor
-      return next(ctx)
+      return handleUnsafe(ctx, next)
     } catch (error) {
       return Promise.reject(error)
     }
@@ -351,7 +347,7 @@ function resolveSecrets(
   who: "csrf" | "csrfToken",
 ): string[] | undefined {
   if (secret !== undefined) {
-    const secrets = Array.isArray(secret) ? secret : [secret]
+    const secrets = Array.isArray(secret) ? [...secret] : [secret]
     if (secrets.length === 0) {
       throw new TypeError(`${who} secret must be a non-empty string or array of strings`)
     }
@@ -581,59 +577,108 @@ function readRawBodyToken(
   )
 }
 
-function extractToken(
+function readFormToken(
   ctx: Context<any>,
-  source: ResolvedTokenSource,
+  field: string,
 ): string | undefined | Promise<string | undefined> {
-  if (source.extractor !== undefined) {
-    const result = source.extractor(ctx)
-    if (result instanceof Promise) {
-      return result.then((value) => normalizeToken(value), () => undefined)
-    }
-    return normalizeToken(result)
-  }
-  if (source.header !== false) {
-    const header = normalizeToken(ctx.req.headers.get(source.header))
-    if (header !== undefined) return header
-  }
-  if (source.formField === false) return undefined
   const parsed = (ctx.state as { body?: unknown } | undefined)?.body
-  if (parsed !== undefined) {
-    return tokenFromParsedBody(parsed, source.formField)
-  }
-  const raw = readRawBodyToken(ctx.req, source.formField)
+  if (parsed !== undefined) return tokenFromParsedBody(parsed, field)
+  const raw = readRawBodyToken(ctx.req, field)
   return raw === undefined ? undefined : raw
 }
 
-function verifyToken(
-  ctx: Context<any>,
-  token: string,
-  config: ResolvedTokenConfig,
-): boolean {
-  if (token.length === 0) return false
-  const sessionId = resolveSessionId(config.sessionId, ctx)
-  const options: Bun.CSRFVerifyOptions = {}
-  if (config.maxAge !== undefined) options.maxAge = config.maxAge
-  if (config.encoding !== undefined) options.encoding = config.encoding
-  if (config.algorithm !== undefined) options.algorithm = config.algorithm
-  if (sessionId !== undefined) options.sessionId = sessionId
+function compileTokenExtractor(
+  source: ResolvedTokenSource,
+): (ctx: Context<any>) => string | undefined | Promise<string | undefined> {
+  const extractor = source.extractor
+  if (extractor !== undefined) {
+    return (ctx) => {
+      const result = extractor(ctx)
+      if (result instanceof Promise) {
+        return result.then((value) => normalizeToken(value), () => undefined)
+      }
+      return normalizeToken(result)
+    }
+  }
+  const header = source.header
+  const formField = source.formField
+  if (header !== false && formField !== false) {
+    return (ctx) => {
+      const headerToken = normalizeToken(ctx.req.headers.get(header))
+      if (headerToken !== undefined) return headerToken
+      return readFormToken(ctx, formField)
+    }
+  }
+  if (header !== false) {
+    return (ctx) => normalizeToken(ctx.req.headers.get(header))
+  }
+  if (formField !== false) {
+    return (ctx) => readFormToken(ctx, formField)
+  }
+  return () => undefined
+}
 
-  if (config.secrets === undefined) {
-    try {
-      return Bun.CSRF.verify(token, options)
-    } catch {
+function compileTokenVerifier(
+  config: ResolvedTokenConfig,
+): (ctx: Context<any>, token: string) => boolean {
+  const baseOptions: Bun.CSRFVerifyOptions = {}
+  if (config.maxAge !== undefined) baseOptions.maxAge = config.maxAge
+  if (config.encoding !== undefined) baseOptions.encoding = config.encoding
+  if (config.algorithm !== undefined) baseOptions.algorithm = config.algorithm
+  const constantSessionId = typeof config.sessionId === "string" ? config.sessionId : undefined
+  if (constantSessionId !== undefined) baseOptions.sessionId = constantSessionId
+  const sessionIdFn = typeof config.sessionId === "function" ? config.sessionId : undefined
+  // Bun.CSRF.verify does not mutate the options object, so templates can be
+  // reused across requests; only a dynamic sessionId needs a per-request copy.
+  const templates: Bun.CSRFVerifyOptions[] =
+    config.secrets === undefined
+      ? [baseOptions]
+      : config.secrets.map((secret) => ({ ...baseOptions, secret }))
+
+  const verifyWithTemplates = (token: string, sessionId: string | undefined): boolean => {
+    if (sessionId === undefined) {
+      for (const options of templates) {
+        try {
+          if (Bun.CSRF.verify(token, options)) return true
+        } catch {
+          return false
+        }
+      }
       return false
     }
-  }
-  for (const secret of config.secrets) {
-    options.secret = secret
-    try {
-      if (Bun.CSRF.verify(token, options)) return true
-    } catch {
-      return false
+    for (const options of templates) {
+      const verifyOptions: Bun.CSRFVerifyOptions = { ...options, sessionId }
+      try {
+        if (Bun.CSRF.verify(token, verifyOptions)) return true
+      } catch {
+        return false
+      }
     }
+    return false
   }
-  return false
+
+  return (ctx, token) => {
+    if (token.length === 0) return false
+    if (sessionIdFn === undefined) return verifyWithTemplates(token, undefined)
+    return verifyWithTemplates(token, resolveSessionId(sessionIdFn, ctx))
+  }
+}
+
+function isSafeMethod(method: string): boolean {
+  switch (method) {
+    case "GET":
+    case "HEAD":
+    case "OPTIONS":
+      return true
+  }
+  switch (method.toUpperCase()) {
+    case "GET":
+    case "HEAD":
+    case "OPTIONS":
+      return true
+    default:
+      return false
+  }
 }
 
 /**
@@ -702,7 +747,8 @@ export function csrfToken<State = any>(
   if (expiresIn !== undefined) generateOptions.expiresIn = expiresIn
   if (encoding !== undefined) generateOptions.encoding = encoding
   if (algorithm !== undefined) generateOptions.algorithm = algorithm
-  const resolvedSessionId = resolveSessionId(sessionId, ctx)
+  const resolvedSessionId =
+    typeof sessionId === "string" ? sessionId : resolveSessionId(sessionId, ctx)
   if (resolvedSessionId !== undefined) generateOptions.sessionId = resolvedSessionId
 
   return Bun.CSRF.generate(secrets?.[0], generateOptions)

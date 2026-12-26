@@ -162,6 +162,19 @@ describe("basicAuth", () => {
     expect(await customRes.text()).toBe("nope")
   })
 
+  test("snapshots static credentials at construction", async () => {
+    const credentials = { username: "alice", password: "s3cret" }
+    const mw = basicAuth(credentials)
+    credentials.username = "bob"
+    credentials.password = "changed"
+    expect(
+      (await mw(makeCtx({ authorization: basic("alice:s3cret") }), ok)).status,
+    ).toBe(200)
+    expect(
+      (await mw(makeCtx({ authorization: basic("bob:changed") }), ok)).status,
+    ).toBe(401)
+  })
+
   test("validates options and credentials at construction", () => {
     expect(() => basicAuth(null as any)).toThrow()
     expect(() => basicAuth({ username: "", password: "x" })).toThrow()
@@ -392,6 +405,30 @@ describe("apiKey", () => {
     expect(res.status).toBe(401)
     expect(res.headers.get("x-test")).toBe("yes")
     expect(await res.text()).toBe("custom")
+  })
+
+  test("snapshots options, extractor, and key lists at construction", async () => {
+    const keys = ["key-one"]
+    const options = {
+      key: keys as string[] | undefined,
+      verify: undefined as undefined | ((key: string) => { id: number } | null),
+      header: "x-api-key",
+    }
+    const keyMw = apiKey(options as any)
+    keys.push("key-two")
+    options.header = "x-other"
+    expect((await keyMw(makeCtx({ "x-api-key": "key-one" }), ok)).status).toBe(200)
+    expect((await keyMw(makeCtx({ "x-api-key": "key-two" }), ok)).status).toBe(401)
+    expect((await keyMw(makeCtx({ "x-other": "key-one" }), ok)).status).toBe(401)
+
+    const verifyOptions = {
+      verify: (key: string) => (key === "one" ? { id: 1 } : null),
+    }
+    const verifyMw = apiKey<{ id: number }>(verifyOptions as any)
+    verifyOptions.verify = () => ({ id: 2 })
+    const ctx = makeCtx({ "x-api-key": "one" })
+    const res = await verifyMw(ctx, async (c: any) => Response.json(c.state.user))
+    expect(await res.json()).toEqual({ id: 1 })
   })
 
   test("validates options at construction", () => {

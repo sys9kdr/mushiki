@@ -249,6 +249,36 @@ describe("csrf token mode", () => {
     ).toBe(200)
   })
 
+  test("snapshots secret arrays and supports constant string sessionId", async () => {
+    const secrets = [SECRET]
+    const app = createApp()
+      .use(csrf({ mode: "token", secret: secrets, sessionId: "fixed-session" }))
+      .get("/form", (ctx) => new Response(csrfToken(ctx)))
+      .post("/submit", () => new Response("ok"))
+    secrets[0] = OTHER_SECRET
+
+    const token = await formToken(app)
+    expect(Bun.CSRF.verify(token, { secret: SECRET, sessionId: "fixed-session" })).toBe(true)
+    expect(Bun.CSRF.verify(token, { secret: OTHER_SECRET, sessionId: "fixed-session" })).toBe(false)
+    expect(
+      (
+        await send(app, "/submit", {
+          method: "POST",
+          headers: { "x-csrf-token": token },
+        })
+      ).status,
+    ).toBe(200)
+    const unbound = Bun.CSRF.generate(SECRET)
+    expect(
+      (
+        await send(app, "/submit", {
+          method: "POST",
+          headers: { "x-csrf-token": unbound },
+        })
+      ).status,
+    ).toBe(403)
+  })
+
   test("tokens are bound to sessionId and cannot be replayed across sessions", async () => {
     const app = createApp<{ sid?: string }>()
       .use((ctx, next) => {

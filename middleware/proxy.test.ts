@@ -1043,6 +1043,44 @@ describe("proxyMiddleware", () => {
     )
   })
 
+  test("snapshots headers and forwarded options at construction", async () => {
+    await withUpstream(
+      (req) => Response.json({ headers: echoHeaders(req.headers) }),
+      async (up) => {
+        const headersConfig: Record<string, string> = { "x-from-object": "one" }
+        const forwardedConfig = { for: "203.0.113.9" }
+        const mw = proxyMiddleware({
+          target: up.baseUrl,
+          prefix: "/api",
+          headers: headersConfig,
+          forwarded: forwardedConfig,
+        })
+        headersConfig["x-from-object"] = "two"
+        forwardedConfig.for = "6.6.6.6"
+        const res = await runMiddleware(mw, {
+          req: new Request("http://public.example/api/echo"),
+        })
+        const json = (await res.response.json()) as { headers: Record<string, string> }
+        expect(json.headers["x-from-object"]).toBe("one")
+        expect(json.headers["x-forwarded-for"]).toBe("203.0.113.9")
+
+        const extra = new Headers()
+        extra.set("x-from-headers", "one")
+        const headersMw = proxyMiddleware({
+          target: up.baseUrl,
+          prefix: "/api",
+          headers: extra,
+        })
+        extra.set("x-from-headers", "two")
+        const res2 = await runMiddleware(headersMw, {
+          req: new Request("http://public.example/api/echo"),
+        })
+        const json2 = (await res2.response.json()) as { headers: Record<string, string> }
+        expect(json2.headers["x-from-headers"]).toBe("one")
+      },
+    )
+  })
+
   test("merges target query with request query", async () => {
     await withUpstream(
       (req) => new Response(new URL(req.url).search),

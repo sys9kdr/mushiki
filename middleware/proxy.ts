@@ -123,9 +123,26 @@ export type ProxyMiddlewareOptions = ProxyBaseOptions & {
 
 type AllowRule = (url: URL) => boolean
 
+type HeaderOp =
+  | { kind: "delete"; name: string }
+  | { kind: "set"; name: string; value: string }
+  | { kind: "append"; name: string; value: string }
+
+type PreparedHeaders = {
+  apply: (headers: Headers) => void
+  mayIntroduceHopByHop: boolean
+}
+
+type ForwardedApplier = (
+  headers: Headers,
+  request: Request,
+  ctx: Context<any> | undefined,
+) => void
+
 type NormalizedProxyOptions = {
   headers?: ProxyHeaders
-  forwarded: false | true | ProxyForwarded
+  preparedHeaders?: PreparedHeaders
+  forwarded: ForwardedApplier
   acceptEncoding: string
   acceptEncodingSet: boolean
   timeoutMs?: number
@@ -270,6 +287,7 @@ export function proxyMiddleware(options: ProxyMiddlewareOptions): Middleware {
   } else if (typeof targetInput !== "function") {
     throw new TypeError("proxyMiddleware target must be a URL or function")
   }
+  config.preparedHeaders = prepareHeaders(config.headers)
 
   return markSingleNext((ctx: Context<any>, next: Next<any>) => {
     if (methods !== undefined && !methods.has(ctx.req.method.toUpperCase())) {
@@ -325,9 +343,11 @@ async function executeProxy(
   }
 
   const body = spec.hasExplicitBody ? spec.body ?? null : sourceRequest?.body ?? null
+  const preparedHeaders = config.preparedHeaders ?? prepareHeaders(config.headers)
   const headers = buildRequestHeaders(
     sourceRequest?.headers,
     config,
+    preparedHeaders,
     requestForBuild,
     ctx,
     body !== null && body !== undefined,
@@ -500,7 +520,7 @@ function normalizeProxyOptions(
   who: string,
 ): NormalizedProxyOptions {
   const headers = options.headers
-  const forwarded = normalizeForwarded(options.forwarded)
+  const forwarded = compileForwarded(options.forwarded)
   const acceptEncodingSet = options.acceptEncoding !== undefined
   const acceptEncoding = options.acceptEncoding ?? "identity"
   if (
@@ -573,23 +593,69 @@ function normalizeStatus(status: unknown, who: string): number {
   return status
 }
 
-function normalizeForwarded(forwarded: unknown): false | true | ProxyForwarded {
-  if (forwarded === undefined || forwarded === false) return false
-  if (forwarded === true) return true
+function compileForwarded(forwarded: unknown): ForwardedApplier {
+  if (forwarded === undefined || forwarded === false) return () => {}
+  if (forwarded === true) {
+    return (headers, request, ctx) => {
+      let url: URL
+      try {
+        url = new URL(request.url)
+      } catch {
+        return
+      }
+      if (ctx?.clientIp !== undefined && ctx.clientIp !== "") {
+        setSafeHeader(headers, "x-forwarded-for", ctx.clientIp)
+      }
+      setSafeHeader(headers, "x-forwarded-host", url.host)
+      const proto =
+        ctx !== undefined
+          ? isSecure(ctx)
+            ? "https"
+            : "http"
+          : url.protocol === "https:"
+            ? "https"
+            : "http"
+      setSafeHeader(headers, "x-forwarded-proto", proto)
+    }
+  }
   if (forwarded === null || typeof forwarded !== "object") {
     throw new TypeError("proxy forwarded must be a boolean or object")
   }
   const source = forwarded as Record<string, unknown>
-  const result: ProxyForwarded = {}
+  const appliers: Array<(headers: Headers, ctx: Context<any> | undefined) => void> = []
   for (const key of ["for", "host", "proto"] as const) {
     const value = source[key]
     if (value === undefined) continue
     if (typeof value !== "string" && typeof value !== "function") {
       throw new TypeError(`proxy forwarded.${key} must be a string or function`)
     }
-    result[key] = value as ProxyForwardedValue
+    const header =
+      key === "for"
+        ? "x-forwarded-for"
+        : key === "host"
+          ? "x-forwarded-host"
+          : "x-forwarded-proto"
+    if (typeof value === "string") {
+      if (value === "") continue
+      appliers.push((headers) => setSafeHeader(headers, header, value))
+    } else {
+      appliers.push((headers, ctx) => {
+        const resolved: unknown = value(ctx as Context<any>)
+        if (resolved === undefined) return
+        if (typeof resolved !== "string") {
+          throw new TypeError("proxy forwarded value must resolve to a string or undefined")
+        }
+        if (resolved === "") return
+        setSafeHeader(headers, header, resolved)
+      })
+    }
   }
-  return result
+  if (appliers.length === 0) return () => {}
+  return (headers, _request, ctx) => {
+    for (let i = 0; i < appliers.length; i++) {
+      appliers[i]?.(headers, ctx)
+    }
+  }
 }
 
 function normalizeAllowlist(allowlist: unknown): AllowRule[] | undefined {
@@ -767,9 +833,68 @@ function matchesPrefix(url: string, prefix: string): boolean {
   return url.startsWith(prefix, start) && url.charCodeAt(start + prefixLength) === 47
 }
 
+function prepareHeaders(extra: ProxyHeaders | undefined): PreparedHeaders | undefined {
+  if (extra === undefined) return undefined
+  const ops: HeaderOp[] = []
+  if (extra instanceof Headers) {
+    addEntryOps(ops, [...extra.entries()])
+  } else if (Array.isArray(extra)) {
+    addEntryOps(ops, [...(extra as Iterable<[string, string]>)])
+  } else if (extra === null || typeof extra !== "object") {
+    throw new TypeError("proxy headers must be a Headers, array, or object")
+  } else {
+    for (const [name, value] of Object.entries(extra)) {
+      if (value === null || value === undefined) {
+        ops.push({ kind: "delete", name })
+      } else if (typeof value === "string") {
+        ops.push({ kind: "set", name, value })
+      } else {
+        throw new TypeError("proxy header object values must be strings, null, or undefined")
+      }
+    }
+  }
+  let mayIntroduceHopByHop = false
+  for (const op of ops) {
+    if (op.kind === "delete") continue
+    const lower = op.name.toLowerCase()
+    if (HOP_BY_HOP.has(lower) || lower.startsWith("proxy-")) {
+      mayIntroduceHopByHop = true
+      break
+    }
+  }
+  return {
+    mayIntroduceHopByHop,
+    apply(headers) {
+      for (let i = 0; i < ops.length; i++) {
+        const op = ops[i]
+        if (op === undefined) continue
+        if (op.kind === "delete") headers.delete(op.name)
+        else if (op.kind === "set") headers.set(op.name, op.value)
+        else headers.append(op.name, op.value)
+      }
+    },
+  }
+}
+
+function addEntryOps(ops: HeaderOp[], list: readonly (readonly [string, string])[]): void {
+  const seen = new Set<string>()
+  for (const entry of list) {
+    const name = entry[0]
+    const lower = name.toLowerCase()
+    if (!seen.has(lower)) {
+      seen.add(lower)
+      ops.push({ kind: "delete", name: lower })
+    }
+  }
+  for (const entry of list) {
+    ops.push({ kind: "append", name: entry[0], value: entry[1] })
+  }
+}
+
 function buildRequestHeaders(
   source: Headers | undefined,
   config: NormalizedProxyOptions,
+  preparedHeaders: PreparedHeaders | undefined,
   request: Request,
   ctx: Context<any> | undefined,
   hasBody: boolean,
@@ -786,103 +911,20 @@ function buildRequestHeaders(
     headers.delete("x-forwarded-proto")
     if (!hasBody || hasExplicitBody) headers.delete("content-length")
   }
-  mergeHeaders(headers, config.headers)
-  stripHopByHop(headers)
-  applyForwarded(headers, config.forwarded, request, ctx)
+  if (preparedHeaders !== undefined) {
+    preparedHeaders.apply(headers)
+    // The inbound headers were stripped above; only extra headers that can
+    // reintroduce hop-by-hop names (or nominate them via Connection) need the
+    // second pass.
+    if (preparedHeaders.mayIntroduceHopByHop) stripHopByHop(headers)
+  }
+  config.forwarded(headers, request, ctx)
   if (config.acceptEncodingSet) {
     headers.set("accept-encoding", config.acceptEncoding)
   } else if (!headers.has("accept-encoding")) {
     headers.set("accept-encoding", config.acceptEncoding)
   }
   return headers
-}
-
-function mergeHeaders(headers: Headers, extra: ProxyHeaders | undefined): void {
-  if (extra === undefined) return
-  if (extra instanceof Headers) {
-    applyHeaderEntries(headers, [...extra.entries()])
-    return
-  }
-  if (Array.isArray(extra)) {
-    applyHeaderEntries(headers, extra as Iterable<[string, string]>)
-    return
-  }
-  if (extra === null || typeof extra !== "object") {
-    throw new TypeError("proxy headers must be a Headers, array, or object")
-  }
-  for (const [name, value] of Object.entries(extra)) {
-    if (value === null || value === undefined) {
-      headers.delete(name)
-    } else if (typeof value === "string") {
-      headers.set(name, value)
-    } else {
-      throw new TypeError("proxy header object values must be strings, null, or undefined")
-    }
-  }
-}
-
-function applyHeaderEntries(headers: Headers, entries: Iterable<[string, string]>): void {
-  const list = [...entries]
-  const seen = new Set<string>()
-  for (const [name] of list) {
-    const lower = name.toLowerCase()
-    if (!seen.has(lower)) {
-      seen.add(lower)
-      headers.delete(lower)
-    }
-  }
-  for (const [name, value] of list) {
-    headers.append(name, value)
-  }
-}
-
-function applyForwarded(
-  headers: Headers,
-  forwarded: NormalizedProxyOptions["forwarded"],
-  request: Request,
-  ctx: Context<any> | undefined,
-): void {
-  if (forwarded === false) return
-  if (forwarded === true) {
-    let url: URL
-    try {
-      url = new URL(request.url)
-    } catch {
-      return
-    }
-    if (ctx?.clientIp !== undefined && ctx.clientIp !== "") {
-      setSafeHeader(headers, "x-forwarded-for", ctx.clientIp)
-    }
-    setSafeHeader(headers, "x-forwarded-host", url.host)
-    const proto = ctx !== undefined ? (isSecure(ctx) ? "https" : "http") : url.protocol === "https:" ? "https" : "http"
-    setSafeHeader(headers, "x-forwarded-proto", proto)
-    return
-  }
-  const forValue = resolveForwardedValue(forwarded.for, ctx)
-  if (forValue !== undefined && forValue !== "") {
-    setSafeHeader(headers, "x-forwarded-for", forValue)
-  }
-  const hostValue = resolveForwardedValue(forwarded.host, ctx)
-  if (hostValue !== undefined && hostValue !== "") {
-    setSafeHeader(headers, "x-forwarded-host", hostValue)
-  }
-  const protoValue = resolveForwardedValue(forwarded.proto, ctx)
-  if (protoValue !== undefined && protoValue !== "") {
-    setSafeHeader(headers, "x-forwarded-proto", protoValue)
-  }
-}
-
-function resolveForwardedValue(
-  value: ProxyForwardedValue | undefined,
-  ctx: Context<any> | undefined,
-): string | undefined {
-  if (value === undefined) return undefined
-  const resolved: unknown = typeof value === "function" ? value(ctx as Context<any>) : value
-  if (resolved === undefined) return undefined
-  if (typeof resolved !== "string") {
-    throw new TypeError("proxy forwarded value must resolve to a string or undefined")
-  }
-  return resolved
 }
 
 function setSafeHeader(headers: Headers, name: string, value: string): void {
