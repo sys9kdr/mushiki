@@ -459,6 +459,72 @@ describe("server exposure", () => {
 })
 
 describe("websocket", () => {
+  type WsClient = {
+    ws: WebSocket
+    opened: Promise<void>
+    nextMessage: () => Promise<string>
+    closed: () => Promise<{ code: number; reason: string }>
+  }
+
+  function openWs(url: string): WsClient {
+    const ws = new WebSocket(url)
+    const messages: string[] = []
+    const messageWaiters: Array<(message: string) => void> = []
+    const closeWaiters: Array<(info: { code: number; reason: string }) => void> = []
+    let closeInfo: { code: number; reason: string } | undefined
+    ws.onmessage = (event) => {
+      const message = String(event.data)
+      const waiter = messageWaiters.shift()
+      if (waiter) waiter(message)
+      else messages.push(message)
+    }
+    ws.onclose = (event) => {
+      closeInfo = { code: event.code, reason: event.reason }
+      for (const waiter of closeWaiters.splice(0)) waiter(closeInfo)
+    }
+    const opened = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("ws open timeout")), 3000)
+      ws.onopen = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      ws.onerror = () => {
+        clearTimeout(timer)
+        reject(new Error("ws open failed"))
+      }
+    })
+    const nextMessage = () => {
+      const queued = messages.shift()
+      if (queued !== undefined) return Promise.resolve(queued)
+      return new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("ws message timeout")), 3000)
+        messageWaiters.push((message) => {
+          clearTimeout(timer)
+          resolve(message)
+        })
+      })
+    }
+    const closed = () => {
+      if (closeInfo) return Promise.resolve(closeInfo)
+      return new Promise<{ code: number; reason: string }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("ws close timeout")), 3000)
+        closeWaiters.push((info) => {
+          clearTimeout(timer)
+          resolve(info)
+        })
+      })
+    }
+    return { ws, opened, nextMessage, closed }
+  }
+
+  async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error("condition timeout")
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  }
+
   test("toBun includes the handler and upgrade works", async () => {
     const app = createApp()
       .websocket({ message(ws, msg) { ws.send(`echo:${msg}`) } })
@@ -485,6 +551,383 @@ describe("websocket", () => {
     const handler = { message() {} } as unknown as Bun.WebSocketHandler<any>
     const app = createApp().ws(handler)
     expect(app.toBun().websocket).toBe(handler)
+  })
+
+  test("wsRoute upgrades with params, middleware state, data, and close callback", async () => {
+    const closed: Array<{
+      room?: string
+      user?: string
+      code: number
+      reason: string
+    }> = []
+    const app = createApp<{ user?: string }>()
+      .use((ctx, next) => {
+        ctx.state.user = "alice"
+        return next(ctx)
+      })
+      .wsRoute("/rooms/:room", {
+        data: (ctx) => ({
+          room: ctx.params.room ?? "",
+          user: ctx.state.user ?? "",
+        }),
+        open(ws) {
+          ws.send(
+            `open:${ws.data.route}:${ws.data.params.room}:${ws.data.data.room}:${ws.data.data.user}:${ws.data.state.user}`,
+          )
+        },
+        message(ws, message) {
+          ws.send(`echo:${ws.data.data.room}:${message}`)
+        },
+        close(ws, code, reason) {
+          closed.push({
+            room: ws.data.data.room,
+            user: ws.data.data.user,
+            code,
+            reason,
+          })
+        },
+      })
+    const base = await start(app)
+    const port = new URL(base).port
+    const client = openWs(`ws://localhost:${port}/rooms/general`)
+    await client.opened
+    expect(await client.nextMessage()).toBe(
+      "open:/rooms/:room:general:general:alice:alice",
+    )
+    client.ws.send("hi")
+    expect(await client.nextMessage()).toBe("echo:general:hi")
+    client.ws.close(1000, "bye")
+    const info = await client.closed()
+    expect(info.code).toBe(1000)
+    await waitUntil(() => closed.length === 1)
+    expect(closed[0]).toMatchObject({
+      room: "general",
+      user: "alice",
+      code: 1000,
+      reason: "bye",
+    })
+  })
+
+  test("ws(path, handlers) and websocket(path, handlers) register endpoints", async () => {
+    const app = createApp()
+      .ws("/a", {
+        message(ws, message) {
+          ws.send(`a:${message}`)
+        },
+      })
+      .websocket("/b", {
+        data: { tag: "static" },
+        message(ws, message) {
+          ws.send(`${ws.data.data.tag}:${message}`)
+        },
+      })
+    const base = await start(app)
+    const port = new URL(base).port
+    const a = openWs(`ws://localhost:${port}/a`)
+    await a.opened
+    a.ws.send("one")
+    expect(await a.nextMessage()).toBe("a:one")
+    a.ws.close()
+    const b = openWs(`ws://localhost:${port}/b`)
+    await b.opened
+    b.ws.send("two")
+    expect(await b.nextMessage()).toBe("static:two")
+    b.ws.close()
+  })
+
+  test("non-upgrade requests get 426 and failed in-process upgrades get 400", async () => {
+    const app = createApp()
+      .wsRoute("/ws", {
+        message(ws, message) {
+          ws.send(message)
+        },
+      })
+      .get("/ok", () => new Response("ok"))
+    const base = await start(app)
+    expect((await fetch(base + "/ok")).status).toBe(200)
+    expect((await fetch(base + "/missing")).status).toBe(404)
+    const res = await fetch(base + "/ws")
+    expect(res.status).toBe(426)
+    expect(res.headers.get("upgrade")).toBe("websocket")
+    expect(res.headers.get("connection")?.toLowerCase()).toBe("upgrade")
+    const inProcess = await app.request("/ws")
+    expect(inProcess.status).toBe(426)
+    const failedUpgrade = await app.request("/ws", {
+      headers: { upgrade: "websocket" },
+    })
+    expect(failedUpgrade.status).toBe(400)
+  })
+
+  test("route middleware can reject an upgrade before the handshake", async () => {
+    const app = createApp()
+      .wsRoute(
+        "/admin",
+        (ctx, next) => {
+          const token = new URL(ctx.req.url).searchParams.get("token")
+          if (token !== "secret") {
+            return new Response("unauthorized", { status: 401 })
+          }
+          return next(ctx)
+        },
+        {
+          message(ws, message) {
+            ws.send(`admin:${message}`)
+          },
+        },
+      )
+    const base = await start(app)
+    const port = new URL(base).port
+    const rejected = openWs(`ws://localhost:${port}/admin?token=no`)
+    await expect(rejected.opened).rejects.toThrow("ws open failed")
+    const accepted = openWs(`ws://localhost:${port}/admin?token=secret`)
+    await accepted.opened
+    accepted.ws.send("ok")
+    expect(await accepted.nextMessage()).toBe("admin:ok")
+    accepted.ws.close()
+    const deniedHttp = await app.request("/admin", {
+      headers: { upgrade: "websocket" },
+    })
+    expect(deniedHttp.status).toBe(401)
+    expect(await deniedHttp.text()).toBe("unauthorized")
+  })
+
+  test("ws route error hook isolates sync and async callback failures", async () => {
+    const errors: string[] = []
+    const app = createApp().wsRoute("/errors", {
+      message(ws, message) {
+        if (message === "sync") throw new Error("sync-boom")
+        if (message === "async") return Promise.reject(new Error("async-boom"))
+        ws.send(`ok:${message}`)
+      },
+      error(error, ws) {
+        const label = error instanceof Error ? error.message : String(error)
+        errors.push(`${label}:${ws.data.route}`)
+        ws.send(`error:${label}`)
+      },
+    })
+    const base = await start(app)
+    const port = new URL(base).port
+    const client = openWs(`ws://localhost:${port}/errors`)
+    await client.opened
+    client.ws.send("sync")
+    expect(await client.nextMessage()).toBe("error:sync-boom")
+    client.ws.send("async")
+    expect(await client.nextMessage()).toBe("error:async-boom")
+    client.ws.send("fine")
+    expect(await client.nextMessage()).toBe("ok:fine")
+    expect(errors).toEqual(["sync-boom:/errors", "async-boom:/errors"])
+    client.ws.close()
+  })
+
+  test("close callback failures are isolated and reported to the error hook", async () => {
+    const errors: string[] = []
+    const app = createApp().wsRoute("/close-errors", {
+      message(ws, message) {
+        ws.send(message)
+      },
+      close() {
+        throw new Error("close-boom")
+      },
+      error(error, ws) {
+        const label = error instanceof Error ? error.message : String(error)
+        errors.push(`${label}:${ws.data.route}`)
+      },
+    })
+    const base = await start(app)
+    const port = new URL(base).port
+    const first = openWs(`ws://localhost:${port}/close-errors`)
+    await first.opened
+    first.ws.close()
+    await first.closed()
+    await waitUntil(() => errors.length === 1)
+    expect(errors).toEqual(["close-boom:/close-errors"])
+    const second = openWs(`ws://localhost:${port}/close-errors`)
+    await second.opened
+    second.ws.send("still-alive")
+    expect(await second.nextMessage()).toBe("still-alive")
+    second.ws.close()
+  })
+
+  test("upgrade failures and composite drain/ping/pong dispatch work directly", async () => {
+    const calls: string[] = []
+    const app = createApp().wsRoute("/x", {
+      drain(ws) {
+        calls.push(`drain:${ws.data.route}`)
+      },
+      ping(ws) {
+        calls.push(`ping:${ws.data.route}`)
+      },
+      pong(ws) {
+        calls.push(`pong:${ws.data.route}`)
+      },
+    })
+    const cfg = app.toBun()
+    const routeHandler = cfg.routes["/x"].GET as (
+      req: Request,
+      server: any,
+    ) => Response | undefined | Promise<Response | undefined>
+    let capturedData: unknown
+    const upgradeServer = {
+      requestIP: () => undefined,
+      upgrade(_req: Request, options: { data: unknown }) {
+        capturedData = options.data
+        return true
+      },
+    }
+    expect(
+      await routeHandler(
+        new Request("http://x/x", { headers: { upgrade: "websocket" } }),
+        upgradeServer,
+      ),
+    ).toBeUndefined()
+    const failed = await routeHandler(
+      new Request("http://x/x", { headers: { upgrade: "websocket" } }),
+      { requestIP: () => undefined, upgrade: () => false },
+    )
+    expect(failed?.status).toBe(400)
+    const wsHandler = cfg.websocket as Bun.WebSocketHandler<any>
+    const fakeWs = { data: capturedData } as any
+    wsHandler.drain?.(fakeWs)
+    wsHandler.ping?.(fakeWs, new Uint8Array() as any)
+    wsHandler.pong?.(fakeWs, new Uint8Array() as any)
+    expect(calls).toEqual(["drain:/x", "ping:/x", "pong:/x"])
+  })
+
+  test("ws error hook failures are logged without crashing", async () => {
+    const logs: unknown[][] = []
+    const original = console.error
+    console.error = (...args: unknown[]) => {
+      logs.push(args)
+    }
+    try {
+      const app = createApp()
+        .wsRoute("/sync", {
+          message() {
+            throw new Error("boom")
+          },
+          error() {
+            throw new Error("hook-sync")
+          },
+        })
+        .wsRoute("/async", {
+          message() {
+            throw new Error("boom")
+          },
+          error() {
+            return Promise.reject(new Error("hook-async"))
+          },
+        })
+        .wsRoute("/none", {
+          message() {
+            throw new Error("boom")
+          },
+        })
+      const cfg = app.toBun()
+      const wsHandler = cfg.websocket as Bun.WebSocketHandler<any>
+      const dataFor = async (path: string) => {
+        let captured: unknown
+        const server = {
+          requestIP: () => undefined,
+          upgrade(_req: Request, options: { data: unknown }) {
+            captured = options.data
+            return true
+          },
+        }
+        await (cfg.routes[path].GET as any)(
+          new Request(`http://x${path}`, {
+            headers: { upgrade: "websocket" },
+          }),
+          server,
+        )
+        return captured
+      }
+      wsHandler.message({ data: await dataFor("/sync") } as any, "x")
+      wsHandler.message({ data: await dataFor("/async") } as any, "x")
+      wsHandler.message({ data: await dataFor("/none") } as any, "x")
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(logs).toHaveLength(3)
+      expect(
+        logs.some((entry) => String(entry[1]).includes("hook-sync")),
+      ).toBe(true)
+      expect(
+        logs.some((entry) => String(entry[1]).includes("hook-async")),
+      ).toBe(true)
+      expect(
+        logs.some((entry) =>
+          String(entry[0]).includes("WebSocket message handler failed"),
+        ),
+      ).toBe(true)
+    } finally {
+      console.error = original
+    }
+  })
+
+  test("global handler remains the fallback when ws routes coexist", async () => {
+    const app = createApp()
+      .websocket({
+        maxPayloadLength: 1024,
+        message(ws, message) {
+          ws.send(`global:${message}`)
+        },
+      })
+      .get("/manual", ({ req, server }) =>
+        server?.upgrade(req)
+          ? (undefined as unknown as Response)
+          : new Response("fail", { status: 400 }),
+      )
+      .wsRoute("/route", {
+        message(ws, message) {
+          ws.send(`route:${message}`)
+        },
+      })
+    const cfg = app.toBun()
+    expect((cfg.websocket as Bun.WebSocketHandler<any>).maxPayloadLength).toBe(1024)
+    const base = await start(app)
+    const port = new URL(base).port
+    const routeClient = openWs(`ws://localhost:${port}/route`)
+    await routeClient.opened
+    routeClient.ws.send("x")
+    expect(await routeClient.nextMessage()).toBe("route:x")
+    routeClient.ws.close()
+    const globalClient = openWs(`ws://localhost:${port}/manual`)
+    await globalClient.opened
+    globalClient.ws.send("y")
+    expect(await globalClient.nextMessage()).toBe("global:y")
+    globalClient.ws.close()
+  })
+
+  test("finalizers are skipped for successful upgrades but run for HTTP responses", async () => {
+    let finalized = 0
+    const app = createApp()
+      .finalize((_ctx, response) => {
+        finalized++
+        return response
+      })
+      .wsRoute("/ws", {
+        message(ws, message) {
+          ws.send(message)
+        },
+      })
+    const base = await start(app)
+    const port = new URL(base).port
+    const client = openWs(`ws://localhost:${port}/ws`)
+    await client.opened
+    client.ws.send("hello")
+    expect(await client.nextMessage()).toBe("hello")
+    client.ws.close()
+    expect(finalized).toBe(0)
+    expect((await fetch(base + "/ws")).status).toBe(426)
+    expect(finalized).toBe(1)
+  })
+
+  test("wsRoute validates its path, handlers, and callbacks", () => {
+    expect(() => createApp().wsRoute("no-slash", { message() {} })).toThrow(
+      'route path must start with "/"',
+    )
+    expect(() => createApp().wsRoute("/x", null as any)).toThrow("handlers object")
+    expect(() =>
+      createApp().wsRoute("/x", { message: "nope" } as any),
+    ).toThrow("message handler must be a function")
   })
 })
 
