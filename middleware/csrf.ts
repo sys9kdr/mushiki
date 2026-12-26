@@ -63,6 +63,12 @@ export type CsrfTokenOptions<State = any> = {
   encoding?: CsrfTokenEncoding
   /** HMAC algorithm. Default Bun's `"sha256"`. */
   algorithm?: CsrfTokenAlgorithm
+  /**
+   * When `sessionId` is configured but resolves to `undefined`, `null`, or
+   * `""`, refuse to generate a token instead of falling back to an unbound
+   * token. Set to `true` to explicitly opt back into the legacy fallback.
+   */
+  allowMissingSessionId?: boolean
 }
 
 export type CsrfOptions = {
@@ -101,6 +107,18 @@ export type CsrfOptions = {
   secret?: string | string[]
   /** Token mode session/principal binding. See `CsrfTokenOptions.sessionId`. */
   sessionId?: CsrfSessionId
+  /**
+   * When `sessionId` is configured but resolves to `undefined`, `null`, or
+   * `""`, reject verification (and `csrfToken()` generation) instead of
+   * falling back to unbound tokens. Set to `true` to opt out explicitly.
+   */
+  allowMissingSessionId?: boolean
+  /**
+   * Maximum bytes read from an unparsed form/multipart request body to find
+   * a token (default 16 KiB). Oversize bodies fail verification without
+   * buffering the whole body; a token in the header is still accepted.
+   */
+  tokenBodyLimit?: number
   /** Token mode generated-token lifetime in milliseconds. */
   expiresIn?: number
   /** Token mode maximum accepted token age in milliseconds. */
@@ -128,6 +146,8 @@ export type CsrfOptions = {
 
 const DEFAULT_CSRF_HEADER = "x-csrf-token"
 const DEFAULT_CSRF_FORM_FIELD = "_csrf"
+const DEFAULT_TOKEN_BODY_LIMIT = 16 * 1024
+const UTF8_DECODER = new TextDecoder()
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const ENCODINGS = new Set<CsrfTokenEncoding>(["base64", "base64url", "hex"])
 const ALGORITHMS = new Set<CsrfTokenAlgorithm>([
@@ -150,6 +170,8 @@ type ResolvedTokenSource = {
 type ResolvedTokenConfig = {
   secrets: string[] | undefined
   sessionId: CsrfSessionId | undefined
+  allowMissingSessionId: boolean
+  tokenBodyLimit: number
   expiresIn: number | undefined
   maxAge: number | undefined
   encoding: CsrfTokenEncoding | undefined
@@ -259,6 +281,10 @@ function createTokenCsrf(
   const config: ResolvedTokenConfig = {
     secrets: resolveSecrets(options.secret, "csrf"),
     sessionId: assertSessionId(options.sessionId, "csrf"),
+    allowMissingSessionId:
+      assertBooleanOption(options.allowMissingSessionId, "csrf allowMissingSessionId") ?? false,
+    tokenBodyLimit:
+      assertTokenBodyLimit(options.tokenBodyLimit) ?? DEFAULT_TOKEN_BODY_LIMIT,
     expiresIn:
       options.expiresIn === undefined
         ? undefined
@@ -278,7 +304,7 @@ function createTokenCsrf(
   // One accessor function shared by every request: no secret/token is
   // stored as a visible context property and cloning via spread keeps it.
   const configAccessor = () => config
-  const extract = compileTokenExtractor(config.source)
+  const extract = compileTokenExtractor(config.source, config.tokenBodyLimit)
   const verify = compileTokenVerifier(config)
   const processToken = (
     ctx: Context<any>,
@@ -380,6 +406,22 @@ function warnDefaultSecretOnce(): void {
 function assertDuration(value: unknown, label: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     throw new TypeError(`${label} must be a non-negative integer number of milliseconds`)
+  }
+  return value
+}
+
+function assertTokenBodyLimit(value: unknown): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError("csrf tokenBodyLimit must be a non-negative integer number of bytes")
+  }
+  return value
+}
+
+function assertBooleanOption(value: unknown, label: string): boolean | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "boolean") {
+    throw new TypeError(`${label} must be a boolean`)
   }
   return value
 }
@@ -534,10 +576,79 @@ function contentTypeEssence(req: Request): string {
   return (semi === -1 ? value : value.slice(0, semi)).trim().toLowerCase()
 }
 
+function cancelReader(reader: { cancel(): Promise<unknown> }): void {
+  try {
+    reader.cancel().catch(() => {})
+  } catch {
+    // The stream may already be errored or closed.
+  }
+}
+
+async function readBoundedBody(
+  stream: ReadableStream<Uint8Array>,
+  limit: number,
+): Promise<Uint8Array | null> {
+  let reader: ReturnType<typeof stream.getReader>
+  try {
+    reader = stream.getReader()
+  } catch {
+    return null
+  }
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const result = await reader.read()
+      if (result.done) break
+      const value = result.value
+      if (value === undefined) continue
+      total += value.byteLength
+      if (total > limit) {
+        cancelReader(reader)
+        return null
+      }
+      chunks.push(value)
+    }
+  } catch {
+    cancelReader(reader)
+    return null
+  }
+  if (chunks.length === 0) return new Uint8Array(0)
+  if (chunks.length === 1) return chunks[0]!
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return bytes
+}
+
+function replaceRequestWithBody(
+  ctx: Context<any>,
+  original: Request,
+  bytes: Uint8Array,
+): void {
+  let replacement: Request
+  try {
+    replacement = new Request(original.url, {
+      method: original.method,
+      headers: original.headers,
+      body: bytes.byteLength > 0 ? bytes : undefined,
+      signal: original.signal,
+    })
+  } catch {
+    return
+  }
+  ctx.req = replacement
+}
+
 function readRawBodyToken(
-  req: Request,
+  ctx: Context<any>,
   field: string,
+  limit: number,
 ): Promise<string | undefined> | undefined {
+  const req = ctx.req
   const essence = contentTypeEssence(req)
   if (
     essence !== "application/x-www-form-urlencoded" &&
@@ -545,33 +656,46 @@ function readRawBodyToken(
   ) {
     return undefined
   }
-  if (req.body === null || req.bodyUsed) return undefined
-  let clone: Request
-  try {
-    clone = req.clone() as Request
-  } catch {
-    return undefined
+  const rawLength = req.headers.get("content-length")
+  if (rawLength !== null) {
+    const declaredLength = Number(rawLength)
+    if (Number.isFinite(declaredLength) && declaredLength > limit) return undefined
   }
-  if (essence === "application/x-www-form-urlencoded") {
-    return clone.text().then(
-      (text) => {
+  if (req.bodyUsed) return undefined
+  const requestBody = req.body
+  if (requestBody === null) return undefined
+  const contentType = req.headers.get("content-type") ?? ""
+  return readBoundedBody(requestBody, limit).then(
+    (bytes) => {
+      if (bytes === null) return undefined
+      if (essence === "application/x-www-form-urlencoded") {
+        let token: string | undefined
         try {
-          const params = new URLSearchParams(text)
+          const params = new URLSearchParams(UTF8_DECODER.decode(bytes))
           const values = params.getAll(field)
-          if (values.length !== 1) return undefined
-          return normalizeToken(values[0])
+          if (values.length === 1) token = normalizeToken(values[0])
         } catch {
           return undefined
         }
-      },
-      () => undefined,
-    )
-  }
-  return clone.formData().then(
-    (form) => {
-      const values = form.getAll(field)
-      if (values.length !== 1) return undefined
-      return singleTokenValue(values[0])
+        if (token === undefined) return undefined
+        replaceRequestWithBody(ctx, req, bytes)
+        return token
+      }
+      return new Response(bytes, {
+        headers: { "content-type": contentType },
+      })
+        .formData()
+        .then(
+          (form) => {
+            const values = form.getAll(field)
+            if (values.length !== 1) return undefined
+            const token = singleTokenValue(values[0])
+            if (token === undefined) return undefined
+            replaceRequestWithBody(ctx, req, bytes)
+            return token
+          },
+          () => undefined,
+        )
     },
     () => undefined,
   )
@@ -580,15 +704,17 @@ function readRawBodyToken(
 function readFormToken(
   ctx: Context<any>,
   field: string,
+  limit: number,
 ): string | undefined | Promise<string | undefined> {
   const parsed = (ctx.state as { body?: unknown } | undefined)?.body
   if (parsed !== undefined) return tokenFromParsedBody(parsed, field)
-  const raw = readRawBodyToken(ctx.req, field)
+  const raw = readRawBodyToken(ctx, field, limit)
   return raw === undefined ? undefined : raw
 }
 
 function compileTokenExtractor(
   source: ResolvedTokenSource,
+  tokenBodyLimit: number,
 ): (ctx: Context<any>) => string | undefined | Promise<string | undefined> {
   const extractor = source.extractor
   if (extractor !== undefined) {
@@ -606,14 +732,14 @@ function compileTokenExtractor(
     return (ctx) => {
       const headerToken = normalizeToken(ctx.req.headers.get(header))
       if (headerToken !== undefined) return headerToken
-      return readFormToken(ctx, formField)
+      return readFormToken(ctx, formField, tokenBodyLimit)
     }
   }
   if (header !== false) {
     return (ctx) => normalizeToken(ctx.req.headers.get(header))
   }
   if (formField !== false) {
-    return (ctx) => readFormToken(ctx, formField)
+    return (ctx) => readFormToken(ctx, formField, tokenBodyLimit)
   }
   return () => undefined
 }
@@ -628,12 +754,14 @@ function compileTokenVerifier(
   const constantSessionId = typeof config.sessionId === "string" ? config.sessionId : undefined
   if (constantSessionId !== undefined) baseOptions.sessionId = constantSessionId
   const sessionIdFn = typeof config.sessionId === "function" ? config.sessionId : undefined
-  // Bun.CSRF.verify does not mutate the options object, so templates can be
-  // reused across requests; only a dynamic sessionId needs a per-request copy.
-  const templates: Bun.CSRFVerifyOptions[] =
+  const allowMissingSessionId = config.allowMissingSessionId
+  // Bun.CSRF.verify only reads the options object; freeze the shared
+  // templates so no call can mutate options reused across requests. Only a
+  // dynamic sessionId needs a per-request copy.
+  const templates: readonly Bun.CSRFVerifyOptions[] =
     config.secrets === undefined
-      ? [baseOptions]
-      : config.secrets.map((secret) => ({ ...baseOptions, secret }))
+      ? [Object.freeze(baseOptions)]
+      : config.secrets.map((secret) => Object.freeze({ ...baseOptions, secret }))
 
   const verifyWithTemplates = (token: string, sessionId: string | undefined): boolean => {
     if (sessionId === undefined) {
@@ -660,25 +788,14 @@ function compileTokenVerifier(
   return (ctx, token) => {
     if (token.length === 0) return false
     if (sessionIdFn === undefined) return verifyWithTemplates(token, undefined)
-    return verifyWithTemplates(token, resolveSessionId(sessionIdFn, ctx))
+    const sessionId = resolveSessionId(sessionIdFn, ctx)
+    if (sessionId === undefined && !allowMissingSessionId) return false
+    return verifyWithTemplates(token, sessionId)
   }
 }
 
 function isSafeMethod(method: string): boolean {
-  switch (method) {
-    case "GET":
-    case "HEAD":
-    case "OPTIONS":
-      return true
-  }
-  switch (method.toUpperCase()) {
-    case "GET":
-    case "HEAD":
-    case "OPTIONS":
-      return true
-    default:
-      return false
-  }
+  return method === "GET" || method === "HEAD" || method === "OPTIONS"
 }
 
 /**
@@ -724,6 +841,13 @@ export function csrfToken<State = any>(
     options?.sessionId !== undefined
       ? assertSessionId(options.sessionId, "csrfToken")
       : base?.sessionId
+  const allowMissingSessionId =
+    options?.allowMissingSessionId !== undefined
+      ? (assertBooleanOption(
+          options.allowMissingSessionId,
+          "csrfToken allowMissingSessionId",
+        ) ?? false)
+      : (base?.allowMissingSessionId ?? false)
 
   let expiresIn: number | undefined
   if (options?.expiresIn !== undefined) {
@@ -749,7 +873,14 @@ export function csrfToken<State = any>(
   if (algorithm !== undefined) generateOptions.algorithm = algorithm
   const resolvedSessionId =
     typeof sessionId === "string" ? sessionId : resolveSessionId(sessionId, ctx)
-  if (resolvedSessionId !== undefined) generateOptions.sessionId = resolvedSessionId
+  if (resolvedSessionId !== undefined) {
+    generateOptions.sessionId = resolvedSessionId
+  } else if (sessionId !== undefined && !allowMissingSessionId) {
+    throw new TypeError(
+      "csrfToken cannot generate a token: sessionId resolved to a missing value; " +
+        "set allowMissingSessionId: true to generate an unbound token",
+    )
+  }
 
   return Bun.CSRF.generate(secrets?.[0], generateOptions)
 }

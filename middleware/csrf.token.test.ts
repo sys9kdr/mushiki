@@ -331,7 +331,7 @@ describe("csrf token mode", () => {
       ).status,
     ).toBe(403)
 
-    const unbound = await (await send(app, "/form")).text()
+    const unbound = Bun.CSRF.generate(SECRET)
     expect(
       (
         await send(app, "/submit", {
@@ -339,7 +339,7 @@ describe("csrf token mode", () => {
           headers: { "x-csrf-token": unbound },
         })
       ).status,
-    ).toBe(200)
+    ).toBe(403)
     expect(
       (
         await send(app, "/submit", {
@@ -348,6 +348,12 @@ describe("csrf token mode", () => {
         })
       ).status,
     ).toBe(403)
+    expect(() =>
+      csrfToken(testContext({ state: {} }), {
+        secret: SECRET,
+        sessionId: (ctx) => (ctx.state as { sid?: string }).sid,
+      }),
+    ).toThrow(/sessionId/)
 
     const explicit = csrfToken(testContext({ state: { sid: "session-a" } }), {
       secret: SECRET,
