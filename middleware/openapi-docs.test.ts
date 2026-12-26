@@ -308,6 +308,130 @@ describe("openApiDocs plugin", () => {
     expect((await grouped.request("/api/openapi.json")).status).toBe(404)
   })
 
+  test("rejects expanded optional and trailing-slash route collisions atomically", async () => {
+    const optionalDocs = createApp()
+      .get("/docs/:x?", () => new Response("protected"))
+    expect(() => optionalDocs.plugin(openApiDocs())).toThrow(
+      /path "\/docs" collides with an existing route/,
+    )
+    expect(optionalDocs.inspect().map((route) => route.path)).toEqual(["/docs/:x?"])
+    expect((await optionalDocs.request("/docs")).status).toBe(200)
+    expect((await optionalDocs.request("/openapi.json")).status).toBe(404)
+
+    const optionalJson = createApp()
+      .get("/openapi.json/:x?", () => new Response("protected"))
+    expect(() => optionalJson.plugin(openApiDocs())).toThrow(
+      /jsonPath "\/openapi.json" collides with an existing route/,
+    )
+    expect(optionalJson.inspect().map((route) => route.path)).toEqual([
+      "/openapi.json/:x?",
+    ])
+    expect((await optionalJson.request("/openapi.json")).status).toBe(200)
+    expect((await optionalJson.request("/docs")).status).toBe(404)
+
+    for (const trailingSlash of ["ignore", "redirect"] as const) {
+      const slashJson = createApp({ trailingSlash })
+        .get("/openapi.json/", () => new Response("protected"))
+      expect(() => slashJson.plugin(openApiDocs())).toThrow(
+        /jsonPath "\/openapi.json" collides with an existing route/,
+      )
+      expect(slashJson.inspect().map((route) => route.path)).toEqual([
+        "/openapi.json/",
+      ])
+      expect((await slashJson.request("/openapi.json/")).status).toBe(200)
+      expect((await slashJson.request("/docs")).status).toBe(404)
+
+      const slashDocs = createApp({ trailingSlash })
+        .get("/docs/", () => new Response("protected"))
+      expect(() => slashDocs.plugin(openApiDocs())).toThrow(
+        /path "\/docs" collides with an existing route/,
+      )
+      expect(slashDocs.inspect().map((route) => route.path)).toEqual(["/docs/"])
+      expect((await slashDocs.request("/docs/")).status).toBe(200)
+      expect((await slashDocs.request("/openapi.json")).status).toBe(404)
+    }
+  })
+
+  test("does not treat routes outside the active basePath or group as collisions", async () => {
+    const baseApp = createApp()
+      .get("/docs", () => new Response("existing"))
+      .get("/openapi.json", () => new Response("existing json"))
+      .basePath("/api")
+      .plugin(openApiDocs())
+
+    expect(await (await baseApp.request("/docs")).text()).toBe("existing")
+    expect(await (await baseApp.request("/openapi.json")).text()).toBe("existing json")
+    expect((await baseApp.request("/api/docs")).status).toBe(200)
+    expect((await baseApp.request("/api/openapi.json")).status).toBe(200)
+    expect(baseApp.inspect().map((route) => route.path)).toEqual([
+      "/docs",
+      "/openapi.json",
+      "/api/openapi.json",
+      "/api/docs",
+    ])
+
+    const grouped = createApp().get("/docs", () => new Response("existing"))
+    grouped.group("/api", (group) => {
+      group.plugin(openApiDocs())
+    })
+    expect(await (await grouped.request("/docs")).text()).toBe("existing")
+    expect((await grouped.request("/api/docs")).status).toBe(200)
+    expect((await grouped.request("/api/openapi.json")).status).toBe(200)
+    expect(grouped.inspect().map((route) => route.path)).toEqual([
+      "/docs",
+      "/api/openapi.json",
+      "/api/docs",
+    ])
+  })
+
+  test("uses the cheap app revision token and falls back for custom inspect providers", async () => {
+    const app = createApp()
+      .get("/a", () => Response.json({ a: true }))
+      .plugin(openApiDocs())
+    let inspectCalls = 0
+    const originalInspect = app.inspect.bind(app)
+    app.inspect = () => {
+      inspectCalls++
+      return originalInspect()
+    }
+
+    expect((await send(app, "/openapi.json")).status).toBe(200)
+    expect(inspectCalls).toBe(1)
+    expect((await send(app, "/docs")).status).toBe(200)
+    expect((await send(app, "/openapi.json")).status).toBe(200)
+    expect(inspectCalls).toBe(1)
+
+    app.get("/b", () => Response.json({ b: true }))
+    const afterRoute = (await (await send(app, "/openapi.json")).json()) as OpenApiDocument
+    expect(afterRoute.paths["/b"]).toBeDefined()
+    expect(inspectCalls).toBe(2)
+
+    app.describe("/a", { summary: "Updated" })
+    const afterMeta = (await (await send(app, "/openapi.json")).json()) as OpenApiDocument
+    expect(afterMeta.paths["/a"]?.get?.summary).toBe("Updated")
+    expect(inspectCalls).toBe(3)
+
+    const inner = createApp().get("/a", () => Response.json({ a: true }))
+    const custom = {
+      inspect: () => Array.from(inner.inspect()),
+      get: (path: string, handler: any) => {
+        inner.get(path, handler)
+        return custom
+      },
+      describe: (path: string, meta: any) => {
+        inner.describe(path, meta)
+        return custom
+      },
+      request: (input: string | Request, init?: RequestInit) => inner.request(input, init),
+    }
+    openApiDocs()(custom as any)
+    const customFirst = (await (await custom.request("/openapi.json")).json()) as OpenApiDocument
+    expect(customFirst.paths["/a"]?.get).toBeDefined()
+    inner.get("/b", () => Response.json({ b: true }))
+    const customDoc = (await (await custom.request("/openapi.json")).json()) as OpenApiDocument
+    expect(customDoc.paths["/b"]).toBeDefined()
+  })
+
   test("rejects invalid options and route collisions clearly", () => {
     expect(() => openApiDocs(null as any)).toThrow(/options must be an object/)
     expect(() => openApiDocs([] as any)).toThrow(/options must be an object/)

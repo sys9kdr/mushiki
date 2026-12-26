@@ -89,6 +89,8 @@ type _DescribeReturnsApp = Expect<Equal<typeof chained, typeof app>>
 
 const inspected: RouteInspection[] = app.inspect()
 const aliased: RouteInspection[] = app.routesMeta()
+const inspectionRevision: string = app.inspectRevision()
+void inspectionRevision
 type _InspectHasPath = Expect<Equal<RouteInspection["path"], string>>
 void inspected
 void aliased

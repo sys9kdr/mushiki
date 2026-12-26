@@ -4,18 +4,23 @@ import type {
   RouteOperationMeta,
 } from "./route-meta.ts"
 import { resolveOperationMeta } from "./route-meta.ts"
-import type { ResponseValidationSchemaEntry, ValidationBuckets } from "./openapi-shared.ts"
+import type {
+  PathParamInfo,
+  ResponseValidationSchemaEntry,
+  ValidationBuckets,
+} from "./openapi-shared.ts"
 import {
   FALLBACK_OBJECT_SCHEMA,
   collectResponseValidationSchemas,
   indexValidations,
   mergeValidationProperties,
   operationIdFor,
-  pathParamNames,
+  pathParamDetails,
   resolveRequestBody,
   resolveResponseSchema,
   schemaProperties,
   toJsonSchema,
+  validationJsonSchema,
 } from "./openapi-shared.ts"
 
 export type InspectableApp = {
@@ -62,6 +67,15 @@ function uniqueToolName(name: string, seen: Set<string>): string {
   return unique
 }
 
+function setOwn(target: Record<string, JsonSchema>, key: string, value: JsonSchema): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 function mergeProperties(
   target: Record<string, JsonSchema>,
   required: Set<string>,
@@ -70,7 +84,7 @@ function mergeProperties(
   const extracted = schemaProperties(schema)
   const names = Object.keys(extracted.properties)
   for (const name of names) {
-    target[name] = extracted.properties[name]!
+    setOwn(target, name, extracted.properties[name]!)
     if (extracted.required.includes(name)) required.add(name)
   }
   return names.length === 0
@@ -78,30 +92,34 @@ function mergeProperties(
 
 function buildInputSchema(
   meta: RouteOperationMeta | undefined,
-  pathParams: readonly string[],
+  pathParams: readonly PathParamInfo[],
   indexed: ValidationBuckets,
 ): McpTool["inputSchema"] {
   const properties: Record<string, JsonSchema> = {}
   const required = new Set<string>()
 
   const paramProperties = mergeValidationProperties(indexed.params)
-  for (const name of pathParams) {
-    properties[name] = paramProperties.properties[name] ?? { type: "string" }
-    required.add(name)
+  for (const param of pathParams) {
+    setOwn(
+      properties,
+      param.name,
+      paramProperties.properties[param.name] ?? { type: "string" },
+    )
+    if (!param.optional) required.add(param.name)
   }
 
   for (const source of ["query", "headers", "cookie"] as const) {
     for (const validation of indexed[source]) {
-      const schema = validation.jsonSchema ?? FALLBACK_OBJECT_SCHEMA
+      const schema = validationJsonSchema(validation, FALLBACK_OBJECT_SCHEMA)
       if (mergeProperties(properties, required, schema)) {
-        properties[source] = schema
+        setOwn(properties, source, schema)
       }
     }
   }
 
   const body = resolveRequestBody(meta, indexed.body)
   if (body !== undefined && mergeProperties(properties, required, body.schema)) {
-    properties.body = body.schema
+    setOwn(properties, "body", body.schema)
     required.add("body")
   }
 
@@ -132,13 +150,17 @@ function resolveOutputSchema(
   const responses = meta?.responses
   const key = responses && pickSuccessKey(Object.keys(responses))
   if (key) {
-    let value: unknown = responses![key]
+    let value: unknown = Object.hasOwn(responses!, key) ? responses![key] : undefined
     if (
       value &&
       typeof value === "object" &&
-      ("schema" in value || "description" in value || "headers" in value)
+      (Object.hasOwn(value, "schema") ||
+        Object.hasOwn(value, "description") ||
+        Object.hasOwn(value, "headers"))
     ) {
-      value = (value as { schema?: unknown }).schema
+      value = Object.hasOwn(value, "schema")
+        ? (value as { schema?: unknown }).schema
+        : undefined
     }
     if (value !== undefined) return toJsonSchema(value as JsonSchema, {})
   }
@@ -163,7 +185,7 @@ export function generateMcpTools(
   const seen = new Set<string>()
 
   for (const inspection of app.inspect()) {
-    const pathParams = pathParamNames(inspection.path)
+    const pathParams = pathParamDetails(inspection.path)
     const indexed = indexValidations(inspection.validations)
     const derived = collectResponseValidationSchemas(inspection.responseValidations)
     const responseSchema = resolveResponseSchema(inspection.validations)

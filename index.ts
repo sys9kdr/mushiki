@@ -100,6 +100,7 @@ import {
 } from "./middleware/cron.ts"
 import { serveStaticDirRoute } from "./middleware/static-dir.ts"
 import {
+  currentInspectionRevision,
   inspectRoutes,
   setRouteMeta,
   type CanonicalResponseStatusKey,
@@ -1157,6 +1158,11 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       routes: this.routes,
       middlewares: this.middlewares,
     })
+  }
+
+  /** Cheap revision token for cache checks without running `inspect()`. */
+  inspectRevision(): string {
+    return currentInspectionRevision(this.routes.length, this.middlewares.length)
   }
 
   /** Alias for `inspect()`. */

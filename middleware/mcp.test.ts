@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, validate, validateResponse, type StandardSchemaV1 } from "../index.ts"
+import {
+  createApp,
+  validate,
+  validateResponse,
+  withJsonSchema,
+  type StandardSchemaV1,
+} from "../index.ts"
 import { createApp as createTinyApp } from "../tiny.ts"
 import { generateMcpTools } from "./mcp.ts"
 
@@ -301,6 +307,117 @@ describe("generateMcpTools", () => {
     expect(byName.get("getDerivedClass")!.outputSchema).toEqual(classJson)
     expect(byName.get("getDescOnly")!.outputSchema).toEqual(derivedJson)
     expect(byName.get("getExplicitWins")!.outputSchema).toEqual(explicitJson)
+  })
+
+  test("treats optional route params as optional input properties", () => {
+    const app = createApp()
+      .get(
+        "/users/:id?",
+        validate(schema, {
+          source: "params",
+          jsonSchema: {
+            type: "object",
+            properties: { id: { type: "string" } },
+            required: ["id"],
+          },
+        }),
+        validate(schema, {
+          source: "query",
+          stateKey: "query",
+          jsonSchema: {
+            type: "object",
+            properties: { page: { type: "integer" } },
+            required: ["page"],
+          },
+        }),
+        () => new Response("ok"),
+      )
+      .get("/teams/:teamId/members/:memberId?", () => new Response("ok"))
+
+    const tools = generateMcpTools(app)
+    expect(tools[0]!.inputSchema).toEqual({
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        page: { type: "integer" },
+      },
+      required: ["page"],
+    })
+    expect(tools[1]!.inputSchema).toEqual({
+      type: "object",
+      properties: {
+        teamId: { type: "string" },
+        memberId: { type: "string" },
+      },
+      required: ["teamId"],
+    })
+  })
+
+  test("uses attached withJsonSchema metadata for inputs and outputs", () => {
+    const queryJson = {
+      type: "object",
+      properties: { page: { type: "integer" } },
+      required: ["page"],
+    }
+    const bodyJson = {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+    }
+    const responseJson = {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    }
+    const explicitJson = { type: "string" }
+    const app = createApp()
+      .post(
+        "/attached",
+        validate(withJsonSchema(schema, queryJson), {
+          source: "query",
+          stateKey: "query",
+        }),
+        validate(withJsonSchema(schema, bodyJson), { source: "body" }),
+        validateResponse(withJsonSchema(schema, responseJson)),
+        () => new Response("ok"),
+      )
+      .get(
+        "/explicit-wins",
+        validate(withJsonSchema(schema, bodyJson), {
+          source: "query",
+          stateKey: "query",
+          jsonSchema: explicitJson,
+        }),
+        () => new Response("ok"),
+      )
+      .describe("/meta", {
+        requestBody: { schema: withJsonSchema(schema, bodyJson) },
+        responses: { "200": { schema: withJsonSchema(schema, responseJson) } },
+      })
+      .post("/meta", () => new Response("ok"))
+
+    const byName = new Map(generateMcpTools(app).map((tool) => [tool.name, tool]))
+    const attached = byName.get("postAttached")!
+    expect(attached.inputSchema).toEqual({
+      type: "object",
+      properties: {
+        page: { type: "integer" },
+        name: { type: "string" },
+      },
+      required: ["page", "name"],
+    })
+    expect(attached.outputSchema).toEqual(responseJson)
+    expect(byName.get("getExplicitWins")!.inputSchema).toEqual({
+      type: "object",
+      properties: { query: explicitJson },
+    })
+    const meta = byName.get("postMeta")!
+    expect(meta.inputSchema).toEqual({
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+    })
+    expect(meta.outputSchema).toEqual(responseJson)
   })
 
   test("request body metadata overrides inferred body schema", () => {
