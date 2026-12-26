@@ -313,6 +313,57 @@ describe("session oracle", () => {
     expect((await run(mw, pair(first.setCookie!))).session.data.userId).toBe("u1")
   })
 
+  test("custom async store supports regenerate, destroy, expired cleanup, and tombstones", async () => {
+    const records = new Map<string, SessionRecord>()
+    const store: SessionStore = {
+      async get(id) {
+        return records.get(id)
+      },
+      async set(id, record) {
+        records.set(id, record)
+      },
+      async destroy(id) {
+        records.delete(id)
+      },
+    }
+    const mw = session({ secret: SECRET, store, cookie: { secure: false } })
+    const first = await run(mw, undefined, (s) => {
+      s.data.userId = "u1"
+    })
+    const firstCookie = pair(first.setCookie!)
+    const regenerated = await run(mw, firstCookie, async (s) => {
+      await s.regenerate()
+    })
+    expect(regenerated.session.id).not.toBe(first.session.id)
+    expect(regenerated.session.data.userId).toBe("u1")
+    expect(records.has(first.session.id)).toBe(false)
+
+    const destroyed = await run(mw, pair(regenerated.setCookie!), async (s) => {
+      await s.destroy()
+    })
+    expect(destroyed.setCookie).toContain("Max-Age=0")
+    expect(records.has(regenerated.session.id)).toBe(false)
+
+    // A tombstoned cookie triggers the async store cleanup before starting fresh.
+    const afterTombstone = await run(mw, pair(regenerated.setCookie!))
+    expect(afterTombstone.session.isNew).toBe(true)
+    expect(afterTombstone.session.data.userId).toBeUndefined()
+
+    const stale = await run(mw, undefined, (s) => {
+      s.data.userId = "stale"
+    })
+    const staleCookie = pair(stale.setCookie!)
+    const staleRecord = records.get(stale.session.id)!
+    records.set(stale.session.id, {
+      data: staleRecord.data,
+      expiresAt: Date.now() - 1000,
+    })
+    const fresh = await run(mw, staleCookie)
+    expect(fresh.session.isNew).toBe(true)
+    expect(fresh.session.data.userId).toBeUndefined()
+    expect(records.has(stale.session.id)).toBe(false)
+  })
+
   test("malformed store record is discarded, not trusted", async () => {
     const store: SessionStore = {
       get: () => ({ data: "evil" as any, expiresAt: Date.now() + 60_000 }),

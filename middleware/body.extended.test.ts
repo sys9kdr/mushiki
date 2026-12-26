@@ -131,6 +131,45 @@ function buildMultipart(parts: Part[], boundary = "----mushikiBoundary"): Uint8A
   return concat(chunks)
 }
 
+describe("body known-length edge cases", () => {
+  test("empty JSON with content-length 0 clears state and reaches handler", async () => {
+    const mw = body()
+    const req = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": "0" },
+      body: "",
+    })
+    const state: Record<string, any> = {}
+    const { res, calls } = await invoke(mw, req, state)
+    expect(res.status).toBe(200)
+    expect(calls).toBe(1)
+    expect(state.body).toBeUndefined()
+  })
+
+  test("invalid UTF-8 with a mismatched length is rejected while literal replacement is accepted", async () => {
+    const mw = body()
+    const invalidReq = requestWithBytes(
+      "/echo",
+      { "content-type": "application/json", "content-length": "1" },
+      new Uint8Array([0xff]),
+    )
+    const invalid = await invoke(mw, invalidReq)
+    expect(invalid.res.status).toBe(400)
+    expect(invalid.calls).toBe(0)
+
+    const textMw = body()
+    const replacementReq = requestWithBytes(
+      "/echo",
+      { "content-type": "text/plain", "content-length": "3" },
+      encoder.encode("\uFFFD"),
+    )
+    const state: Record<string, any> = {}
+    const accepted = await invoke(textMw, replacementReq, state)
+    expect(accepted.res.status).toBe(200)
+    expect(state.body).toBe("\uFFFD")
+  })
+})
+
 describe("body raw and verify", () => {
   test("raw: true retains byte-exact bytes while parsing JSON", async () => {
     const text = '{ "b": 1,\n  "a": [2, 3] }'

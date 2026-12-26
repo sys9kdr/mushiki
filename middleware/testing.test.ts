@@ -161,4 +161,29 @@ describe("mushiki/testing", () => {
     expect(() => createTestClient(null as any)).toThrow(/requires an app with request/)
     expect(() => createTestClient({} as any)).toThrow(/requires an app with request/)
   })
+
+  test("accepts routes plus options in the three-argument overload and validates routes", async () => {
+    const app = makeApp()
+    const routes = defineClientRoutes({
+      "/users/:id": { get: {}, delete: {} },
+    })
+    const viaOptions = createTestClient(app, routes, { baseUrl: "http://localhost" })
+    expect(
+      await viaOptions.get("/users/:id", { params: { id: "11" }, parse: "json" }),
+    ).toEqual({ id: "11" })
+    const alias = testClient(app, routes, { baseUrl: "http://localhost" })
+    expect(
+      await alias.delete("/users/:id", { params: { id: "12" }, parse: "json" }),
+    ).toEqual({ deleted: "12" })
+
+    expect(() => createTestClient(app, null as any, {})).toThrow(
+      /createTestClient routes must be an object/,
+    )
+    expect(() => createTestClient(app, [] as any, {})).toThrow(
+      /createTestClient routes must be an object/,
+    )
+    expect(() => createTestClient(app, "routes" as any, {})).toThrow(
+      /createTestClient routes must be an object/,
+    )
+  })
 })
