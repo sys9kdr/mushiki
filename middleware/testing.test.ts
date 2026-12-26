@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { HttpError, body, createApp, validate, type StandardSchemaV1 } from "../index.ts"
 import { ClientError, defineClientRoutes, isClientError } from "./client.ts"
-import { createTestClient, testClient } from "./testing.ts"
+import { CookieJar, createTestClient, testClient } from "./testing.ts"
 
 const userSchema: StandardSchemaV1<unknown, { name: string }> = {
   "~standard": {
@@ -201,6 +201,32 @@ describe("mushiki/testing", () => {
       /createTestClient routes must be an object/,
     )
   })
+
+  test("rejects unknown test-client option keys while keeping route-map fallback", async () => {
+    const app = makeApp()
+    expect(() => createTestClient(app, { baseURL: "http://localhost" } as any)).toThrow(
+      /unknown createTestClient option "baseURL"/,
+    )
+    expect(() =>
+      createTestClient(app, { baseUrl: "http://localhost", typo: true } as any),
+    ).toThrow(/unknown createTestClient option "typo"/)
+    const routes = { "/users/:id": { get: {} } } as const
+    expect(() =>
+      createTestClient(app, routes, { baseUrl: "http://localhost", typo: true } as any),
+    ).toThrow(/unknown createTestClient option "typo"/)
+    expect(() => testClient(app, { baseURL: "http://localhost" } as any)).toThrow(
+      /unknown createTestClient option "baseURL"/,
+    )
+
+    const plain = createTestClient(app, routes)
+    expect(await plain.get("/users/:id", { params: { id: "8" }, parse: "json" })).toEqual({
+      id: "8",
+    })
+    const empty = createTestClient(app, {})
+    expect(await empty.get("/users/:id", { params: { id: "9" }, parse: "json" })).toEqual({
+      id: "9",
+    })
+  })
 })
 
 describe("mushiki/testing cookies and redirects", () => {
@@ -226,6 +252,29 @@ describe("mushiki/testing cookies and redirects", () => {
       .get("/admin/panel", ({ req }) => Response.json({ cookie: req.headers.get("cookie") }))
       .get("/other", ({ req }) => Response.json({ cookie: req.headers.get("cookie") }))
   }
+
+  test("exposes typed cookie jar properties and omits them when disabled", async () => {
+    const app = cookieApp()
+    const defaultClient = createTestClient(app)
+    expect(defaultClient.cookies).toBe(defaultClient.jar)
+    expect(defaultClient.cookies).toBeInstanceOf(CookieJar)
+    await defaultClient.get("/set", { parse: "text" })
+    expect(defaultClient.jar.get("sid")).toBe("abc")
+
+    const customJar = new CookieJar()
+    const customClient = createTestClient(app, { cookies: customJar })
+    expect(customClient.cookies).toBe(customJar)
+    expect(customClient.jar).toBe(customJar)
+    const aliasClient = testClient(app, { cookies: customJar })
+    expect(aliasClient.cookies).toBe(customJar)
+    expect(aliasClient.jar).toBe(customJar)
+
+    const disabled = createTestClient(app, { cookies: false })
+    expect(disabled.cookies).toBeUndefined()
+    expect(disabled.jar).toBeUndefined()
+    expect("cookies" in disabled).toBe(false)
+    expect("jar" in disabled).toBe(false)
+  })
 
   test("stores Set-Cookie headers and sends matching cookies on later requests", async () => {
     const client = createTestClient(cookieApp())
@@ -336,6 +385,11 @@ describe("CookieJar unit behavior", () => {
     jar.set("sec", "1", { secure: true, url: "http://example.com/" })
     expect(jar.headerFor("http://example.com/")).not.toContain("sec=1")
     expect(jar.headerFor("https://example.com/")).toContain("sec=1")
+    jar.set("url-path", "1", { url: "http://example.com/a/b" })
+    expect(jar.get("url-path", "http://example.com/a/x")).toBe("1")
+    expect(jar.get("url-path", "http://example.com/other")).toBeUndefined()
+    jar.set("url-override", "1", { url: "http://example.com/a/b", path: "/" })
+    expect(jar.get("url-override", "http://example.com/other")).toBe("1")
     expect(jar.delete("dom")).toBe(true)
     expect(jar.delete("dom")).toBe(false)
     expect(jar.delete("p", "http://localhost/admin/panel")).toBe(true)

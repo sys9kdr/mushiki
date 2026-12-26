@@ -713,6 +713,7 @@ import {
   createCookieJar,
   createTestClient as createTestClientWithOptions,
   type FollowRedirectsOptions,
+  type TestClient,
   type TestClientOptions,
 } from "../middleware/testing.ts"
 
@@ -736,3 +737,48 @@ const testOptions: TestClientOptions = {
 }
 const jarClient = createTestClientWithOptions(createApp(), testOptions)
 void jarClient
+
+// TestClient extends Client and conditionally types cookies/jar.
+type _TestClientExtendsClient = Expect<TestClient<typeof routes> extends Client<typeof routes> ? true : false>
+const testClientAsClient: Client<typeof routes> = testTyped
+const defaultJarClient = createTestClient(app)
+const defaultCookies: CookieJar = defaultJarClient.cookies
+const defaultJar: CookieJar = defaultJarClient.jar
+type _DefaultCookies = Expect<Equal<typeof defaultJarClient.cookies, CookieJar>>
+type _DefaultJar = Expect<Equal<typeof defaultJarClient.jar, CookieJar>>
+const disabledCookiesClient = createTestClient(app, { cookies: false })
+const disabledCookies: undefined = disabledCookiesClient.cookies
+const disabledJar: undefined = disabledCookiesClient.jar
+type _DisabledCookies = Expect<Equal<typeof disabledCookiesClient.cookies, undefined>>
+type _DisabledJar = Expect<Equal<typeof disabledCookiesClient.jar, undefined>>
+const customCookiesClient = createTestClient(app, { cookies: jar })
+const customCookies: CookieJar = customCookiesClient.cookies
+const customJarValue: CookieJar = customCookiesClient.jar
+type _CustomCookies = Expect<Equal<typeof customCookiesClient.cookies, CookieJar>>
+const explicitDisabledClient = createTestClient<typeof routes>(app, { cookies: false })
+type _ExplicitDisabledCookies = Expect<Equal<typeof explicitDisabledClient.cookies, undefined>>
+const explicitCustomClient = createTestClient<typeof routes>(app, { cookies: jar })
+const explicitCustomCookies: CookieJar = explicitCustomClient.cookies
+const positionalDisabledClient = createTestClient(app, routes, { cookies: false })
+type _PositionalDisabledCookies = Expect<Equal<typeof positionalDisabledClient.cookies, undefined>>
+const positionalCustomClient = testClient(app, routes, { cookies: jar })
+const positionalCustomCookies: CookieJar = positionalCustomClient.jar
+const aliasDisabledClient = testClient(app, { cookies: false })
+type _AliasDisabledCookies = Expect<Equal<typeof aliasDisabledClient.cookies, undefined>>
+const aliasCustomClient = testClient(app, { cookies: jar })
+const aliasCustomCookies: CookieJar = aliasCustomClient.cookies
+const widenedCookiesClient = createTestClient(app, testOptions)
+const widenedCookies: CookieJar | undefined = widenedCookiesClient.cookies
+const widenedJar: CookieJar | undefined = widenedCookiesClient.jar
+void testClientAsClient
+void defaultCookies
+void defaultJar
+void disabledCookies
+void disabledJar
+void customCookies
+void customJarValue
+void explicitCustomCookies
+void positionalCustomCookies
+void aliasCustomCookies
+void widenedCookies
+void widenedJar
