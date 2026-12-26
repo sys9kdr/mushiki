@@ -278,6 +278,44 @@ describe("mcpEndpoint protocol", () => {
     expect(filtered.result.tools.map((tool: any) => tool.name)).toEqual(["x_getUser"])
   })
 
+  test("caches the compiled tool index until routes or metadata change", async () => {
+    const app = createApp()
+      .get("/a", () => Response.json({ a: true }))
+      .plugin(mcpEndpoint())
+
+    const first = await rpcJson(await rpc(app, "tools/list"))
+    expect(first.result.tools.map((tool: any) => tool.name)).toEqual(["getA"])
+
+    app.describe("/a", { operationId: "renamed", summary: "Renamed" })
+    const second = await rpcJson(await rpc(app, "tools/list"))
+    expect(second.result.tools.map((tool: any) => tool.name)).toEqual(["renamed"])
+
+    const called = await rpcJson(
+      await rpc(app, "tools/call", { name: "renamed", arguments: {} }),
+    )
+    expect(called.result.structuredContent).toEqual({ a: true })
+
+    app
+      .get(
+        "/b",
+        validate(passSchema, {
+          source: "query",
+          jsonSchema: objectSchema({ page: { type: "string" } }),
+        }),
+        () => Response.json({ b: true }),
+      )
+    const third = await rpcJson(await rpc(app, "tools/list"))
+    const getB = third.result.tools.find((tool: any) => tool.name === "getB")
+    expect(getB.inputSchema.properties).toEqual({ page: { type: "string" } })
+    const calledB = await rpcJson(
+      await rpc(app, "tools/call", {
+        name: "getB",
+        arguments: { page: "2" },
+      }),
+    )
+    expect(calledB.result.structuredContent).toEqual({ b: true })
+  })
+
   test("creates a manual handler for tiny-style apps with request()", async () => {
     const app = createTinyApp().get("/tiny", () => Response.json({ ok: true }))
     const handler = createMcpHandler({

@@ -1,6 +1,7 @@
 import type { Handler } from "./core.ts"
 import type { OpenApiDocument, OpenApiOptions } from "./openapi.ts"
 import { generateOpenApi } from "./openapi.ts"
+import { inspectionRevision } from "./openapi-shared.ts"
 import type { RouteInspection, RouteMeta } from "./route-meta.ts"
 
 /** App surface required by the OpenAPI docs plugin (root and tiny apps). */
@@ -126,13 +127,10 @@ function validateDocsPath(value: unknown, name: "path" | "jsonPath"): string {
   if (/[\r\n\t?#]/.test(value)) {
     throw new TypeError(`openApiDocs ${name} must not contain whitespace, query, or hash characters`)
   }
-  const segments = value.split("/")
-  for (const segment of segments) {
-    if (segment.startsWith(":") || segment === "*") {
-      throw new TypeError(
-        `openApiDocs ${name} must be a static route path without parameters or wildcards`,
-      )
-    }
+  if (/\/:|(^|\/)\*(?=\/|$)/.test(value)) {
+    throw new TypeError(
+      `openApiDocs ${name} must be a static route path without parameters or wildcards`,
+    )
   }
   return value
 }
@@ -186,9 +184,7 @@ function prepareDocsHeaders(headers: unknown, cacheControl: unknown): PreparedDo
   }
 }
 
-function buildDocsHeaders(contentType: string, prepared: PreparedDocsHeaders): Headers {
-  const headers = new Headers()
-  headers.set("content-type", contentType)
+function setDocsHeaders(headers: Headers, prepared: PreparedDocsHeaders): Headers {
   for (const [name, value] of prepared.entries) headers.set(name, value)
   if (prepared.cacheControl !== undefined) {
     headers.set("cache-control", prepared.cacheControl)
@@ -196,13 +192,13 @@ function buildDocsHeaders(contentType: string, prepared: PreparedDocsHeaders): H
   return headers
 }
 
+function buildDocsHeaders(contentType: string, prepared: PreparedDocsHeaders): Headers {
+  return setDocsHeaders(new Headers({ "content-type": contentType }), prepared)
+}
+
 function applyDocsHeaders(response: Response, prepared: PreparedDocsHeaders): Response {
   if (prepared.entries.length === 0 && prepared.cacheControl === undefined) return response
-  const headers = new Headers(response.headers)
-  for (const [name, value] of prepared.entries) headers.set(name, value)
-  if (prepared.cacheControl !== undefined) {
-    headers.set("cache-control", prepared.cacheControl)
-  }
+  const headers = setDocsHeaders(new Headers(response.headers), prepared)
   const status = response.status
   const bodyForbidden = status === 101 || status === 204 || status === 205 || status === 304
   try {
@@ -222,8 +218,8 @@ function htmlResponse(html: string, prepared: PreparedDocsHeaders): Response {
   })
 }
 
-function jsonResponse(document: OpenApiDocument, prepared: PreparedDocsHeaders): Response {
-  return new Response(JSON.stringify(document), {
+function jsonResponse(json: string, prepared: PreparedDocsHeaders): Response {
+  return new Response(json, {
     headers: buildDocsHeaders("application/json", prepared),
   })
 }
@@ -235,10 +231,10 @@ function renderMinimalHtml(
 ): string {
   const sections: string[] = []
   for (const [path, operations] of Object.entries(document.paths)) {
-    if (operations === null || typeof operations !== "object") continue
+    if (!operations || typeof operations !== "object") continue
     const items: string[] = []
     for (const [method, operation] of Object.entries(operations)) {
-      if (operation === null || typeof operation !== "object") continue
+      if (!operation || typeof operation !== "object") continue
       const label = operation.summary ?? operation.description
       const operationId = operation.operationId
       const detail =
@@ -261,54 +257,11 @@ function renderMinimalHtml(
     sections.length === 0
       ? '<p class="meta">No documented operations.</p>'
       : sections.join("")
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<link rel="alternate" type="application/json" href="${escapeHtml(jsonPath)}">
-<style>
-:root{color-scheme:light dark}
-body{font-family:system-ui,sans-serif;line-height:1.5;margin:0 auto;max-width:960px;padding:1.5rem}
-header{display:flex;flex-wrap:wrap;align-items:baseline;gap:.75rem;border-bottom:1px solid #8884;padding-bottom:.75rem}
-h1{font-size:1.5rem;margin:0}
-h2{font-size:1rem;margin:0 0 .5rem}
-section{margin-top:1.25rem}
-ul{list-style:none;margin:0;padding:0}
-li{padding:.25rem 0}
-.method{display:inline-block;min-width:4.5rem;font-weight:600;font-family:ui-monospace,monospace}
-code{font-family:ui-monospace,monospace}
-.meta{opacity:.75}
-</style>
-</head>
-<body>
-<header>
-<h1>${escapeHtml(title)}</h1>
-<span class="meta">${escapeHtml(document.info.version)}</span>
-<a href="${escapeHtml(jsonPath)}">OpenAPI JSON</a>
-</header>
-${description}
-<main>${body}</main>
-</body>
-</html>
-`
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><link rel="alternate" type="application/json" href="${escapeHtml(jsonPath)}"><style>:root{color-scheme:light dark}body{font:1rem/1.5 system-ui,sans-serif;margin:auto;max-width:60rem;padding:1.5rem}header{display:flex;flex-wrap:wrap;gap:.75rem}h1{font-size:1.5rem;margin:0}h2{font-size:1rem;margin:0 0 .5rem}.method,code{font-family:ui-monospace,monospace}.method{font-weight:600}</style></head><body><header><h1>${escapeHtml(title)}</h1><span class="meta">${escapeHtml(document.info.version)}</span><a href="${escapeHtml(jsonPath)}">OpenAPI JSON</a></header>${description}<main>${body}</main></body></html>`
 }
 
 function renderScalarHtml(title: string, jsonPath: string, scalarUrl: string): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
-</head>
-<body>
-<script id="api-reference" data-url="${escapeHtml(jsonPath)}"></script>
-<script src="${escapeHtml(scalarUrl)}"></script>
-</body>
-</html>
-`
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title></head><body><script id="api-reference" data-url="${escapeHtml(jsonPath)}"></script><script src="${escapeHtml(scalarUrl)}"></script></body></html>`
 }
 
 function renderSwaggerHtml(
@@ -317,23 +270,7 @@ function renderSwaggerHtml(
   swaggerUrl: string,
   swaggerCssUrl: string,
 ): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<link rel="stylesheet" href="${escapeHtml(swaggerCssUrl)}">
-</head>
-<body>
-<div id="swagger-ui"></div>
-<script src="${escapeHtml(swaggerUrl)}"></script>
-<script>
-window.ui = SwaggerUIBundle({ url: ${safeJsString(jsonPath)}, dom_id: "#swagger-ui" });
-</script>
-</body>
-</html>
-`
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><link rel="stylesheet" href="${escapeHtml(swaggerCssUrl)}"></head><body><div id="swagger-ui"></div><script src="${escapeHtml(swaggerUrl)}"></script><script>window.ui = SwaggerUIBundle({ url: ${safeJsString(jsonPath)}, dom_id: "#swagger-ui" });</script></body></html>`
 }
 
 /**
@@ -344,6 +281,20 @@ window.ui = SwaggerUIBundle({ url: ${safeJsString(jsonPath)}, dom_id: "#swagger-
  * origins or override the URLs to self-hosted assets. `"minimal"` uses inline
  * CSS only (no JavaScript).
  */
+function renderDocument(
+  document: OpenApiDocument,
+  title: string,
+  jsonPath: string,
+  ui: OpenApiDocsUi,
+  scalarUrl: string,
+  swaggerUrl: string,
+  swaggerCssUrl: string,
+): string {
+  if (ui === "minimal") return renderMinimalHtml(document, title, jsonPath)
+  if (ui === "scalar") return renderScalarHtml(title, jsonPath, scalarUrl)
+  return renderSwaggerHtml(title, jsonPath, swaggerUrl, swaggerCssUrl)
+}
+
 export function renderOpenApiDocs(
   document: OpenApiDocument,
   options: RenderOpenApiDocsOptions = {},
@@ -367,9 +318,7 @@ export function renderOpenApiDocs(
     "swaggerCssUrl",
     DEFAULT_SWAGGER_CSS_URL,
   )
-  if (ui === "minimal") return renderMinimalHtml(document, title, jsonPath)
-  if (ui === "scalar") return renderScalarHtml(title, jsonPath, scalarUrl)
-  return renderSwaggerHtml(title, jsonPath, swaggerUrl, swaggerCssUrl)
+  return renderDocument(document, title, jsonPath, ui, scalarUrl, swaggerUrl, swaggerCssUrl)
 }
 
 /**
@@ -387,6 +336,12 @@ export function openApiDocsResponse(
 
 function findCollision(inspections: readonly RouteInspection[], path: string): boolean {
   return inspections.some((inspection) => inspection.path === path)
+}
+
+function collision(name: "path" | "jsonPath", value: string): TypeError {
+  return new TypeError(
+    `openApiDocs ${name} ${JSON.stringify(value)} collides with an existing route`,
+  )
 }
 
 function inferPrefix(resolved: string, configured: string): string | undefined {
@@ -436,6 +391,9 @@ export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin
   const scalarUrl = validateStringOption(options.scalarUrl, "scalarUrl")
   const swaggerUrl = validateStringOption(options.swaggerUrl, "swaggerUrl")
   const swaggerCssUrl = validateStringOption(options.swaggerCssUrl, "swaggerCssUrl")
+  const resolvedScalarUrl = scalarUrl ?? DEFAULT_SCALAR_URL
+  const resolvedSwaggerUrl = swaggerUrl ?? DEFAULT_SWAGGER_URL
+  const resolvedSwaggerCssUrl = swaggerCssUrl ?? DEFAULT_SWAGGER_CSS_URL
 
   const openApiOptions: OpenApiOptions = {}
   if (options.info !== undefined) openApiOptions.info = { ...options.info }
@@ -453,25 +411,29 @@ export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin
 
   return (app) => {
     const existing = app.inspect()
-    if (findCollision(existing, path)) {
-      throw new TypeError(
-        `openApiDocs path ${JSON.stringify(path)} collides with an existing route`,
-      )
-    }
-    if (findCollision(existing, jsonPath)) {
-      throw new TypeError(
-        `openApiDocs jsonPath ${JSON.stringify(jsonPath)} collides with an existing route`,
-      )
-    }
+    if (findCollision(existing, path)) throw collision("path", path)
+    if (findCollision(existing, jsonPath)) throw collision("jsonPath", jsonPath)
 
     let resolvedPath = path
     let resolvedJsonPath = jsonPath
+    let cache: [string, OpenApiDocument, string?, string?] | undefined
 
-    const jsonHandler: Handler<any> = () =>
-      jsonResponse(generateOpenApi(app, openApiOptions), prepared)
+    const load = (): [string, OpenApiDocument, string?, string?] => {
+      const inspections = app.inspect()
+      const key = inspectionRevision(inspections) ?? ""
+      if (cache?.[0] === key) return cache
+      const document = generateOpenApi({ inspect: () => inspections }, openApiOptions)
+      return key ? (cache = [key, document]) : [key, document]
+    }
+
+    const jsonHandler: Handler<any> = () => {
+      const entry = load()
+      return jsonResponse((entry[2] ??= JSON.stringify(entry[1])), prepared)
+    }
 
     const docsHandler: Handler<any> = async () => {
-      const document = generateOpenApi(app, openApiOptions)
+      const entry = load()
+      const document = entry[1]
       const title = configuredTitle ?? document.info.title
       if (render !== undefined) {
         const rendered = await render({
@@ -485,15 +447,18 @@ export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin
         if (rendered instanceof Response) return applyDocsHeaders(rendered, prepared)
         throw new TypeError("openApiDocs render must return a string or Response")
       }
-      const html = renderOpenApiDocs(document, {
-        title,
-        jsonPath: resolvedJsonPath,
-        ui,
-        ...(scalarUrl === undefined ? {} : { scalarUrl }),
-        ...(swaggerUrl === undefined ? {} : { swaggerUrl }),
-        ...(swaggerCssUrl === undefined ? {} : { swaggerCssUrl }),
-      })
-      return htmlResponse(html, prepared)
+      return htmlResponse(
+        (entry[3] ??= renderDocument(
+          document,
+          title,
+          resolvedJsonPath,
+          ui,
+          resolvedScalarUrl,
+          resolvedSwaggerUrl,
+          resolvedSwaggerCssUrl,
+        )),
+        prepared,
+      )
     }
 
     const beforeJson = existing.length
@@ -504,34 +469,25 @@ export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin
       throw new TypeError("openApiDocs failed to register the OpenAPI JSON route")
     }
     resolvedJsonPath = jsonInspection.path
-    if (findCollision(existing, resolvedJsonPath)) {
-      throw new TypeError(
-        `openApiDocs jsonPath ${JSON.stringify(jsonPath)} collides with an existing route`,
-      )
-    }
+    if (findCollision(existing, resolvedJsonPath)) throw collision("jsonPath", jsonPath)
 
     const prefix = inferPrefix(resolvedJsonPath, jsonPath)
-    if (prefix !== undefined) {
-      const expectedPath = joinPrefixPath(prefix, path)
-      if (findCollision(afterJson, expectedPath)) {
-        throw new TypeError(
-          `openApiDocs path ${JSON.stringify(path)} collides with an existing route`,
-        )
-      }
+    const expectedPath = prefix === undefined ? undefined : joinPrefixPath(prefix, path)
+    if (expectedPath !== undefined && findCollision(afterJson, expectedPath)) {
+      throw collision("path", path)
     }
-
     const beforeDocs = afterJson.length
     app.get(path, docsHandler)
-    const afterDocs = app.inspect()
-    const docsInspection = afterDocs[beforeDocs]
-    if (docsInspection === undefined) {
-      throw new TypeError("openApiDocs failed to register the docs route")
-    }
-    resolvedPath = docsInspection.path
-    if (findCollision(afterJson, resolvedPath)) {
-      throw new TypeError(
-        `openApiDocs path ${JSON.stringify(path)} collides with an existing route`,
-      )
+    if (expectedPath !== undefined) {
+      resolvedPath = expectedPath
+    } else {
+      const afterDocs = app.inspect()
+      const docsInspection = afterDocs[beforeDocs]
+      if (docsInspection === undefined) {
+        throw new TypeError("openApiDocs failed to register the docs route")
+      }
+      resolvedPath = docsInspection.path
+      if (findCollision(afterJson, resolvedPath)) throw collision("path", path)
     }
 
     app.describe(resolvedJsonPath, { hidden: true })

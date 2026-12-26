@@ -4,9 +4,16 @@ import type {
   RouteOperationMeta,
 } from "./route-meta.ts"
 import { resolveOperationMeta } from "./route-meta.ts"
+import type { StandardSchemaV1 } from "./validate.ts"
+import type {
+  ResponseValidationSchemaEntry,
+  SchemaProperties,
+  ValidationBuckets,
+} from "./openapi-shared.ts"
 import {
   applyPathPrefix,
   collectResponseValidationSchemas,
+  indexValidations,
   mergeValidationProperties,
   normalizeResponseMeta,
   openApiResponseStatusKey,
@@ -15,9 +22,9 @@ import {
   pathTemplate,
   resolveRequestBody,
   resolveResponseSchema,
+  FALLBACK_OBJECT_SCHEMA,
   schemaProperties,
   toJsonSchema,
-  validationSchema,
 } from "./openapi-shared.ts"
 
 export type InspectableApp = {
@@ -140,14 +147,30 @@ export function generateOpenApi(
   const paths: Record<string, Record<string, OpenApiOperation>> = {}
 
   for (const inspection of app.inspect()) {
+    const template = applyPathPrefix(
+      options.pathPrefix,
+      pathTemplate(inspection.path),
+    )
+    const pathParams = pathParamNames(inspection.path)
+    const indexed = indexValidations(inspection.validations)
+    const paramProperties = mergeValidationProperties(indexed.params)
+    const derivedResponses = collectResponseValidationSchemas(
+      inspection.responseValidations,
+    )
+    const responseSchema = resolveResponseSchema(inspection.validations)
     for (const method of inspection.methods) {
       const meta = resolveOperationMeta(inspection.meta, method)
       if (meta?.hidden && !options.includeHidden) continue
-      const template = applyPathPrefix(
-        options.pathPrefix,
-        pathTemplate(inspection.path),
+      const operation = buildOperation(
+        inspection,
+        method,
+        meta ?? {},
+        pathParams,
+        indexed,
+        paramProperties,
+        derivedResponses,
+        responseSchema,
       )
-      const operation = buildOperation(inspection, method, meta ?? {})
       const pathItem = (paths[template] ??= {})
       pathItem[method.toLowerCase()] = operation
     }
@@ -174,19 +197,25 @@ export function generateOpenApi(
   return document
 }
 
+const PARAMETER_LOCATIONS = [
+  { source: "query", location: "query" },
+  { source: "headers", location: "header" },
+  { source: "cookie", location: "cookie" },
+] as const
+
 function buildOperation(
   inspection: RouteInspection,
   method: string,
   meta: RouteOperationMeta,
+  pathParams: readonly string[],
+  indexed: ValidationBuckets,
+  paramProperties: SchemaProperties,
+  derivedResponses: ReadonlyMap<string, ResponseValidationSchemaEntry>,
+  responseSchema: StandardSchemaV1 | JsonSchema | undefined,
 ): OpenApiOperation {
-  const validations = inspection.validations
   const parameters: OpenApiParameter[] = []
   const seen = new Set<string>()
 
-  const pathParams = pathParamNames(inspection.path)
-  const paramProperties = mergeValidationProperties(
-    validations.filter((validation) => validation.source === "params"),
-  )
   for (const name of pathParams) {
     parameters.push({
       name,
@@ -197,18 +226,9 @@ function buildOperation(
     seen.add(`path:${name}`)
   }
 
-  const locations: Array<{
-    source: "query" | "headers" | "cookie"
-    location: "query" | "header" | "cookie"
-  }> = [
-    { source: "query", location: "query" },
-    { source: "headers", location: "header" },
-    { source: "cookie", location: "cookie" },
-  ]
-  for (const { source, location } of locations) {
-    for (const validation of validations) {
-      if (validation.source !== source) continue
-      const schema = validationSchema(validation)
+  for (const { source, location } of PARAMETER_LOCATIONS) {
+    for (const validation of indexed[source]) {
+      const schema = validation.jsonSchema ?? FALLBACK_OBJECT_SCHEMA
       const extracted = schemaProperties(schema)
       const names = Object.keys(extracted.properties)
       if (names.length === 0) {
@@ -246,7 +266,7 @@ function buildOperation(
 
   const operation: OpenApiOperation = {
     operationId: meta.operationId ?? operationIdFor(method, inspection.path),
-    responses: buildResponses(inspection, meta),
+    responses: buildResponses(inspection, meta, derivedResponses, responseSchema),
   }
   if (meta.summary !== undefined) operation.summary = meta.summary
   if (meta.description !== undefined) operation.description = meta.description
@@ -261,7 +281,7 @@ function buildOperation(
     }
   }
 
-  const requestBody = resolveRequestBody(meta, validations)
+  const requestBody = resolveRequestBody(meta, indexed.body)
   if (requestBody !== undefined) {
     const body: OpenApiRequestBody = {
       required: requestBody.required,
@@ -297,8 +317,9 @@ function responseDescription(status: string): string {
 function buildResponses(
   inspection: RouteInspection,
   meta: RouteOperationMeta,
+  derived: ReadonlyMap<string, ResponseValidationSchemaEntry>,
+  responseSchema: StandardSchemaV1 | JsonSchema | undefined,
 ): Record<string, OpenApiResponse> {
-  const validations = inspection.validations
   const responses: Record<string, OpenApiResponse> = {}
   if (meta.responses !== undefined) {
     for (const [status, value] of Object.entries(meta.responses)) {
@@ -306,7 +327,6 @@ function buildResponses(
     }
   }
 
-  const derived = collectResponseValidationSchemas(inspection.responseValidations)
   for (const [key, entry] of derived) {
     const existing = responses[key]
     if (existing?.content !== undefined) continue
@@ -320,7 +340,6 @@ function buildResponses(
       : { description: responseDescription(key), content }
   }
 
-  const responseSchema = resolveResponseSchema(validations)
   const hasSuccess = Object.keys(responses).some(
     (status) => /^2\d\d$/.test(status) || status.toUpperCase() === "2XX",
   )
@@ -346,7 +365,7 @@ function buildResponses(
   }
 
   if (
-    validations.length > 0 &&
+    inspection.validations.length > 0 &&
     responses["400"] === undefined &&
     responses["422"] === undefined
   ) {
