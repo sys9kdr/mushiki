@@ -3411,6 +3411,8 @@ export { helmet } from "./middleware/helmet.ts"
 export type { HelmetOptions } from "./middleware/helmet.ts"
 export { withHeaders } from "./middleware/headers.ts"
 export type { HeaderPatch, HeaderPatchValue } from "./middleware/headers.ts"
+export { html, json, stream, text } from "./middleware/response.ts"
+export type { TypedResponse } from "./middleware/response.ts"
 export { health } from "./middleware/health.ts"
 export type { HealthOptions } from "./middleware/health.ts"
 export { body } from "./middleware/body.ts"
@@ -3476,7 +3478,6 @@ export type {
   ResponseOfSchema,
   ResponseOfValidation,
   RoutesOf,
-  TypedResponse,
 } from "./middleware/client.ts"
 export {
   getMiddlewareMeta,

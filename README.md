@@ -42,7 +42,7 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus the `withHeaders` helper at `mushiki/headers` and the `definePlugin` helper at `mushiki/plugin`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/mcp`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus the `withHeaders` helper at `mushiki/headers`, the typed response helpers at `mushiki/response`, and the `definePlugin` helper at `mushiki/plugin`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/mcp`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ## Minimal bundle: `mushiki/tiny`
 
@@ -788,6 +788,25 @@ app.onError((error, ctx) => {
 Built-in middleware failures use the same envelope and preserve their documented status codes and security headers: `authenticate`/`basicAuth`/`apiKey`/`jwt` (`401` with `WWW-Authenticate` where applicable, `403` from `authorize`), `body` (`400` invalid, `413` too large, `415` unsupported encoding), `csrf` (`403`), `rateLimit` (`429` with `Retry-After` and `x-ratelimit-*`), `validate` (`400` with `error.issues`), `validateResponse` (`500` with `error.issues`), `timeout` (`408`), `createOverloadGuard` (`503` with `Retry-After`), `ipRestriction` (`403`), `proxy` (`502`/`504`/`499` and `403`/`404`), and `serveStatic` (`400`/`404`). Each middleware's custom hook (`unauthorized`, `onForbidden`, `onLimit`, `onTimeout`, `onDenied`, `onError`, `notFound`) still overrides the default response. `health()` is a readiness endpoint rather than an error handler and keeps its documented `{ "status": "ok" | "unavailable" }` payload with `503` and `Cache-Control: no-store`; native `staticDir()` routes keep Bun's own `404`, and the app's default unmatched-route fallback remains plain-text `Not Found`.
 
 `HttpError`, `isHttpError`, `errorResponse`, and their types are exported from `mushiki` and `mushiki/http-error`.
+
+---
+
+# Typed response helpers
+
+`json`, `text`, `html`, and `stream` build real `Response` instances that carry a phantom body type (`TypedResponse<T>`) for handler return inference in the route map and RPC client. They are exported from `mushiki` and the `mushiki/response` subpath.
+
+```ts
+import { html, json, stream, text } from "mushiki"
+
+app.get("/users/:id", ({ params }) => json({ id: params.id }))
+app.get("/health", () => text("ok"))
+app.get("/page", () => html("<h1>Hello</h1>"))
+app.get("/events", () => stream(readable))
+```
+
+`json(value, init?)` uses `Response.json` semantics, including serialization and the default `application/json` content type. `text` and `html` default to `text/plain; charset=utf-8` and `text/html; charset=utf-8` only when no `content-type` header is provided. `stream(body, init?)` wraps an existing `ReadableStream<Uint8Array>` without buffering or cloning it. All helpers preserve user headers, status, and status text; null-body statuses (`101`, `204`, `205`, `304`) omit the body safely (and `stream` cancels its source).
+
+Because the helpers return `TypedResponse<T>`, a handler like `() => json({ ok: true })` feeds `{ ok: boolean }` into the app's phantom route map, so `createClient<typeof app>()` and `createTestClient(app)` infer the response body without casting or a separate response schema. Explicit `describe()`/`validate()` response schemas still take precedence.
 
 ---
 
