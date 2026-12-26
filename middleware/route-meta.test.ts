@@ -269,6 +269,54 @@ describe("route metadata", () => {
     expect(tiny.inspect()[0]!.path).toBe("/b")
   })
 
+  test("stored route metadata is canonicalized, frozen, and cloned defensively", () => {
+    const app = {}
+    const tags = ["a"]
+    const responses: Record<string, { description: string }> = {
+      "2xx": { description: "ok" },
+    }
+    const extensions: Record<string, unknown> = { "x-a": 1 }
+    setRouteMeta(app, "/x", {
+      tags,
+      responses,
+      extensions,
+      operations: {
+        GET: {
+          tags: ["g"],
+          responses: { "3xx": { description: "redirect" } },
+          extensions: { "x-g": true },
+        },
+      },
+    })
+    tags.push("b")
+    responses["4xx"] = { description: "added later" }
+    extensions["x-b"] = 2
+
+    const stored = getRouteMetaMap(app)!.get("/x")!
+    expect(stored.tags).toEqual(["a"])
+    expect(stored.responses).toEqual({ "2XX": { description: "ok" } })
+    expect(stored.extensions).toEqual({ "x-a": 1 })
+    expect(stored.operations?.GET?.responses).toEqual({
+      "3XX": { description: "redirect" },
+    })
+    expect(Object.isFrozen(stored)).toBe(true)
+    expect(Object.isFrozen(stored.tags)).toBe(true)
+    expect(Object.isFrozen(stored.responses)).toBe(true)
+    expect(Object.isFrozen(stored.extensions)).toBe(true)
+    expect(Object.isFrozen(stored.operations)).toBe(true)
+    expect(Object.isFrozen(stored.operations?.GET)).toBe(true)
+    expect(Object.isFrozen(stored.operations?.GET?.tags)).toBe(true)
+
+    const clone = getRouteMeta(app, "/x")!
+    expect(Object.isFrozen(clone)).toBe(false)
+    expect(Object.isFrozen(clone.tags)).toBe(false)
+    expect(Object.isFrozen(clone.operations)).toBe(false)
+    ;(clone.tags as string[]).push("mutated")
+    clone.summary = "changed"
+    expect(getRouteMeta(app, "/x")!.tags).toEqual(["a"])
+    expect(getRouteMeta(app, "/x")!.summary).toBeUndefined()
+  })
+
   test("registry helpers validate input and clone returned metadata", () => {
     const app = {}
     setRouteMeta(app, "/x", { summary: "X", tags: ["a"] })

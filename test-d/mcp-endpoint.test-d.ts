@@ -56,6 +56,11 @@ const options: McpEndpointOptions = {
   maxResponseBytes: 2048,
   forwardHeaders: ["authorization"],
 }
+const readonlyForwardHeaders = ["authorization", "x-custom"] as const
+const readonlyOptions: McpEndpointOptions = {
+  forwardHeaders: readonlyForwardHeaders,
+}
+void readonlyOptions
 const sameOptions: SubpathMcpEndpointOptions = options
 void sameOptions
 void serverInfo

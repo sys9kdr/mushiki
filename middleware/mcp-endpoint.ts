@@ -2,11 +2,16 @@ import type { App } from "../index.ts"
 import type {
   RouteInspection,
   RouteOperationMeta,
+  RouteValidation,
 } from "./route-meta.ts"
 import { resolveOperationMeta } from "./route-meta.ts"
 import type { McpTool, McpToolsOptions } from "./mcp.ts"
 import { generateMcpTools } from "./mcp.ts"
+import type { ResolvedRequestBody } from "./openapi-shared.ts"
 import {
+  FALLBACK_OBJECT_SCHEMA,
+  indexValidations,
+  inspectionRevision,
   pathParamNames,
   resolveRequestBody,
   schemaProperties,
@@ -80,6 +85,12 @@ export type McpRequestHandler = (
   input: Request | McpRequestContext,
 ) => Promise<Response>
 
+type ForwardHeadersPolicy =
+  | { kind: "none" }
+  | { kind: "all" }
+  | { kind: "list"; names: readonly string[] }
+  | { kind: "predicate"; predicate: (name: string, value: string) => boolean }
+
 type ResolvedOptions = {
   path: string
   jsonPath?: string
@@ -91,19 +102,35 @@ type ResolvedOptions = {
   filter?: McpToolsOptions["filter"]
   maxBodyBytes: number
   maxResponseBytes: number
-  forwardHeaders: McpEndpointForwardHeaders
+  forwardHeaders: ForwardHeadersPolicy
 }
 
-type ToolEntry = {
+type CompiledToolEntry = {
   tool: McpTool
   inspection: RouteInspection
   method: string
   meta: RouteOperationMeta | undefined
+  pathNames: string[]
+  queryKeys: Set<string>
+  headerKeys: Set<string>
+  cookieKeys: Set<string>
+  bodyKeys: Set<string>
+  nestedQuery: boolean
+  nestedHeaders: boolean
+  nestedCookie: boolean
+  nestedBody: boolean
+  bodyMeta: ResolvedRequestBody | undefined
+  knownKeys: Set<string>
+  hasQueryValidation: boolean
+  hasBodySchema: boolean
+  httpMethod: string
+  allowsBody: boolean
 }
 
 type ToolIndex = {
   tools: McpTool[]
-  entries: Map<string, ToolEntry>
+  list: Array<Record<string, unknown>>
+  entries: Map<string, CompiledToolEntry>
 }
 
 type JsonRpcId = string | number | null
@@ -152,10 +179,12 @@ const NEVER_FORWARD_HEADERS = new Set([
   "upgrade",
 ])
 
-const JSON_HEADERS = {
+const TEXT_ENCODER = new TextEncoder()
+const JSON_HEADERS = new Headers({
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",
-}
+})
+const NO_STORE_HEADERS = new Headers({ "cache-control": "no-store" })
 
 class McpInvalidParams extends Error {}
 
@@ -190,22 +219,30 @@ function assertByteLimit(value: unknown, name: string): number | undefined {
   return value
 }
 
-function assertForwardHeaders(value: unknown): McpEndpointForwardHeaders | undefined {
-  if (value === undefined) return undefined
-  if (typeof value === "boolean" || typeof value === "function") {
-    return value as McpEndpointForwardHeaders
+function resolveForwardHeaders(value: unknown): ForwardHeadersPolicy {
+  if (value === undefined) return { kind: "list", names: DEFAULT_FORWARD_HEADERS }
+  if (value === false) return { kind: "none" }
+  if (value === true) return { kind: "all" }
+  if (typeof value === "function") {
+    return {
+      kind: "predicate",
+      predicate: value as (name: string, value: string) => boolean,
+    }
   }
   if (!Array.isArray(value)) {
     throw new TypeError(
       "forwardHeaders must be an array of header names, a boolean, or a function",
     )
   }
+  const names: string[] = []
   for (const name of value) {
     if (typeof name !== "string" || name.length === 0) {
       throw new TypeError("forwardHeaders entries must be non-empty strings")
     }
+    const lower = name.toLowerCase()
+    if (!NEVER_FORWARD_HEADERS.has(lower)) names.push(lower)
   }
-  return value.slice()
+  return { kind: "list", names }
 }
 
 function resolveOptions(options: McpEndpointOptions | undefined): ResolvedOptions {
@@ -278,8 +315,7 @@ function resolveOptions(options: McpEndpointOptions | undefined): ResolvedOption
     assertByteLimit(options.maxBodyBytes, "maxBodyBytes") ?? DEFAULT_MAX_BODY_BYTES
   const maxResponseBytes =
     assertByteLimit(options.maxResponseBytes, "maxResponseBytes") ?? maxBodyBytes
-  const forwardHeaders =
-    assertForwardHeaders(options.forwardHeaders) ?? DEFAULT_FORWARD_HEADERS
+  const forwardHeaders = resolveForwardHeaders(options.forwardHeaders)
 
   const resolved: ResolvedOptions = {
     path,
@@ -317,15 +353,16 @@ function jsonResponse(
   status = 200,
   extraHeaders?: Record<string, string>,
 ): Response {
-  const headers = new Headers(JSON_HEADERS)
+  let headers = JSON_HEADERS
   if (extraHeaders) {
+    headers = new Headers(JSON_HEADERS)
     for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value)
   }
   return new Response(JSON.stringify(body), { status, headers })
 }
 
 function textToBytes(text: string): number {
-  return new TextEncoder().encode(text).byteLength
+  return TEXT_ENCODER.encode(text).byteLength
 }
 
 async function readLimitedText(
@@ -382,7 +419,82 @@ async function readLimitedText(
   }
 }
 
-function buildToolIndex(app: McpEndpointApp, options: ResolvedOptions): ToolIndex {
+function collectSourceKeys(validations: readonly RouteValidation[]): {
+  keys: Set<string>
+  nested: boolean
+} {
+  const keys = new Set<string>()
+  let nested = false
+  for (const validation of validations) {
+    const schema = validation.jsonSchema ?? FALLBACK_OBJECT_SCHEMA
+    const names = Object.keys(schemaProperties(schema).properties)
+    if (names.length > 0) {
+      for (const name of names) keys.add(name)
+    } else {
+      nested = true
+    }
+  }
+  return { keys, nested }
+}
+
+function compileToolEntry(
+  tool: McpTool,
+  inspection: RouteInspection,
+  method: string,
+  meta: RouteOperationMeta | undefined,
+): CompiledToolEntry {
+  const indexed = indexValidations(inspection.validations)
+  const pathNames = pathParamNames(inspection.path)
+  const query = collectSourceKeys(indexed.query)
+  const headers = collectSourceKeys(indexed.headers)
+  const cookie = collectSourceKeys(indexed.cookie)
+  const bodyMeta = resolveRequestBody(meta, indexed.body)
+  const bodyKeys = new Set<string>()
+  let nestedBody = false
+  if (bodyMeta !== undefined) {
+    const names = Object.keys(schemaProperties(bodyMeta.schema).properties)
+    if (names.length > 0) {
+      for (const name of names) bodyKeys.add(name)
+    } else {
+      nestedBody = true
+    }
+  }
+  const knownKeys = new Set<string>([
+    ...pathNames,
+    ...query.keys,
+    ...headers.keys,
+    ...cookie.keys,
+    ...bodyKeys,
+  ])
+  const httpMethod = method.toUpperCase()
+  const allowsBody = httpMethod !== "GET" && httpMethod !== "HEAD"
+  return {
+    tool,
+    inspection,
+    method,
+    meta,
+    pathNames,
+    queryKeys: query.keys,
+    headerKeys: headers.keys,
+    cookieKeys: cookie.keys,
+    bodyKeys,
+    nestedQuery: query.nested,
+    nestedHeaders: headers.nested,
+    nestedCookie: cookie.nested,
+    nestedBody,
+    bodyMeta,
+    knownKeys,
+    hasQueryValidation: indexed.query.length > 0,
+    hasBodySchema: bodyMeta !== undefined || nestedBody || bodyKeys.size > 0,
+    httpMethod,
+    allowsBody,
+  }
+}
+
+function buildToolIndex(
+  inspections: readonly RouteInspection[],
+  options: ResolvedOptions,
+): ToolIndex {
   const excluded = new Set<string>([options.path])
   if (options.jsonPath !== undefined) excluded.add(options.jsonPath)
 
@@ -393,7 +505,7 @@ function buildToolIndex(app: McpEndpointApp, options: ResolvedOptions): ToolInde
   }> = []
   const wrapperInspections: RouteInspection[] = []
 
-  for (const inspection of app.inspect()) {
+  for (const inspection of inspections) {
     if (excluded.has(inspection.path)) continue
     const methods: RouteInspection["methods"] = []
     for (const method of inspection.methods) {
@@ -416,19 +528,26 @@ function buildToolIndex(app: McpEndpointApp, options: ResolvedOptions): ToolInde
     toolsOptions,
   )
 
-  const entries = new Map<string, ToolEntry>()
+  const entries = new Map<string, CompiledToolEntry>()
   for (let i = 0; i < included.length; i++) {
     const tool = tools[i]
     const item = included[i]
     if (!tool || !item) continue
-    entries.set(tool.name, {
-      tool,
-      inspection: item.inspection,
-      method: item.method,
-      meta: item.meta,
-    })
+    entries.set(
+      tool.name,
+      compileToolEntry(tool, item.inspection, item.method, item.meta),
+    )
   }
-  return { tools, entries }
+  const list = tools.map((tool) => {
+    const entry: Record<string, unknown> = {
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+    }
+    if (tool.outputSchema !== undefined) entry.outputSchema = tool.outputSchema
+    return entry
+  })
+  return { tools, list, entries }
 }
 
 function scalarToString(value: unknown): string {
@@ -515,28 +634,28 @@ function mergeCookies(headers: Headers, pairs: readonly string[]): void {
 
 function buildForwardHeaders(
   source: Headers,
-  option: McpEndpointForwardHeaders,
+  policy: ForwardHeadersPolicy,
 ): Headers {
   const target = new Headers()
-  if (option === false) return target
+  if (policy.kind === "none") return target
+  if (policy.kind === "list") {
+    for (const name of policy.names) {
+      const value = source.get(name)
+      if (value !== null) target.set(name, value)
+    }
+    return target
+  }
   const copy = (name: string, value: string) => {
     const lower = name.toLowerCase()
     if (NEVER_FORWARD_HEADERS.has(lower)) return
     target.set(lower, value)
   }
-  if (option === true) {
+  if (policy.kind === "all") {
     source.forEach((value, name) => copy(name, value))
-    return target
-  }
-  if (typeof option === "function") {
+  } else {
     source.forEach((value, name) => {
-      if (option(name, value)) copy(name, value)
+      if (policy.predicate(name, value)) copy(name, value)
     })
-    return target
-  }
-  for (const name of option) {
-    const value = source.get(name)
-    if (value !== null) copy(name, value)
   }
   return target
 }
@@ -644,51 +763,28 @@ async function responseToToolResult(
 async function callTool(
   app: McpEndpointApp,
   options: ResolvedOptions,
-  entry: ToolEntry,
+  entry: CompiledToolEntry,
   args: Record<string, unknown>,
   outerReq: Request,
 ): Promise<Record<string, unknown>> {
-  const validations = entry.inspection.validations
-  const pathNames = pathParamNames(entry.inspection.path)
-  const queryKeys = new Set<string>()
-  const headerKeys = new Set<string>()
-  const cookieKeys = new Set<string>()
-  const bodyKeys = new Set<string>()
-  let nestedQuery = false
-  let nestedHeaders = false
-  let nestedCookie = false
-  let nestedBody = false
-
-  for (const validation of validations) {
-    if (validation.source === "params") continue
-    const schema = validation.jsonSchema ?? { type: "object" }
-    const keys = Object.keys(schemaProperties(schema).properties)
-    if (validation.source === "query") {
-      if (keys.length > 0) for (const key of keys) queryKeys.add(key)
-      else nestedQuery = true
-    } else if (validation.source === "headers") {
-      if (keys.length > 0) for (const key of keys) headerKeys.add(key)
-      else nestedHeaders = true
-    } else if (validation.source === "cookie") {
-      if (keys.length > 0) for (const key of keys) cookieKeys.add(key)
-      else nestedCookie = true
-    }
-  }
-
-  const bodyMeta = resolveRequestBody(entry.meta, validations)
-  if (bodyMeta !== undefined) {
-    const keys = Object.keys(schemaProperties(bodyMeta.schema).properties)
-    if (keys.length > 0) for (const key of keys) bodyKeys.add(key)
-    else nestedBody = true
-  }
-
-  const knownKeys = new Set<string>([
-    ...pathNames,
-    ...queryKeys,
-    ...headerKeys,
-    ...cookieKeys,
-    ...bodyKeys,
-  ])
+  const {
+    inspection,
+    pathNames,
+    queryKeys,
+    headerKeys,
+    cookieKeys,
+    bodyKeys,
+    nestedQuery,
+    nestedHeaders,
+    nestedCookie,
+    nestedBody,
+    bodyMeta,
+    knownKeys,
+    hasQueryValidation,
+    hasBodySchema,
+    httpMethod,
+    allowsBody,
+  } = entry
   const consumed = new Set<string>()
 
   let nestedParams: Record<string, unknown> | undefined
@@ -719,7 +815,7 @@ async function callTool(
     pathValues.wildcard = args["*"]
     consumed.add("*")
   }
-  const targetPath = buildTargetPath(entry.inspection.path, pathNames, pathValues)
+  const targetPath = buildTargetPath(inspection.path, pathNames, pathValues)
 
   const query = new URLSearchParams()
   const addQueryObject = (value: Record<string, unknown>) => {
@@ -827,12 +923,10 @@ async function callTool(
   }
   mergeCookies(headers, cookiePairsList)
 
-  const method = entry.method.toUpperCase()
-  const allowsBody = method !== "GET" && method !== "HEAD"
+  const method = httpMethod
   let hasNestedBody = false
   let nestedBodyValue: unknown
   const bodyFlat: Record<string, unknown> = {}
-  const hasBodySchema = bodyMeta !== undefined || nestedBody || bodyKeys.size > 0
 
   if (nestedBody && Object.hasOwn(args, "body")) {
     hasNestedBody = true
@@ -856,9 +950,6 @@ async function callTool(
     consumed.add("body")
   }
 
-  const hasQueryValidation = validations.some(
-    (validation) => validation.source === "query",
-  )
   for (const key of Object.keys(args)) {
     if (consumed.has(key)) continue
     const value = args[key]
@@ -945,7 +1036,8 @@ async function handleMcpRequest(
   app: McpEndpointApp,
   options: ResolvedOptions,
   req: Request,
-  preParsed?: { value: unknown },
+  preParsed: { value: unknown } | undefined,
+  getToolIndex: () => ToolIndex,
 ): Promise<Response> {
   if (req.method !== "POST") {
     return jsonResponse(
@@ -1043,10 +1135,7 @@ async function handleMcpRequest(
   const method = message.method
 
   if (!hasId) {
-    return new Response(null, {
-      status: 202,
-      headers: { "cache-control": "no-store" },
-    })
+    return new Response(null, { status: 202, headers: NO_STORE_HEADERS })
   }
 
   let params: Record<string, unknown> | undefined
@@ -1081,20 +1170,7 @@ async function handleMcpRequest(
   }
 
   if (method === "tools/list") {
-    const { tools } = buildToolIndex(app, options)
-    return jsonResponse(
-      rpcResult(id, {
-        tools: tools.map((tool) => {
-          const entry: Record<string, unknown> = {
-            name: tool.name,
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-          }
-          if (tool.outputSchema !== undefined) entry.outputSchema = tool.outputSchema
-          return entry
-        }),
-      }),
-    )
+    return jsonResponse(rpcResult(id, { tools: getToolIndex().list }))
   }
 
   if (method === "tools/call") {
@@ -1116,8 +1192,7 @@ async function handleMcpRequest(
       }
       args = rawArgs
     }
-    const { entries } = buildToolIndex(app, options)
-    const entry = entries.get(name)
+    const entry = getToolIndex().entries.get(name)
     if (!entry) {
       return jsonResponse(rpcError(id, -32602, `Unknown tool: ${name}`), 200)
     }
@@ -1146,6 +1221,25 @@ function makeHandler(
   app: McpEndpointApp,
   options: ResolvedOptions,
 ): McpRequestHandler {
+  let cachedRevision: string | undefined
+  let cachedIndex: ToolIndex | undefined
+  const getToolIndex = (): ToolIndex => {
+    const inspections = app.inspect()
+    const revision = inspectionRevision(inspections)
+    if (
+      revision !== undefined &&
+      revision === cachedRevision &&
+      cachedIndex !== undefined
+    ) {
+      return cachedIndex
+    }
+    const index = buildToolIndex(inspections, options)
+    if (revision !== undefined) {
+      cachedRevision = revision
+      cachedIndex = index
+    }
+    return index
+  }
   return async (input) => {
     let req: Request
     let preParsed: { value: unknown } | undefined
@@ -1163,7 +1257,7 @@ function makeHandler(
         }
       }
     }
-    return handleMcpRequest(app, options, req, preParsed)
+    return handleMcpRequest(app, options, req, preParsed, getToolIndex)
   }
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   createApp,
+  validate,
   generateLlmsTxt,
   generateMcpTools,
   generateOpenApi,
@@ -9,6 +10,7 @@ import {
   renderOpenApiDocs,
   type Middleware,
   type OpenApiDocument,
+  type StandardSchemaV1,
 } from "../index.ts"
 import { createApp as createTinyApp } from "../tiny.ts"
 import { send } from "../test/helpers.ts"
@@ -296,6 +298,46 @@ describe("openApiDocs plugin", () => {
     expect(() => jsonCollision.plugin(openApiDocs())).toThrow(
       /jsonPath "\/openapi.json" collides with an existing route/,
     )
+  })
+
+  test("caches generated documents and pages until routes or metadata change", async () => {
+    const schema: StandardSchemaV1<unknown, unknown> = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        validate: (value) => ({ value }),
+      },
+    }
+    const app = createApp()
+      .get("/a", () => Response.json({ a: true }))
+      .plugin(openApiDocs())
+
+    const firstJson = (await (await send(app, "/openapi.json")).json()) as OpenApiDocument
+    expect(firstJson.paths["/a"]).toBeDefined()
+    expect(await (await send(app, "/docs")).text()).toContain("/a")
+
+    app.get("/b", () => Response.json({ b: true }))
+    const secondJson = (await (await send(app, "/openapi.json")).json()) as OpenApiDocument
+    expect(secondJson.paths["/a"]).toBeDefined()
+    expect(secondJson.paths["/b"]).toBeDefined()
+    expect(await (await send(app, "/docs")).text()).toContain("/b")
+
+    app.describe("/a", { summary: "Updated A" })
+    const thirdJson = (await (await send(app, "/openapi.json")).json()) as OpenApiDocument
+    expect(thirdJson.paths["/a"]?.get?.summary).toBe("Updated A")
+    expect(await (await send(app, "/docs")).text()).toContain("Updated A")
+
+    app.use(
+      validate(schema, {
+        source: "query",
+        jsonSchema: {
+          type: "object",
+          properties: { page: { type: "string" } },
+        },
+      }),
+    )
+    const fourthJson = (await (await send(app, "/openapi.json")).json()) as OpenApiDocument
+    expect(fourthJson.paths["/a"]?.get?.parameters?.some((p) => p.name === "page")).toBe(true)
   })
 
   test("works with the tiny app entry", async () => {

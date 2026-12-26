@@ -12,17 +12,13 @@ export const FALLBACK_OBJECT_SCHEMA: JsonSchema = { type: "object" }
 export const FALLBACK_RESPONSE_SCHEMA: JsonSchema = {}
 
 export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    typeof (value as StandardSchemaV1)["~standard"]?.validate === "function"
-  )
+  return typeof (value as StandardSchemaV1 | undefined)?.["~standard"]?.validate === "function"
 }
 
 export function isJsonSchema(value: unknown): value is JsonSchema {
   return (
     typeof value === "boolean" ||
-    (value !== null && typeof value === "object" && !Array.isArray(value))
+    (!!value && typeof value === "object" && !Array.isArray(value))
   )
 }
 
@@ -40,34 +36,43 @@ export type SchemaProperties = {
   required: string[]
 }
 
+const SCHEMA_PROPERTIES_CACHE = new WeakMap<object, SchemaProperties>()
+
 export function schemaProperties(schema: JsonSchema): SchemaProperties {
+  if (typeof schema !== "object" || !schema) {
+    return { properties: {}, required: [] }
+  }
+  let result = SCHEMA_PROPERTIES_CACHE.get(schema)
+  if (result) return result
   const properties: Record<string, JsonSchema> = {}
   const required: string[] = []
-  if (typeof schema === "object" && schema !== null) {
-    const raw = schema.properties
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      for (const [name, value] of Object.entries(raw)) {
-        if (isJsonSchema(value)) properties[name] = value
-      }
-    }
-    if (Array.isArray(schema.required)) {
-      for (const name of schema.required) {
-        if (typeof name === "string" && !required.includes(name)) required.push(name)
-      }
+  const raw = schema.properties
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [name, value] of Object.entries(raw)) {
+      if (isJsonSchema(value)) properties[name] = value
     }
   }
-  return { properties, required }
+  if (Array.isArray(schema.required)) {
+    for (const name of schema.required) {
+      if (typeof name === "string" && !required.includes(name)) required.push(name)
+    }
+  }
+  result = { properties, required }
+  SCHEMA_PROPERTIES_CACHE.set(schema, result)
+  return result
 }
 
 export function pathParamNames(path: string): string[] {
   const names: string[] = []
   const segments = path.split("/")
-  for (let i = 0; i < segments.length; i++) {
-    const segment = segments[i]!
-    let name: string | undefined
-    if (segment.startsWith(":") && segment.length > 1) name = segment.slice(1)
-    else if (segment === "*" && i === segments.length - 1) name = "wildcard"
-    if (name !== undefined && !names.includes(name)) names.push(name)
+  for (const [i, segment] of segments.entries()) {
+    const name =
+      segment[0] === ":"
+        ? segment.slice(1)
+        : segment === "*" && i === segments.length - 1
+          ? "wildcard"
+          : ""
+    if (name && !names.includes(name)) names.push(name)
   }
   return names
 }
@@ -96,33 +101,23 @@ export function applyPathPrefix(prefix: string | undefined, path: string): strin
 export function operationIdFor(method: string, path: string): string {
   const segments = path.split("/").filter(Boolean)
   let name = method.toLowerCase()
-  if (segments.length === 0) return `${name}Root`
+  if (!segments.length) return `${name}Root`
   for (const segment of segments) {
-    if (segment.startsWith(":") && segment.length > 1) {
-      name += `By${capitalize(segment.slice(1))}`
-    } else if (segment === "*") {
-      name += "Wildcard"
-    } else {
-      name += capitalize(segment)
-    }
+    name +=
+      segment === "*"
+        ? "Wildcard"
+        : segment[0] === ":" && segment.length > 1
+          ? `By${capitalize(segment.slice(1))}`
+          : capitalize(segment)
   }
   return name
 }
 
 function capitalize(value: string): string {
-  const cleaned = value.replace(/[^A-Za-z0-9]+/g, " ").trim()
-  if (cleaned === "") return ""
-  return cleaned
-    .split(/\s+/)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join("")
-}
-
-export function validationSchema(
-  validation: RouteValidation,
-  fallback: JsonSchema = FALLBACK_OBJECT_SCHEMA,
-): JsonSchema {
-  return validation.jsonSchema ?? fallback
+  return value
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .trim()
+    .replace(/(?:^|\s)(\S)/g, (_, character: string) => character.toUpperCase())
 }
 
 export function mergeValidationProperties(
@@ -131,10 +126,8 @@ export function mergeValidationProperties(
   const properties: Record<string, JsonSchema> = {}
   const required: string[] = []
   for (const validation of validations) {
-    const extracted = schemaProperties(validationSchema(validation))
-    for (const [name, schema] of Object.entries(extracted.properties)) {
-      properties[name] = schema
-    }
+    const extracted = schemaProperties(validation.jsonSchema ?? FALLBACK_OBJECT_SCHEMA)
+    Object.assign(properties, extracted.properties)
     for (const name of extracted.required) {
       if (!required.includes(name)) required.push(name)
     }
@@ -142,13 +135,40 @@ export function mergeValidationProperties(
   return { properties, required }
 }
 
-const JSON_SCHEMA_KEYWORDS = new Set([
-  "type", "properties", "items", "prefixItems", "anyOf", "oneOf", "allOf",
-  "not", "enum", "const", "$ref", "$defs", "additionalProperties",
-])
+export type ValidationBuckets = {
+  params: RouteValidation[]
+  query: RouteValidation[]
+  headers: RouteValidation[]
+  cookie: RouteValidation[]
+  body: RouteValidation[]
+}
+
+/** Group route validations by source once for repeated metadata scans. */
+export function indexValidations(validations: readonly RouteValidation[]): ValidationBuckets {
+  const buckets: ValidationBuckets = {
+    params: [],
+    query: [],
+    headers: [],
+    cookie: [],
+    body: [],
+  }
+  for (const validation of validations) buckets[validation.source].push(validation)
+  return buckets
+}
+
+const INSPECTION_REVISION = Symbol.for("mushiki.r")
+
+/** Read the inspection revision token stamped by `inspectRoutes()`. */
+export function inspectionRevision(inspections: unknown): string | undefined {
+  const revision = (inspections as Record<PropertyKey, unknown>)[INSPECTION_REVISION]
+  return typeof revision === "string" ? revision : undefined
+}
+
+const JSON_SCHEMA_KEYWORDS =
+  /^(?:type|properties|items|prefixItems|anyOf|oneOf|allOf|not|enum|const|\$ref|\$defs|additionalProperties)$/
 
 function hasJsonSchemaKeyword(value: Record<string, unknown>): boolean {
-  for (const key in value) if (JSON_SCHEMA_KEYWORDS.has(key)) return true
+  for (const key in value) if (JSON_SCHEMA_KEYWORDS.test(key)) return true
   return false
 }
 
@@ -189,21 +209,22 @@ export function resolveRequestBody(
   meta: RouteOperationMeta | undefined,
   validations: readonly RouteValidation[],
 ): ResolvedRequestBody | undefined {
-  const bodyValidations = validations.filter((validation) => validation.source === "body")
-  const lastBody = bodyValidations.at(-1)
+  let body: RouteValidation | undefined
+  for (let i = validations.length; i--; ) {
+    if (validations[i]!.source === "body") {
+      body = validations[i]
+      break
+    }
+  }
   const requestBody = meta?.requestBody
-  if (requestBody === undefined && lastBody === undefined) return undefined
-
+  if (requestBody === undefined && body === undefined) return undefined
   let description: string | undefined
-  let required = true
-  let contentType = "application/json"
+  let required: boolean | undefined
+  let contentType: string | undefined
   let schema: JsonSchema | undefined
-
   if (requestBody !== undefined) {
     if (isRequestBodyMeta(requestBody)) {
-      description = requestBody.description
-      required = requestBody.required ?? true
-      contentType = requestBody.contentType ?? "application/json"
+      ;({ description, required, contentType } = requestBody)
       if (requestBody.schema !== undefined) {
         schema = toJsonSchema(requestBody.schema, FALLBACK_OBJECT_SCHEMA)
       }
@@ -211,14 +232,10 @@ export function resolveRequestBody(
       schema = toJsonSchema(requestBody, FALLBACK_OBJECT_SCHEMA)
     }
   }
-  if (schema === undefined && lastBody !== undefined) {
-    schema = lastBody.jsonSchema ?? FALLBACK_OBJECT_SCHEMA
-  }
-  if (schema === undefined) schema = FALLBACK_OBJECT_SCHEMA
-
+  schema ??= body?.jsonSchema ?? FALLBACK_OBJECT_SCHEMA
   const resolved: ResolvedRequestBody = {
-    required,
-    contentType,
+    required: required ?? true,
+    contentType: contentType ?? "application/json",
     schema,
   }
   if (description !== undefined) resolved.description = description
@@ -296,12 +313,9 @@ export function collectResponseValidationSchemas(
   for (const validation of validations) {
     for (const [status, schema] of Object.entries(validation.responses)) {
       const jsonSchema = validation.jsonSchema?.[status]
-      derived.set(
-        openApiResponseStatusKey(status),
-        jsonSchema === undefined
-          ? { schema, parse: validation.parse }
-          : { schema, jsonSchema, parse: validation.parse },
-      )
+      const entry: ResponseValidationSchemaEntry = { schema, parse: validation.parse }
+      if (jsonSchema !== undefined) entry.jsonSchema = jsonSchema
+      derived.set(openApiResponseStatusKey(status), entry)
     }
   }
   return derived
