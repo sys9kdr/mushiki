@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   createApp,
+  defineRoutes,
   helmet,
   type App,
   type AppOptions,
@@ -137,6 +138,48 @@ describe("route groups", () => {
     })
     await expectText(await app.request("/api/health"), "ok")
     expectStatus(await app.request("/health"), 404)
+  })
+
+  test("group, plugin, and defineRoutes callbacks may return route fragments", async () => {
+    const app = createApp()
+      .get("/known", () => new Response("known"))
+      .group("/api", (group) => {
+        const list = group.get("/items", jsonHandler("items"))
+        const item = group.get("/items/:id", jsonHandler("item"))
+        return [list, item]
+      })
+      .plugin((pluginApp) => [
+        pluginApp.get("/plugin-a", () => new Response("a")),
+        pluginApp.post("/plugin-b", () => new Response("b")),
+      ])
+    await expectJson(await app.request("/api/items"), { label: "items", params: {} })
+    await expectJson(await app.request("/api/items/42"), {
+      label: "item",
+      params: { id: "42" },
+    })
+    await expectText(await app.request("/plugin-a"), "a")
+    await expectText(await app.request("/plugin-b", { method: "POST" }), "b")
+
+    const defined = defineRoutes("/v1/api", (route) => {
+      return [
+        route.get("/items", jsonHandler("items")),
+        route.get("/items/:id", jsonHandler("item")),
+      ]
+    })
+    expect(Object.keys(defined.toBun().routes).sort()).toEqual([
+      "/v1/api/items",
+      "/v1/api/items/:id",
+    ])
+    await expectJson(await defined.request("/v1/api/items"), {
+      label: "items",
+      params: {},
+    })
+
+    expect(() => defineRoutes("api", () => {})).toThrow(TypeError)
+    expect(() => defineRoutes("/api", null as any)).toThrow(/callback must be a function/)
+    expect(() =>
+      defineRoutes("/api", (async () => {}) as unknown as (route: any) => void),
+    ).toThrow(/synchronous/)
   })
 
   test("route methods accept more than three route-level middleware in order", async () => {

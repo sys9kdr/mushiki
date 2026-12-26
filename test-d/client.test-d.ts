@@ -5,6 +5,7 @@
  */
 import {
   createApp,
+  definePlugin,
   defineRoutes,
   validate,
   type Client,
@@ -516,6 +517,53 @@ const definedTyped = defineRoutes((app) =>
 type _DefinedRoutes = Expect<Equal<keyof RoutesOf<typeof definedTyped>, "/defined/:id">>
 const definedClient = createClient<typeof definedTyped>({ baseUrl: "https://api.test" })
 void (await definedClient.get("/defined/:id", { params: { id: "1" } }))
+
+// Block-style callbacks can return an array/tuple of chained route apps.
+const fragmentClientApp = createApp().group("/api", (group) => {
+  const list = group.get("/items", () => new Response("items"))
+  const item = group.get("/items/:id", () => new Response("item"))
+  return [list, item]
+})
+type _FragmentClientRoutes = Expect<
+  Equal<keyof RoutesOf<typeof fragmentClientApp>, "/api/items" | "/api/items/:id">
+>
+const fragmentClient = createClient<typeof fragmentClientApp>({
+  baseUrl: "https://api.test",
+})
+void (await fragmentClient.get("/api/items"))
+void (await fragmentClient.get("/api/items/:id", { params: { id: "1" } }))
+// @ts-expect-error route-fragment arrays do not widen to arbitrary paths
+fragmentClient.get("/api/missing")
+
+const fragmentPlugin = definePlugin({
+  id: "fragment-client-plugin",
+  fn: (pluginApp) => [
+    pluginApp.get(
+      "/plugin-one",
+      () => Response.json({ one: 1 }) as TypedResponse<{ one: number }>,
+    ),
+    pluginApp.get("/plugin-two", () => new Response("two")),
+  ],
+})
+const fragmentPluginClientApp = createApp().plugin(fragmentPlugin)
+const fragmentPluginClient = createClient<typeof fragmentPluginClientApp>({
+  baseUrl: "https://api.test",
+})
+const pluginOne = await fragmentPluginClient.get("/plugin-one", { parse: "json" })
+type _FragmentPluginResponse = Expect<Equal<typeof pluginOne, { one: number }>>
+void (await fragmentPluginClient.get("/plugin-two"))
+// @ts-expect-error fragment plugin routes remain exact
+fragmentPluginClient.get("/plugin-missing")
+
+const prefixedDefinedClientApp = defineRoutes("/api", (route) => [
+  route.get("/items/:id", () => new Response("item")),
+])
+const prefixedDefinedClient = createClient<typeof prefixedDefinedClientApp>({
+  baseUrl: "https://api.test",
+})
+void (await prefixedDefinedClient.get("/api/items/:id", { params: { id: "1" } }))
+// @ts-expect-error defineRoutes prefix is baked into client route keys
+prefixedDefinedClient.get("/items/:id", { params: { id: "1" } })
 
 // basePath is baked into route-map keys at the type level.
 const basePathTyped = createApp({ basePath: "/api/" })
