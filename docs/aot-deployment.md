@@ -150,28 +150,6 @@ findings, and then verifies the compiled binary's runtime behavior.
   `tsconfig.json`, or source files beside the executable unless
   explicitly opted in or mounted.
 
-## Bun-only runtime and build notes
-
-- **AOT and bytecode:** Bun 1.5.0 rejects `--bytecode` together with
-  `bun compile`; keep the existing `bun compile --no-script --trim
-  --minify` contract. Plain `bun build --compile --bytecode` adds a large
-  sidecar for little startup gain and is not used here.
-- **bunfig.toml:** the repository uses `bunfig.toml` only for safe
-  project defaults (`telemetry = false`, stable test coverage behavior).
-  Standalone AOT/trim executables do not autoload it; do not rely on it
-  for production runtime configuration.
-- **Runtime flags:** avoid `--smol` and JSC tuning flags in production.
-  Measurements on Bun 1.5.0 showed they slow down request handling and
-  tests; `--smol` is only a memory-constrained fallback.
-- **Server options:** production apps may pass `development: false`,
-  `maxRequestBodySize`, and `idleTimeout` through `app.start()` /
-  `Bun.serve()` options. Long-lived SSE/streaming routes should pair with
-  `idleTimeout(0)` where the proxy also allows it.
-- **Static zero-copy:** static `Response`, `Bun.file()`, `HTMLBundle`, and
-  `{ dir }` route values are passed through untouched only when no
-  middleware or finalizer applies; adding middleware or finalizers wraps
-  them and gives up the native fast path.
-
 ## CI and nightly checks
 
 - **CI (`ci.yml`):** runs typecheck, type tests, the coverage gate (full
