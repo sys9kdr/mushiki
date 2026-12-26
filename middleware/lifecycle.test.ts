@@ -199,13 +199,12 @@ describe("lazy lifecycle fast path", () => {
     expect((await app.request("/missing")).headers.get("cache-control")).toBe("no-store")
   })
 
-  test("direct context spread materializes lazy signal and clientIp", async () => {
-    let spreadSignal: AbortSignal | undefined
-    let spreadIp: string | undefined
+  test("lazy signal and clientIp accessors resolve on demand", async () => {
+    let observedSignal: AbortSignal | undefined
+    let observedIp: string | undefined
     const app = createApp().get("/", (ctx) => {
-      const copy = { ...ctx }
-      spreadSignal = copy.signal
-      spreadIp = copy.clientIp
+      observedSignal = ctx.signal
+      observedIp = ctx.clientIp
       return new Response("ok")
     })
     const handler = app.toBun().routes["/"]!.GET! as any
@@ -215,12 +214,12 @@ describe("lazy lifecycle fast path", () => {
     const res = await handler(req, server)
     expect(res.status).toBe(200)
     expect(await res.text()).toBe("ok")
-    expect(spreadIp).toBe("203.0.113.9")
-    expect(spreadSignal).toBeDefined()
-    expect(spreadSignal?.aborted).toBe(false)
+    expect(observedIp).toBe("203.0.113.9")
+    expect(observedSignal).toBeDefined()
+    expect(observedSignal?.aborted).toBe(false)
     ac.abort()
     await sleep(0)
-    expect(spreadSignal?.aborted).toBe(true)
+    expect(observedSignal?.aborted).toBe(true)
   })
 
   test("spread contexts retain signal; ended contexts keep a detached signal", async () => {

@@ -1289,6 +1289,15 @@ function compose<State>(
           throw new Error("next() called multiple times in the same middleware")
         }
         called = true
+        if (c !== undefined && c !== ctx && c.req === ctx!.req) {
+          // Spreading a RequestContext only copies own fields, so restore
+          // lazy prototype accessors on replacement contexts.
+          if (!("signal" in (c as any))) (c as Context<State>).signal = ctx!.signal
+          if (!("clientIp" in (c as any))) {
+            const ip = ctx!.clientIp
+            if (ip !== undefined) (c as Context<State>).clientIp = ip
+          }
+        }
         return inner(c ?? ctx)
       })
     }
@@ -1495,9 +1504,12 @@ class RequestContext<State> {
     this.server = server
     ;(this as any)[LIFECYCLE_RUNTIME] = runtime
     ;(this as any)[LIFECYCLE_EPOCH] = epoch
-    Object.defineProperties(this, CONTEXT_ACCESSORS)
   }
 }
+
+// Prototype accessors are installed once per process instead of defining two
+// own properties on every request context.
+Object.defineProperties(RequestContext.prototype, CONTEXT_ACCESSORS)
 
 function makeContext<State>(
   req: Request,
@@ -1548,6 +1560,106 @@ function makeDrainContext<State>(
     server,
     signal: req.signal,
   } as unknown as Context<State>
+}
+
+function finishErrorResult<State>(
+  result: Response | Promise<Response>,
+  req: Request,
+  lifecycle: LifecycleRuntime,
+  route: string | undefined,
+  epoch: number,
+): Response | Promise<Response> {
+  if (result instanceof Promise) {
+    return result.then(
+      (response) => finishRouteResponse(req, lifecycle, route, epoch, response),
+      (error) => {
+        failRouteRequest(req, lifecycle, epoch, error)
+        throw error
+      },
+    )
+  }
+  return finishRouteResponse(req, lifecycle, route, epoch, result)
+}
+
+/**
+ * Specialized path for a handler with no middleware and no finalizers: skips
+ * the generic compose/wrapRoute layers, onContext capture, and extra
+ * try/catch hop while preserving the exact lifecycle/error contract.
+ */
+function wrapBareHandler<State>(
+  handler: Handler<State>,
+  route: string | undefined,
+  lifecycle: LifecycleRuntime,
+  allowDuringDrain: boolean,
+  handleError: ErrorSink<State>,
+  initialState: () => State,
+  cloneParams: boolean,
+): RouteHandler {
+  return (req, server) => {
+    if (lifecycle.rejecting() && !allowDuringDrain) return drainResponse()
+    const epoch = lifecycle.beginRequest()
+    let ctx: Context<State>
+    try {
+      ctx = makeContext<State>(
+        req,
+        server,
+        initialState,
+        cloneParams,
+        route,
+        lifecycle,
+        epoch,
+      )
+    } catch (error) {
+      failRouteRequest(req, lifecycle, epoch, error)
+      throw error
+    }
+    const fail = (error: unknown): Response | Promise<Response> =>
+      finishErrorResult(handleError(error, ctx), req, lifecycle, route, epoch)
+    let result: Response | Promise<Response>
+    try {
+      result = handler(ctx)
+    } catch (error) {
+      return fail(error)
+    }
+    if (result instanceof Response) {
+      return finishRouteResponse(req, lifecycle, route, epoch, result)
+    }
+    if (result instanceof Promise) {
+      return result.then(
+        (response) => {
+          let checked: Response
+          try {
+            checked = assertResponse(response, "handler/middleware", req)
+          } catch (error) {
+            return fail(error)
+          }
+          return finishRouteResponse(req, lifecycle, route, epoch, checked)
+        },
+        (error) => fail(error),
+      )
+    }
+    if (isThenable(result)) {
+      return Promise.resolve(result).then(
+        (response) => {
+          let checked: Response
+          try {
+            checked = assertResponse(response, "handler/middleware", req)
+          } catch (error) {
+            return fail(error)
+          }
+          return finishRouteResponse(req, lifecycle, route, epoch, checked)
+        },
+        (error) => fail(error),
+      )
+    }
+    let checked: Response
+    try {
+      checked = assertResponse(result, "handler/middleware", req)
+    } catch (error) {
+      return fail(error)
+    }
+    return finishRouteResponse(req, lifecycle, route, epoch, checked)
+  }
 }
 
 function wrapRoute<State>(
@@ -1645,6 +1757,20 @@ function toRouteValue<State>(
   finalizers?: readonly FinalizeHandler<any>[],
 ): RouteHandler | StaticRouteValue {
   if (typeof handler === "function") {
+    if (
+      chain.length === 0 &&
+      (finalizers === undefined || finalizers.length === 0)
+    ) {
+      return wrapBareHandler(
+        handler,
+        route,
+        lifecycle,
+        isAllowDuringDrain(handler),
+        handleError,
+        initialState,
+        cloneParams,
+      )
+    }
     return wrapRoute(
       compose(handler, chain, handleError, initialState, cloneParams, route),
       route,
