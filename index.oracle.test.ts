@@ -972,6 +972,70 @@ test("state is fresh per request when no initialState is supplied", async () => 
   expect(second).toEqual({ hits: 1 });
 });
 
+test("explicit empty initialState is still copied fresh per request", async () => {
+  const seen: object[] = [];
+  const app = createApp<{ hits?: number }>({});
+  app.get("/", (ctx) => {
+    seen.push(ctx.state);
+    const had = ctx.state.hits ?? null;
+    ctx.state.hits = 1;
+    return Response.json({ had });
+  });
+  expect(await (await app.request("/")).json()).toEqual({ had: null });
+  expect(await (await app.request("/")).json()).toEqual({ had: null });
+  expect(seen).toHaveLength(2);
+  expect(seen[0]).not.toBe(seen[1]);
+});
+
+test("createApp options form accepts initialState value and factory", async () => {
+  const valueApp = createApp<{ count: number }>({
+    initialState: { count: 7 },
+  });
+  valueApp.get("/", (ctx) => {
+    const count = ctx.state.count;
+    ctx.state.count++;
+    return Response.json({ count });
+  });
+  expect(await (await valueApp.request("/")).json()).toEqual({ count: 7 });
+  expect(await (await valueApp.request("/")).json()).toEqual({ count: 7 });
+
+  let calls = 0;
+  const factoryApp = createApp<{ id: number }>({
+    initialState: () => ({ id: ++calls }),
+  });
+  factoryApp.get("/", (ctx) => Response.json(ctx.state));
+  expect(calls).toBe(0);
+  expect(await (await factoryApp.request("/")).json()).toEqual({ id: 1 });
+  expect(await (await factoryApp.request("/")).json()).toEqual({ id: 2 });
+  expect(calls).toBe(2);
+
+  const ignoreApp = createApp<{ count: number }>({
+    initialState: { count: 3 },
+    trailingSlash: "ignore",
+  });
+  ignoreApp.get("/x", (ctx) => new Response(String(ctx.state.count)));
+  expect(await (await ignoreApp.request("/x/")).text()).toBe("3");
+});
+
+test("createApp keeps state objects containing non-option keys", async () => {
+  const app = createApp<{ initialState: { n: number }; other: string }>({
+    initialState: { n: 1 },
+    other: "state",
+  });
+  app.get("/", (ctx) => Response.json(ctx.state));
+  expect(await (await app.request("/")).json()).toEqual({
+    initialState: { n: 1 },
+    other: "state",
+  });
+
+  const twoArg = createApp<{ initialState: string }>(
+    { initialState: "state" },
+    { trailingSlash: "ignore" },
+  );
+  twoArg.get("/x", (ctx) => new Response(ctx.state.initialState));
+  expect(await (await twoArg.request("/x/")).text()).toBe("state");
+});
+
 test("stop() removes signal handlers so a later SIGINT is not handled by the app", async () => {
   const script =
     "import { createApp } from " + JSON.stringify(new URL("./index.ts", import.meta.url).pathname) + ";\n" +

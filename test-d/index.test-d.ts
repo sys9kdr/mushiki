@@ -226,9 +226,22 @@ factoryApp.get("/factory", (ctx) => {
   return new Response(String(count))
 })
 
+// Options-object form accepts initialState value and factory.
+const optionsInitialStateApp = createApp<{ count: number }>({
+  initialState: { count: 0 },
+})
+const optionsInitialStateFactoryApp = createApp<{ count: number }>({
+  initialState: () => ({ count: 0 }),
+})
+optionsInitialStateApp.get("/", (ctx) => new Response(String(ctx.state.count)))
+optionsInitialStateFactoryApp.get("/", (ctx) => new Response(String(ctx.state.count)))
+
 // Initial state must match the declared State type.
 // @ts-expect-error initial state count must be a number
 createApp<{ count: number }>({ count: "zero" })
+
+// @ts-expect-error options initialState count must be a number
+createApp<{ count: number }>({ initialState: { count: "zero" } })
 
 // @ts-expect-error factory result must match the declared State type
 createApp<{ count: number }>(() => ({ count: "zero" }))

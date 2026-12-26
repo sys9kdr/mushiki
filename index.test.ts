@@ -1,5 +1,6 @@
 import { describe, expect, test, afterEach } from "bun:test"
 import { createApp, type App, type Method, type Middleware, type Next, type StaticRouteValue } from "./index.ts"
+import { markSingleNext } from "./middleware/internal.ts"
 
 const servers: ReturnType<typeof Bun.serve>[] = []
 
@@ -1108,6 +1109,81 @@ describe("lazy context path/query and mount handlers", () => {
 
     const rootMounted = createApp().mount("/", (req) => new Response(new URL(req.url).pathname))
     expect(await (await rootMounted.request("/anything")).text()).toBe("/anything")
+  })
+
+  test("root and prefixed mounts preserve URL query/hash, method, headers, and bodies", async () => {
+    const handler = async (req: Request) => {
+      const url = new URL(req.url)
+      const body =
+        req.method === "GET" || req.method === "HEAD" ? null : await req.text()
+      return Response.json({
+        path: url.pathname,
+        search: url.search,
+        hash: url.hash,
+        method: req.method,
+        header: req.headers.get("x-mount"),
+        body,
+      })
+    }
+    const app = createApp().mount("/", handler).mount("/api", handler)
+
+    const root = await app.request("/root/path?x=1#frag", {
+      method: "POST",
+      headers: { "x-mount": "yes", "content-type": "text/plain" },
+      body: "root-body",
+    })
+    expect(await root.json()).toEqual({
+      path: "/root/path",
+      search: "?x=1",
+      hash: "#frag",
+      method: "POST",
+      header: "yes",
+      body: "root-body",
+    })
+
+    const prefixed = await app.request("/api/users?q=2#hash", {
+      method: "PUT",
+      headers: { "x-mount": "prefix", "content-type": "text/plain" },
+      body: "prefix-body",
+    })
+    expect(await prefixed.json()).toEqual({
+      path: "/users",
+      search: "?q=2",
+      hash: "#hash",
+      method: "PUT",
+      header: "prefix",
+      body: "prefix-body",
+    })
+
+    const exact = await app.request("/api?q=3#h", {
+      headers: { "x-mount": "exact" },
+    })
+    expect(await exact.json()).toEqual({
+      path: "/",
+      search: "?q=3",
+      hash: "#h",
+      method: "GET",
+      header: "exact",
+      body: null,
+    })
+  })
+
+  test("post-registration single-next marking is picked up at chain build", async () => {
+    let downstream = 0
+    const middleware: Middleware = (ctx, next) => {
+      const first = next(ctx)
+      const second = next(ctx)
+      return Promise.resolve(first).then(() => second)
+    }
+    const app = createApp()
+      .use(middleware)
+      .get("/", () => {
+        downstream++
+        return new Response("ok")
+      })
+    markSingleNext(middleware)
+    expect(await (await app.request("/")).text()).toBe("ok")
+    expect(downstream).toBe(2)
   })
 
   test("app.on registers multiple methods and normalizes/validates input", async () => {

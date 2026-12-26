@@ -50,6 +50,7 @@ import {
   type MiddlewareEntry,
   type MergeMiddlewareStates,
   type Next,
+  type ResolvedInitialState,
   type RouteHandler,
   type Routes,
   type ServeConfig,
@@ -153,7 +154,7 @@ export class App<State = {}> {
   private eh: ErrorHandler<State> = defaultErrorHandler
   private fb?: FallbackHandler<State>
   private wh?: Bun.WebSocketHandler<any>
-  private readonly init: () => State
+  private readonly init: ResolvedInitialState<State>
   private readonly reg: PluginRegistry
 
   constructor(initialState?: InitialState<State>, options?: TinyAppOptions) {
@@ -524,7 +525,7 @@ function toRouteValue<State>(
   handler: Handler<State> | StaticRouteValue,
   chain: Middleware<State>[],
   handleError: ErrorSink<State>,
-  initialState: () => State,
+  initialState: ResolvedInitialState<State>,
   cloneParams: boolean,
   route: string,
   finalizers?: readonly FinalizeHandler<any>[],

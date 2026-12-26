@@ -4,7 +4,6 @@ import {
   assertResponse,
   combineFinalizers,
   compose,
-  EMPTY_INITIAL_STATE,
   fetchMiddlewareChain,
   freshStaticResponse,
   inScopePath,
@@ -38,6 +37,7 @@ import {
   type MiddlewareState,
   type MergeMiddlewareStates,
   type Next,
+  type ResolvedInitialState,
   type RouteHandler,
   type Routes,
   type ServeConfig,
@@ -68,10 +68,8 @@ import {
   expandRouteRedirectPaths,
   getFinalizeHook,
   isAllowDuringDrain,
-  isSingleNext,
   joinRoutePath,
   joinScopePrefix,
-  markSingleNext,
   normalizeRoutePrefix,
 } from "./middleware/internal.ts"
 import { LIFECYCLE_EPOCH, LIFECYCLE_RUNTIME } from "./middleware/symbols.ts"
@@ -294,6 +292,12 @@ const ALLOW_METHOD_ORDER = [
   "OPTIONS",
 ] as const satisfies readonly Method[]
 
+type ExpandedRouteEntry = {
+  path: string
+  meta: RoutePatternMeta
+  redirectTo?: string
+}
+
 type Route<State> = {
   path: string
   methods: Method[]
@@ -301,6 +305,10 @@ type Route<State> = {
   finalizers: FinalizeHandler<State>[]
   handler: Handler<State> | StaticRouteValue
   wsHandlers?: WsHandlers<State, any>
+  /** Expanded concrete paths + parsed pattern metadata cached at registration. */
+  expanded: ExpandedRouteEntry[]
+  /** Positive ALLOW_DURING_DRAIN cache; absent re-checks live at chain build. */
+  allowDuringDrain?: boolean
 }
 
 type FinalizerEntry<State> = {
@@ -634,6 +642,46 @@ type WsRouteApp<
 /** Extracts the application state type from an `App` type. */
 export type StateOf<T> = T extends { readonly __mushikiState?: infer S } ? S : never
 
+function mountedRequestInit(req: Request): RequestInit {
+  const init: RequestInit = {
+    method: req.method,
+    headers: req.headers,
+    redirect: req.redirect,
+    signal: req.signal,
+  }
+  if (req.body !== null && req.method !== "GET" && req.method !== "HEAD") {
+    init.body = req.body
+  }
+  return init
+}
+
+/** Build the request adapter for `mount()` specialized for root vs prefix. */
+function makeMountedHandler<State>(
+  mountPrefix: string,
+  handler: FetchHandler,
+): Handler<State> {
+  if (mountPrefix === "") {
+    return (ctx) => {
+      const req = ctx.req
+      return handler(new Request(req.url, mountedRequestInit(req)))
+    }
+  }
+  return (ctx) => {
+    const req = ctx.req
+    const pathname = rootPathnameOf(ctx)
+    let rest =
+      pathname === mountPrefix
+        ? "/"
+        : pathname.length > mountPrefix.length && pathname.startsWith(mountPrefix)
+          ? pathname.slice(mountPrefix.length)
+          : "/"
+    if (!rest.startsWith("/")) rest = "/" + rest
+    const parsed = new URL(req.url)
+    parsed.pathname = rest
+    return handler(new Request(parsed.href, mountedRequestInit(req)))
+  }
+}
+
 type RouteMapBivariant<RouteMap extends ClientRoutes> = {
   bivarianceHack(route: RouteMap): void
 }["bivarianceHack"]
@@ -651,7 +699,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
   private startHooks: LifecycleHook[] = []
   private shutdownHooks: ShutdownHook[] = []
   private readonly cronScheduler = new CronScheduler()
-  private readonly initialState: () => State
+  private readonly initialState: ResolvedInitialState<State>
   private server?: Bun.Server<any>
   private stoppingServer?: Bun.Server<any>
   private shutdownPromise?: Promise<boolean>
@@ -676,6 +724,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
   private readonly pluginRegistry: PluginRegistry
   private readonly duplicateRouteDiagnostics: DuplicateRouteDiagnostic[] = []
   private readonly routeMethodIndex = new Map<string, Map<Method, string>>()
+  private readonly routePatterns = new Map<string, RoutePatternMeta>()
   private basePathPrefix = ""
   private groupPrefix = ""
   private readonly lifecycle: LifecycleRuntime = {
@@ -984,36 +1033,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     const normalized = normalizeRoutePrefix(prefix, "mount prefix")
     const mountPrefix = combineRoutePrefixes(this.effectivePrefix(), normalized)
     this.requestPlan = undefined
-    const mounted: Handler<State> = (ctx) => {
-      const req = ctx.req
-      let target: string
-      if (mountPrefix === "") {
-        target = req.url
-      } else {
-        const pathname = rootPathnameOf(ctx)
-        let rest =
-          pathname === mountPrefix
-            ? "/"
-            : pathname.length > mountPrefix.length && pathname.startsWith(mountPrefix)
-              ? pathname.slice(mountPrefix.length)
-              : "/"
-        if (!rest.startsWith("/")) rest = "/" + rest
-        const parsed = new URL(req.url)
-        parsed.pathname = rest
-        target = parsed.href
-      }
-      const init: RequestInit = {
-        method: req.method,
-        headers: req.headers,
-        redirect: req.redirect,
-        signal: req.signal,
-      }
-      if (req.body !== null && req.method !== "GET" && req.method !== "HEAD") {
-        init.body = req.body
-      }
-      const mountedReq = new Request(target, init)
-      return (handler as FetchHandler)(mountedReq)
-    }
+    const mounted = makeMountedHandler<State>(mountPrefix, handler as FetchHandler)
     const exactPath = mountPrefix === "" ? "/" : mountPrefix
     const wildcardPath = mountPrefix === "" ? "/*" : mountPrefix + "/*"
     this.registerRoute([...ALL_METHODS], exactPath, mounted, [], [])
@@ -2455,13 +2475,15 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       const hook = getFinalizeHook(middleware)
       if (hook) finalizers.push(hook as FinalizeHandler<State>)
     }
+    const fullPath = joinRoutePath(this.effectivePrefix(), path)
     this.routes.push({
-      path: joinRoutePath(this.effectivePrefix(), path),
+      path: fullPath,
       methods: ["GET"],
       handler: makeWsHandshakeHandler(handlers),
       middlewares,
       finalizers,
       wsHandlers: handlers,
+      expanded: this.expandRoute(fullPath),
     })
     this.requestPlan = undefined
     return this
@@ -2700,20 +2722,13 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
 
     for (const route of this.routes) {
       if (route.wsHandlers !== undefined) hasWsRoutes = true
-      const redirectExpansion =
-        this.trailingSlashMode === "redirect"
-          ? expandRouteRedirectPaths(route.path)
-          : undefined
-      const expandedPaths =
-        redirectExpansion !== undefined
-          ? redirectExpansion.paths
-          : expandRoutePaths(route.path, this.trailingSlashMode)
-      for (let pathIndex = 0; pathIndex < expandedPaths.length; pathIndex++) {
-        const path = expandedPaths[pathIndex]!
-        const redirectTo =
-          redirectExpansion === undefined
-            ? undefined
-            : redirectExpansion.redirects.get(path)
+      const baseAllowDuringDrain =
+        typeof route.handler === "function" &&
+        (route.allowDuringDrain === true || isAllowDuringDrain(route.handler))
+      if (baseAllowDuringDrain) route.allowDuringDrain = true
+      const expanded = route.expanded
+      for (let pathIndex = 0; pathIndex < expanded.length; pathIndex++) {
+        const { path, redirectTo } = expanded[pathIndex]!
         let pathInfo = info.get(path)
         if (!pathInfo) {
           const chain = routeMiddlewareChain(this.middlewares, path, rootPathnameOf)
@@ -2738,10 +2753,14 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
         }
 
         const chain = [...pathInfo.chain, ...route.middlewares]
-        const value = toRouteValue(
+        const routeHandler =
           redirectTo === undefined
             ? route.handler
-            : makeTrailingSlashRedirect(path, redirectTo),
+            : makeTrailingSlashRedirect(path, redirectTo)
+        const allowDuringDrain =
+          redirectTo === undefined && baseAllowDuringDrain
+        const value = toRouteValue(
+          routeHandler,
           chain,
           handleError,
           this.initialState,
@@ -2749,6 +2768,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
           path,
           lifecycle,
           combineFinalizers(appFinalizers, route.finalizers),
+          allowDuringDrain,
         )
         const entry = (routes[path] ??= {})
         for (const method of route.methods) {
@@ -2797,7 +2817,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     // no handler for the method gets a 405 with Allow; otherwise the
     // fallback (or a default 404) answers. This also keeps an app with no
     // routes servable instead of failing inside Bun.serve().
-    const routeAllows = compileRouteAllows(routes)
+    const routeAllows = compileRouteAllows(routes, this.routePatterns)
     const fetchChain = fetchMiddlewareChain(this.middlewares, rootPathnameOf)
     const fetchTerminal: Handler<State> = (ctx) => {
       const notAllowed = methodNotAllowedForPath(routeAllows, rootPathnameOf(ctx))
@@ -2969,7 +2989,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
         plan = {
           routes,
           fetch,
-          matcher: compileRequestMatcher(routes),
+          matcher: compileRequestMatcher(routes, this.routePatterns),
           needsPathname,
         }
         this.requestPlan = plan
@@ -3040,6 +3060,32 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     return this
   }
 
+  private expandRoute(path: string): ExpandedRouteEntry[] {
+    const redirectExpansion =
+      this.trailingSlashMode === "redirect"
+        ? expandRouteRedirectPaths(path)
+        : undefined
+    const expandedPaths =
+      redirectExpansion !== undefined
+        ? redirectExpansion.paths
+        : expandRoutePaths(path, this.trailingSlashMode)
+    const expanded: ExpandedRouteEntry[] = []
+    for (let i = 0; i < expandedPaths.length; i++) {
+      const concretePath = expandedPaths[i]!
+      let meta = this.routePatterns.get(concretePath)
+      if (meta === undefined) {
+        meta = parseRoutePattern(concretePath)
+        this.routePatterns.set(concretePath, meta)
+      }
+      expanded.push({
+        path: concretePath,
+        meta,
+        redirectTo: redirectExpansion?.redirects.get(concretePath),
+      })
+    }
+    return expanded
+  }
+
   private registerRoute(
     methods: Method[],
     path: string,
@@ -3047,9 +3093,9 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     middlewares: Middleware<State>[],
     finalizers: FinalizeHandler<State>[],
   ): void {
-    const expandedPaths = expandRoutePaths(path, this.trailingSlashMode)
+    const expanded = this.expandRoute(path)
     const diagnostics: DuplicateRouteDiagnostic[] = []
-    for (const concretePath of expandedPaths) {
+    for (const { path: concretePath } of expanded) {
       const existing = this.routeMethodIndex.get(concretePath)
       if (!existing) continue
       const conflictingMethods: Method[] = []
@@ -3081,7 +3127,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       this.duplicateRouteDiagnostics.push(diagnostic)
       this.emitDuplicateRoute(diagnostic)
     }
-    for (const concretePath of expandedPaths) {
+    for (const { path: concretePath } of expanded) {
       let methodsByPath = this.routeMethodIndex.get(concretePath)
       if (!methodsByPath) {
         methodsByPath = new Map()
@@ -3089,7 +3135,14 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       }
       for (const method of methods) methodsByPath.set(method, path)
     }
-    this.routes.push({ path, methods, handler, middlewares, finalizers })
+    this.routes.push({
+      path,
+      methods,
+      handler,
+      middlewares,
+      finalizers,
+      expanded,
+    })
     this.requestPlan = undefined
   }
 
@@ -3118,13 +3171,10 @@ const APP_OPTION_KEYS = new Set([
 function isAppOptions(value: unknown): value is AppOptions<any> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false
   const keys = Object.keys(value)
-  if (keys.length === 0) return false
-  let hasOption = false
-  for (const key of keys) {
-    if (!APP_OPTION_KEYS.has(key)) return false
-    if (key !== "initialState") hasOption = true
-  }
-  return hasOption
+  // Any non-empty object whose own keys are all AppOptions keys (including
+  // the lone `initialState` key from the options overload) is options. State
+  // objects with any non-option key fall through to the state-value overload.
+  return keys.length > 0 && keys.every((key) => APP_OPTION_KEYS.has(key))
 }
 
 function resolveTrailingSlashMode(options?: AppOptions<any>): TrailingSlashMode {
@@ -3165,7 +3215,7 @@ export function createApp<State extends object = {}>(
   initialStateOrOptions?: InitialState<State> | AppOptions<State>,
   options?: AppOptions<State>,
 ): App<State, any, any> {
-  if (isAppOptions(initialStateOrOptions)) {
+  if (options === undefined && isAppOptions(initialStateOrOptions)) {
     return new App<State>(initialStateOrOptions.initialState, initialStateOrOptions)
   }
   return new App<State>(
@@ -3442,7 +3492,7 @@ Object.defineProperty(RequestContext.prototype, "signal", {
 function rootMakeContext<State>(
   req: Request,
   server: Bun.Server<any> | undefined,
-  initialState: () => State,
+  initialState: ResolvedInitialState<State>,
   cloneParams: boolean,
   route: string | undefined,
   runtime?: unknown,
@@ -3451,11 +3501,10 @@ function rootMakeContext<State>(
   const params = cloneParams
     ? (req as Request & { params?: Record<string, string> }).params
     : undefined
-  const lazyState = initialState === (EMPTY_INITIAL_STATE as unknown as () => State)
   const ctx = new RequestContext<State>(
     req,
     params ? { ...params } : null,
-    lazyState ? null : initialState(),
+    initialState.l ? null : initialState(),
     server,
     route,
   ) as unknown as Context<State>
@@ -3969,7 +4018,7 @@ function wrapBareHandler<State>(
   lifecycle: LifecycleRuntime,
   allowDuringDrain: boolean,
   handleError: ErrorSink<State>,
-  initialState: () => State,
+  initialState: ResolvedInitialState<State>,
   cloneParams: boolean,
   finalizers?: readonly FinalizeHandler<any>[],
 ): RouteHandler {
@@ -4041,7 +4090,7 @@ function wrapMiddlewareHandler<State>(
   handler: Handler<State>,
   chain: Middleware<State>[],
   handleError: ErrorSink<State>,
-  initialState: () => State,
+  initialState: ResolvedInitialState<State>,
   cloneParams: boolean,
   route: string | undefined,
   lifecycle: LifecycleRuntime,
@@ -4114,7 +4163,7 @@ function wrapRoute<State>(
   lifecycle: LifecycleRuntime,
   allowDuringDrain = false,
   finalizers?: readonly FinalizeHandler<any>[],
-  initialState?: () => State,
+  initialState?: ResolvedInitialState<State>,
 ): RouteHandler {
   const composed = handler as unknown as ComposedHandler
   if (finalizers === undefined || finalizers.length === 0) {
@@ -4196,14 +4245,14 @@ function toRouteValue<State>(
   handler: Handler<State> | StaticRouteValue,
   chain: Middleware<State>[],
   handleError: ErrorSink<State>,
-  initialState: () => State,
+  initialState: ResolvedInitialState<State>,
   cloneParams: boolean,
   route: string,
   lifecycle: LifecycleRuntime,
   finalizers?: readonly FinalizeHandler<any>[],
+  allowDuringDrain = typeof handler === "function" && isAllowDuringDrain(handler),
 ): RouteHandler | StaticRouteValue {
   if (typeof handler === "function") {
-    const allowDuringDrain = isAllowDuringDrain(handler)
     if (chain.length === 0) {
       return wrapBareHandler(
         handler,
@@ -4286,9 +4335,71 @@ function staticTerminal<State>(value: StaticRouteValue, route: string): Next<Sta
 
 type SegmentKind = 0 | 1 | 2 // exact, param, wildcard
 
+type RoutePatternMeta = {
+  /** Pattern segments split on "/". */
+  s: string[]
+  /** Segment kinds: 0 exact, 1 :param, 2 trailing * wildcard. */
+  k: SegmentKind[]
+  /** Param name per segment index (undefined for non-params). */
+  p: Array<string | undefined>
+  /** True when any segment is a param or trailing wildcard. */
+  d: boolean
+  /** Fast descriptor for a single trailing :param. */
+  n?: string
+  st?: number
+  pr?: string
+}
+
+/** Parse a concrete route pattern once; shared by route tables and matchers. */
+function parseRoutePattern(pattern: string): RoutePatternMeta {
+  const segments = pattern.split("/")
+  const kinds: SegmentKind[] = []
+  const paramNames: Array<string | undefined> = new Array(segments.length)
+  let dynamic = false
+  let paramCount = 0
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i]!
+    const isLast = i === segments.length - 1
+    if (segment === "*" && isLast) {
+      kinds.push(2)
+      dynamic = true
+    } else if (segment.startsWith(":")) {
+      kinds.push(1)
+      dynamic = true
+      paramCount++
+      const name = segment.slice(1)
+      if (name !== "") paramNames[i] = name
+    } else {
+      kinds.push(0)
+    }
+  }
+  const lastSegment = segments[segments.length - 1]!
+  const singleParamName =
+    paramCount === 1 &&
+    kinds[kinds.length - 1] === 1 &&
+    paramNames[paramNames.length - 1] !== undefined
+      ? paramNames[paramNames.length - 1]
+      : undefined
+  const singleParamStart =
+    singleParamName !== undefined
+      ? pattern.length - lastSegment.length
+      : undefined
+  const singleParamPrefix =
+    singleParamStart !== undefined ? pattern.slice(0, singleParamStart) : undefined
+  return {
+    s: segments,
+    k: kinds,
+    p: paramNames,
+    d: dynamic,
+    n: singleParamName,
+    st: singleParamStart,
+    pr: singleParamPrefix,
+  }
+}
+
 type RouteAllowTable = {
   exact: Map<string, Method[]>
-  dynamic: Array<{ segments: string[]; kinds: SegmentKind[]; methods: Method[] }>
+  dynamic: Array<{ s: string[]; k: SegmentKind[]; m: Method[] }>
   cache: Map<string, Response | null>
 }
 
@@ -4297,7 +4408,10 @@ type RouteAllowTable = {
  * detection. Literal patterns use an exact pathname map; param/wildcard
  * patterns are checked with the same matcher as App.request().
  */
-function compileRouteAllows(routes: Routes): RouteAllowTable {
+function compileRouteAllows(
+  routes: Routes,
+  patternMeta?: ReadonlyMap<string, RoutePatternMeta>,
+): RouteAllowTable {
   const exact = new Map<string, Method[]>()
   const dynamic: RouteAllowTable["dynamic"] = []
   for (const [pattern, entry] of Object.entries(routes)) {
@@ -4306,23 +4420,12 @@ function compileRouteAllows(routes: Routes): RouteAllowTable {
       if (entry[method] !== undefined) methods.push(method)
     }
     if (methods.length === 0) continue
-    const segments = pattern.split("/")
-    const kinds: SegmentKind[] = []
-    let isDynamic = false
-    for (let i = 0; i < segments.length; i++) {
-      const segment = segments[i]!
-      if (segment === "*" && i === segments.length - 1) {
-        kinds.push(2)
-        isDynamic = true
-      } else if (segment.startsWith(":")) {
-        kinds.push(1)
-        isDynamic = true
-      } else {
-        kinds.push(0)
-      }
+    const meta = patternMeta?.get(pattern) ?? parseRoutePattern(pattern)
+    if (meta.d) {
+      dynamic.push({ s: meta.s, k: meta.k, m: methods })
+    } else {
+      exact.set(pattern, methods)
     }
-    if (isDynamic) dynamic.push({ segments, kinds, methods })
-    else exact.set(pattern, methods)
   }
   return { exact, dynamic, cache: new Map() }
 }
@@ -4347,10 +4450,10 @@ function methodNotAllowedForPath(
   if (table.dynamic.length > 0) {
     for (let i = 0; i < table.dynamic.length; i++) {
       const route = table.dynamic[i]!
-      if (!matchSegments(route.segments, route.kinds, pathname)) continue
+      if (!matchSegments(route.s, route.k, pathname)) continue
       if (allow === undefined) allow = new Set()
-      for (let j = 0; j < route.methods.length; j++) {
-        allow.add(route.methods[j]!)
+      for (let j = 0; j < route.m.length; j++) {
+        allow.add(route.m[j]!)
       }
     }
   }
@@ -4376,23 +4479,20 @@ type CompiledRouteMatch = {
   handler: RouteHandler | StaticRouteValue
 }
 
-type CompiledDynamicRoute = CompiledRouteMatch & {
-  segments: string[]
-  kinds: SegmentKind[]
-  paramNames: Array<string | undefined>
-  order: number
-  /** Fast descriptor for routes with a single trailing `:param`. */
-  singleParamName?: string
-  singleParamStart?: number
-  singleParamPrefix?: string
-}
+type CompiledDynamicRoute = CompiledRouteMatch &
+  RoutePatternMeta & {
+    order: number
+  }
 
 type RequestMatcher = {
   exactByMethod: Record<string, Map<string, CompiledRouteMatch>>
   dynamicByMethod: Record<string, CompiledDynamicRoute[]>
 }
 
-function compileRequestMatcher(routes: Routes): RequestMatcher {
+function compileRequestMatcher(
+  routes: Routes,
+  patternMeta?: ReadonlyMap<string, RoutePatternMeta>,
+): RequestMatcher {
   const exactByMethod = Object.create(null) as Record<
     string,
     Map<string, CompiledRouteMatch>
@@ -4403,61 +4503,18 @@ function compileRequestMatcher(routes: Routes): RequestMatcher {
   >
   let order = 0
   for (const [pattern, handlers] of Object.entries(routes)) {
-    const segments = pattern.split("/")
-    const kinds: SegmentKind[] = []
-    const paramNames: Array<string | undefined> = new Array(segments.length)
-    let isDynamic = false
-    let paramCount = 0
-    for (let i = 0; i < segments.length; i++) {
-      const segment = segments[i]!
-      const isLast = i === segments.length - 1
-      if (segment === "*" && isLast) {
-        kinds.push(2)
-        isDynamic = true
-      } else if (segment.startsWith(":")) {
-        kinds.push(1)
-        isDynamic = true
-        paramCount++
-        const name = segment.slice(1)
-        if (name !== "") paramNames[i] = name
-      } else {
-        kinds.push(0)
-      }
-    }
-    const lastSegment = segments[segments.length - 1]!
-    const singleParamName =
-      paramCount === 1 &&
-      kinds[kinds.length - 1] === 1 &&
-      paramNames[paramNames.length - 1] !== undefined
-        ? paramNames[paramNames.length - 1]
-        : undefined
-    const singleParamStart =
-      singleParamName !== undefined
-        ? pattern.length - lastSegment.length
-        : undefined
-    const singleParamPrefix =
-      singleParamStart !== undefined ? pattern.slice(0, singleParamStart) : undefined
+    const meta = patternMeta?.get(pattern) ?? parseRoutePattern(pattern)
     for (const method of Object.keys(handlers)) {
       const handler = handlers[method as Method]
       if (handler === undefined) continue
       const match: CompiledRouteMatch = { pattern, handler }
-      if (isDynamic) {
+      if (meta.d) {
         let list = dynamicByMethod[method]
         if (list === undefined) {
           list = []
           dynamicByMethod[method] = list
         }
-        list.push({
-          pattern,
-          handler,
-          segments,
-          kinds,
-          paramNames,
-          order,
-          singleParamName,
-          singleParamStart,
-          singleParamPrefix,
-        })
+        list.push({ pattern, handler, order, ...meta })
       } else {
         let map = exactByMethod[method]
         if (map === undefined) {
@@ -4474,7 +4531,7 @@ function compileRequestMatcher(routes: Routes): RequestMatcher {
   // identical shape resolves to the later registration (as in Bun).
   for (const method of Object.keys(dynamicByMethod)) {
     dynamicByMethod[method]!.sort((a, b) => {
-      const kinds = compareKinds(a.kinds, b.kinds)
+      const kinds = compareKinds(a.k, b.k)
       return kinds !== 0 ? kinds : b.order - a.order
     })
   }
@@ -4525,9 +4582,9 @@ function buildParams(
   route: CompiledDynamicRoute,
   pathname: string,
 ): Record<string, string> {
-  const singleStart = route.singleParamStart
+  const singleStart = route.st
   if (singleStart !== undefined) {
-    const name = route.singleParamName!
+    const name = route.n!
     const value =
       pathname.indexOf("%", singleStart) === -1
         ? pathname.slice(singleStart)
@@ -4545,8 +4602,8 @@ function buildParams(
     }
     return params
   }
-  const kinds = route.kinds
-  const paramNames = route.paramNames
+  const kinds = route.k
+  const paramNames = route.p
   const length = kinds.length
   const pathLength = pathname.length
   let start = 0
@@ -4600,16 +4657,16 @@ function matchCompiledRoute(
   if (dynamic !== undefined) {
     for (let i = 0; i < dynamic.length; i++) {
       const route = dynamic[i]!
-      const start = route.singleParamStart
+      const start = route.st
       if (start !== undefined) {
         if (
           pathname.length <= start ||
-          !pathname.startsWith(route.singleParamPrefix!) ||
+          !pathname.startsWith(route.pr!) ||
           pathname.indexOf("/", start) !== -1
         ) {
           continue
         }
-      } else if (!matchSegments(route.segments, route.kinds, pathname)) {
+      } else if (!matchSegments(route.s, route.k, pathname)) {
         continue
       }
       reqWithParams.params = buildParams(route, pathname)

@@ -377,3 +377,29 @@ describe("trailing slash redirect mode", () => {
     })
   })
 })
+
+test("repeated toBun snapshots reuse cached route expansions and redirect metadata", async () => {
+  const app = createApp({ trailingSlash: "redirect" })
+    .get("/items/:id?", ({ params }) => new Response(params.id ?? "none"))
+    .post("/items", () => new Response("created"))
+  const first = app.toBun()
+  const second = app.toBun()
+  expect(Object.keys(first.routes).sort()).toEqual([
+    "/items",
+    "/items/",
+    "/items/:id",
+    "/items/:id/",
+  ])
+  expect(Object.keys(second.routes).sort()).toEqual(Object.keys(first.routes).sort())
+  for (const path of ["/items", "/items/", "/items/:id", "/items/:id/"]) {
+    expect(Object.keys(first.routes[path]!).sort()).toEqual(
+      Object.keys(second.routes[path]!).sort(),
+    )
+  }
+  expect(await (await app.request("/items/42/")).status).toBe(308)
+  expect((await app.request("/items/42/")).headers.get("location")).toBe("/items/42")
+  expect(await (await app.request("/items/42")).text()).toBe("42")
+  const mismatch = await app.request("/items/42", { method: "DELETE" })
+  expect(mismatch.status).toBe(405)
+  expect(mismatch.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+})

@@ -150,6 +150,8 @@ export type Route<State> = {
 export type MiddlewareEntry<State> = {
   scope?: string
   fn: Middleware<State>
+  /** Positive marker cache; absent/false entries re-check live so later marking still works. */
+  singleNext?: boolean
 }
 
 export type MiddlewareState<M> = M extends Middleware<infer S> ? S : unknown
@@ -159,10 +161,27 @@ export type MergeMiddlewareStates<Ms extends readonly unknown[]> = Ms extends re
 ] ? MiddlewareState<Head> & MergeMiddlewareStates<Tail> : unknown
 
 export const EMPTY_INITIAL_STATE = () => ({})
+;(EMPTY_INITIAL_STATE as { l?: boolean }).l = true
 
-export function resolveInitialState<State>(initialState?: InitialState<State>): () => State {
-  if (typeof initialState === "function") return initialState as () => State
-  if (initialState === undefined) return EMPTY_INITIAL_STATE as () => State
+/**
+ * Resolved initial-state factory. `l` marks only the implicit empty state so
+ * context creation can defer allocating `{}` until `ctx.state` is read, while
+ * an explicit `{}` state still runs its own per-request copy.
+ */
+export type ResolvedInitialState<State> = (() => State) & {
+  /** True only for the implicit empty state. */
+  readonly l?: boolean
+}
+
+export function resolveInitialState<State>(
+  initialState?: InitialState<State>,
+): ResolvedInitialState<State> {
+  if (typeof initialState === "function") {
+    return initialState as ResolvedInitialState<State>
+  }
+  if (initialState === undefined) {
+    return EMPTY_INITIAL_STATE as ResolvedInitialState<State>
+  }
   const nested = Object.values(initialState as object).some(
     (value) => value !== null && typeof value === "object",
   )
@@ -232,16 +251,6 @@ export function makeErrorHandler<State>(
     } catch (handlerError) {
       return defaultErrorHandler(handlerError)
     }
-  }
-}
-
-export function runPlugin(plugin: unknown, app: unknown): void {
-  assertFunction(plugin, "plugin")
-  const result: unknown = (plugin as (target: unknown) => unknown)(app)
-  if (isThenable(result)) {
-    throw new TypeError(
-      "plugins must be synchronous; an async plugin's registrations would race toBun()/start()",
-    )
   }
 }
 
@@ -345,20 +354,19 @@ Object.defineProperties(RequestContext.prototype, CONTEXT_ACCESSORS)
 export function makeContext<State>(
   req: Request,
   server: Bun.Server<any> | undefined,
-  initialState: () => State,
+  initialState: ResolvedInitialState<State>,
   cloneParams: boolean,
   route: string | undefined,
 ): Context<State> {
   const params = cloneParams
     ? (req as Request & { params?: Record<string, string> }).params
     : undefined
-  const lazyState = initialState === (EMPTY_INITIAL_STATE as unknown as () => State)
   return new RequestContext(
     req,
     // Clone so mutating ctx.params cannot rewrite req.params. Empty params
     // and the default empty state are created lazily on first access.
     params ? { ...params } : null,
-    lazyState ? null : initialState(),
+    initialState.l ? null : initialState(),
     server,
     route,
   ) as unknown as Context<State>
@@ -416,14 +424,14 @@ export function compose<State>(
   terminal: Next<State> | Handler<State>,
   chain: Middleware<State>[],
   handleError: ErrorSink<State>,
-  initialState: () => State,
+  initialState: ResolvedInitialState<State>,
   cloneParams: boolean,
   route: string | undefined,
   restoreContext?: ContextRestorer,
   createContext: (
     req: Request,
     server: Bun.Server<any> | undefined,
-    initialState: () => State,
+    initialState: ResolvedInitialState<State>,
     cloneParams: boolean,
     route: string | undefined,
     runtime?: unknown,
@@ -478,7 +486,7 @@ export function makeDrainContext<State>(
   req: Request,
   server: Bun.Server<any> | undefined,
   route: string | undefined,
-  initialState?: () => State,
+  initialState?: ResolvedInitialState<State>,
 ): Context<State> {
   const params = (req as Request & { params?: Record<string, string> }).params
   const drainParams = params ? { ...params } : {}
@@ -572,7 +580,9 @@ export function scoped<State>(
     inScopePath(scope, resolvePathname(ctx), prefix) ? fn(ctx, next) : next(ctx)
   // Safe to elide the guard only when the wrapped middleware is itself
   // trusted single-next; user middleware keeps the runtime guard.
-  return isSingleNext(fn) ? markSingleNext(wrapper) : wrapper
+  const singleNext =
+    entry.singleNext || (entry.singleNext = isSingleNext(fn))
+  return singleNext ? markSingleNext(wrapper) : wrapper
 }
 
 export const LITERAL_SEGMENT = /^[A-Za-z0-9_~-]+$/
