@@ -1,6 +1,6 @@
 # Mushiki handoff
 
-State as of `159b36e` on `main` (working tree clean).
+State as of latest `main` after the 2026-12-26 handoff workstreams (working tree clean).
 
 ## Recent additions (2026-12-26)
 
@@ -10,39 +10,40 @@ State as of `159b36e` on `main` (working tree clean).
 - Performance: prototype/symbol-backed lazy context fields, bare/middleware
   route specialization, compiled request matcher, fast body/static/session/
   logger/observe/responseHeaders paths, SSE async backpressure.
-- Features: `mushiki/tiny` (~14.9KB min / ~5.1KB gzip), expanded `validate`
+- Features: `mushiki/tiny` (~14.1KB min / ~5.1KB gzip), expanded `validate`
   (params/headers/cookie/stateKey), `validateResponse` (runtime + metadata),
   `derive`, route groups/mount/basePath/optional params/trailing-slash/
   diagnostics, typed WebSocket endpoints, route metadata/OpenAPI 3.1/MCP/
   llms.txt, RPC client (`mushiki/client`) + `mushiki/testing` test client,
   explicit-ID plugin dedupe/dependencies (`mushiki/plugin`), typed App route
   map + client inference, shared tiny/root core (`middleware/core.ts`).
+  Also: typed response helpers (`json`/`text`/`html`/`stream`), `accepts`/
+  `combine` helpers, JSX `<Suspense>` out-of-order streaming, tiny plugin
+  dependency/definition parity, `definePlugin` route-map inference, basePath/
+  WebSocket route-map typing + expanded route middleware overloads,
+  case-insensitive response status keys and `validateResponse` JSON Schema
+  metadata, `Bun.peek` HEAD stripping, lazy cookies, request-scoped lazy body
+  cache.
 - Tooling: fair cross-framework benchmarks + updated baseline/gates,
   `scripts/size.ts` budget gate, parallel tests/coverage (`bunfig.toml`
-  minimal defaults), coverage gate pass (98.1% lines / 98.6% funcs),
-  43 subpaths, soak pass, aot:contract pass.
+  minimal defaults), coverage gate pass (98.2% lines / 98.4% funcs),
+  46 subpaths, soak pass, aot:explain 0 warnings / aot:contract pass.
 - Still open:
-  - **aot warning**: 1 `aot:explain` warning remains in
-    `middleware/internal.ts` optional-route path building (aot:contract has
-    0 errors).
-  - **plugin polish**: `dependsOn` validation is root-only (tiny keeps
-    dedupe/duplicate policy/atomicity); typed `plugin()` route-map inference
-    only works for expression-returning plugins/`defineRoutes`.
-  - **route-map limits**: block-style `group` callbacks and void plugins do
-    not widen the route map.
-  - **validateResponse polish**: Standard Schema only (JSON Schema fallback
-    is `{}`); `describe({ responses })` status-class keys are case-sensitive
-    (`"2xx"` vs `"2XX"`).
-  - **perf leftovers**: sync `Bun.peek` fast path for buffered HEAD, lazy
-    cookie parsing, HonoRequest-style shared lazy body cache, typed response
-    helpers.
-  - **borrow backlog**: Suspense/out-of-order JSX streaming, accepts/combine
-    helpers, regex params tradeoff.
-  - **tiny size**: gzip budget is 5200B (currently ~5143B) — near limit;
-    verify before adding anything to tiny/shared core.
+  - **route-map limits**: block-style `group` callbacks and void-returning
+    plugins cannot widen the phantom route map; expression-returning callbacks,
+    `defineRoutes`, and `definePlugin` returning the chained app do widen it.
+  - **validateResponse runtime**: runtime validation remains Standard Schema
+    V1 only; `jsonSchema` is metadata used by OpenAPI/MCP (no JSON Schema
+    runtime validator dependency).
+  - **tiny/shared-core size**: gzip budget is 5200B and tiny currently sits at
+    ~5200B (at the limit); verify with `bun run size --gate` before adding
+    anything to tiny/shared core. Several metadata/validate subpaths are also
+    close to their budgets.
   - **benchmark**: in-process direct/routed gaps vs Elysia codegen remain
     (real HTTP is ahead/tied); baseline is machine-specific, refresh only
-    after standalone runs.
+    after standalone runs. Tracked by #41.
+  - **regex params**: still intentionally rejected in favor of Bun's native
+    router (documented tradeoff in README).
 
 ## Current status
 
@@ -52,12 +53,13 @@ State as of `159b36e` on `main` (working tree clean).
 - Gates:
   - `bun run verify` (lint + typecheck + type tests + tests + smoke + `pack:check`)
   - `bun scripts/coverage-gate.ts`
-  - `bun run aot:contract` (passes; `aot:explain` has 2 route-meta warnings)
+  - `bun run aot:contract` (passes; `aot:explain` has 0 warnings / 0 type errors)
   - `bun scripts/mutation.ts --list` (77 anchors)
   - `bun run soak`
-  - `bun run bench` (baseline current)
+  - `bun run bench` (baseline current; run alone, machine-specific)
   - `bun run bench:compare -- --gate`
-- `pack-check` currently covers 42 subpaths + root.
+  - `bun run size --gate` (46 entries within budget)
+- `pack-check` currently covers 46 subpaths + root.
 
 ## Non-negotiable rules
 
@@ -119,62 +121,33 @@ Closed issues: #3, #5, #6, #8, #9, #10, #11, #12, #13, #15, #16, #20,
 
 ## Remaining issues
 
-Open:
-- #2 mount / sub-app / basePath / route groups
-- #4 validate() type inference and params/headers sources
-- #7 trailing-slash normalization, regex params, optional segments
-- #17 WebSocket endpoint contract (`app.ws`)
-- #18 duplicate route diagnostics and route introspection
-- #19 type-level params inference and state composition (expanded by #36)
-- #29 type-safe RPC client + in-memory testClient
-- #34 validation contract (Standard Schema V1 + optional Bun-native zero-dep)
-- #36 design: super type-safety (route map, inference, projections)
-- #38 OpenAPI 3.1 + docs UI
-- #39 MCP tool bridge + `llms.txt`
+Open on GitHub:
 - #41 perf tracking (harness done; ongoing)
+
+All other tracked issue work from the earlier handoff (#2, #4, #7, #17, #18,
+#19, #29, #34, #36, #38, #39) is implemented and covered by the current tests,
+docs, and route-map/validation/client APIs.
 
 ## Recommended next work
 
-### 1. Hardening fixes found by red-team (do first)
+### 1. #41 in-process perf
 
-- `stripHeadBody` uses `response.clone().arrayBuffer()` and **hangs on HEAD of
-  live streams**. Replace with a non-hanging/stream-safe implementation.
-- Static `Response` route values use `snapshot.clone()` / `value.clone()`:
-  audit/replace to avoid tee/buffer growth for large or streaming static
-  responses.
-- `/:__proto__` path param is lost at runtime (`params[name] = ...` on `{}`):
-  use null-prototype params / `defineProperty` or reject dangerous names.
-- `{...ctx}` loses lazy `signal` at runtime while typed as required; decide and
-  align runtime/type behavior.
-- `initialState` shallow-clones only top-level objects; audit/document mutation
-  sharing.
-- Add regression tests and check `bun run bench` / `bench:compare --gate`.
+- Profile the remaining in-process direct/routed gaps vs Elysia codegen; real
+  HTTP is already ahead/tied.
+- Run `bun run bench` and `bun run bench:compare -- --gate --rounds 1` alone
+  (no concurrent tests/agents). Baseline is machine-specific; refresh only
+  after confirming no real regression.
 
-### 2. #29 / #36 Phase 0 + #4 / #34
+### 2. Remaining polish
 
-Build the type foundation before RPC/OpenAPI/MCP:
-- `PathParams<P>` (whole-segment `:name`; wildcard contributes no params;
-  `:id?` not supported yet)
-- `App<State, Routes, Scopes, Validations>` phantom route map
-- `defineRoutes(app => ...)` builder (for mutation style)
-- middleware state composition (ordered merge; conflict handling)
-- Standard Schema V1 `~standard.types.output` inference
-- typed response helpers (`json`, `text`, `html`, `stream`) + optional route
-  `responses` schema
-- validation runtime sources: `body`, `query`, `params`, `headers`
-- type stress tests at ~120 / ~600 routes and compile-time budget
-- update `scripts/pack-check.ts`, `test-d/`, README and bench as needed
+- Block-style `group` callbacks and void-returning plugins cannot widen the
+  phantom route map without a builder-style API; expression-returning callbacks,
+  `defineRoutes`, and `definePlugin` returning the chained app work.
+- `validateResponse` runtime stays Standard Schema V1 only; `jsonSchema` is
+  metadata for OpenAPI/MCP.
+- Keep `mushiki/tiny` and shared metadata modules within their size budgets.
 
-### 3. Then
 
-- #29 RPC client + `testClient` (`mushiki/client`, `mushiki/testing`; client
-  bundle must not import server runtime values)
-- #38 OpenAPI 3.1 + docs UI from route/validation metadata
-- #39 MCP / `llms.txt`
-- #2 mount / sub-app / route groups
-- #17 WebSocket endpoint contract
-- #7 trailing slash / regex / optional params
-- #18 duplicate diagnostics / route introspection
 
 ## #29 / #36 design battle notes
 
