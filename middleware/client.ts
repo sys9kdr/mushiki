@@ -11,7 +11,10 @@
  * argument or as a phantom route map value.
  */
 import type { JsonSchema, RouteMeta, RouteOperationMeta } from "./route-meta.ts"
+import type { TypedResponse } from "./response.ts"
 import type { OutputOf, StandardSchemaV1 } from "./validate.ts"
+
+export type { TypedResponse } from "./response.ts"
 
 /**
  * Extracts whole-segment `:name` path parameters from a route path. Supports
@@ -158,11 +161,6 @@ export type RoutesOf<T> = T extends {
 
 /** The typed client for an `App` type or explicit route map. */
 export type ClientOf<T> = Client<RoutesOf<T>>
-
-/** A `Response` carrying a phantom JSON/body type for handler return inference. */
-export type TypedResponse<T = unknown> = Response & {
-  readonly __mushikiResponse?: T
-}
 
 /** Extracts a typed response body from a handler or static route value. */
 export type HandlerResponseBody<H> = H extends (...args: any[]) => infer R

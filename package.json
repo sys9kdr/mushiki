@@ -168,6 +168,11 @@
       "bun": "./middleware/rate-limit.ts",
       "default": "./middleware/rate-limit.ts"
     },
+    "./response": {
+      "types": "./dist/middleware/response.d.ts",
+      "bun": "./middleware/response.ts",
+      "default": "./middleware/response.ts"
+    },
     "./route-meta": {
       "types": "./dist/middleware/route-meta.d.ts",
       "bun": "./middleware/route-meta.ts",
