@@ -1643,10 +1643,46 @@ const requestWrappedBody = validateRequest({
   raw: true,
   limit: 1024,
 })
+type _RequestRawBody = Expect<
+  Equal<
+    typeof requestWrappedBody,
+    Middleware<{ body?: { name: string }; rawBody?: Uint8Array }>
+  >
+>
+const requestRawFalse = validateRequest({ body: typedSchema, raw: false })
+type _RequestRawFalse = Expect<
+  Equal<typeof requestRawFalse, Middleware<{ body?: { name: string } }>>
+>
+const widenedRaw: boolean = true
+const requestWidenedRaw = validateRequest({ body: typedSchema, raw: widenedRaw })
+type _RequestWidenedRaw = Expect<
+  Equal<
+    typeof requestWidenedRaw,
+    Middleware<{ body?: { name: string }; rawBody?: Uint8Array }>
+  >
+>
+const optionalRaw: { raw?: boolean } = {}
+const requestOptionalRaw = validateRequest({ body: typedSchema, ...optionalRaw })
+type _RequestOptionalRaw = Expect<
+  Equal<
+    typeof requestOptionalRaw,
+    Middleware<{ body?: { name: string }; rawBody?: Uint8Array }>
+  >
+>
+const optionalRawState: ValidateRequestState<{
+  body: typeof typedSchema
+  raw?: boolean
+}> = { body: { name: "x" }, rawBody: new Uint8Array(0) }
+void optionalRawState
 const wrappedRawState: ValidateRequestState<{ body: typeof typedSchema; raw: true }> =
   { body: { name: "x" }, rawBody: new Uint8Array(0) }
 void wrappedRawState
-void requestWrappedBody
+const rawFalseState: ValidateRequestState<{ body: typeof typedSchema; raw: false }> =
+  { body: { name: "x" } }
+// @ts-expect-error raw: false does not contribute rawBody state
+rawFalseState.rawBody
+// @ts-expect-error raw is a top-level option, not a body wrapper
+validateRequest({ body: { raw: true } })
 const requestOptions: ValidateRequestOptions = {
   params: typedSchema,
   query: typedSchema,

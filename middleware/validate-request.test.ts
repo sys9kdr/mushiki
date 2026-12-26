@@ -255,6 +255,23 @@ describe("validateRequest", () => {
       raw: JSON.stringify({ name: "alice", age: 30 }),
     })
 
+    const rawFalseApp = createApp().post(
+      "/raw-false",
+      validateRequest({ body: userSchema, raw: false }),
+      ({ state }) =>
+        Response.json({
+          hasRaw: Object.hasOwn(state, "rawBody"),
+          raw: (state as { rawBody?: Uint8Array }).rawBody ?? null,
+        }),
+    )
+    const rawFalseRes = await rawFalseApp.request("/raw-false", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "alice", age: 30 }),
+    })
+    expect(rawFalseRes.status).toBe(200)
+    expect(await rawFalseRes.json()).toEqual({ hasRaw: false, raw: null })
+
     const malformed = await limited.request("/limited", {
       method: "POST",
       headers: { "content-type": "application/json" },
