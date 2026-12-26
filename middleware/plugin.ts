@@ -1,4 +1,5 @@
 import type { App } from "../index.ts"
+import { isThenable } from "./thenable.ts"
 
 /**
  * An application-definition extension. Plugins mutate the app synchronously;
@@ -9,7 +10,11 @@ export type Plugin<State = {}> = (app: App<State>) => void
 /** Duplicate handling for plugins declared with an explicit `id`. */
 export type DuplicatePluginOption = "skip" | "error"
 
-export type PluginDefinition<State = {}, Id extends string = string> = {
+export type PluginDefinition<
+  State = {},
+  Id extends string = string,
+  R = void,
+> = {
   /** Stable identity used for duplicate detection on an App. */
   id: Id
   /** Optional informational version. Identity is the `id` alone. */
@@ -17,60 +22,58 @@ export type PluginDefinition<State = {}, Id extends string = string> = {
   /** Plugin ids that must already be registered on the same App. */
   dependsOn?: readonly string[]
   /** Synchronous plugin body. */
-  fn: Plugin<State>
+  fn: (app: App<State>) => R
 }
 
 /** A plugin function carrying explicit identity metadata from `definePlugin()`. */
-export type IdentifiedPlugin<State = {}, Id extends string = string> =
-  Plugin<State> & {
-    readonly id: Id
-    readonly version: string | undefined
-    readonly dependsOn: readonly string[]
-  }
+export type IdentifiedPlugin<
+  State = {},
+  Id extends string = string,
+  R = void,
+> = ((app: App<State>) => R) & {
+  readonly id: Id
+  readonly version: string | undefined
+  readonly dependsOn: readonly string[]
+}
 
 /** Generic definition shape shared by the root and tiny entry points. */
-export type GenericPluginDefinition<AppT, Id extends string = string> = {
+export type GenericPluginDefinition<
+  AppT,
+  Id extends string = string,
+  R = void,
+> = {
   id: Id
   version?: string
   dependsOn?: readonly string[]
-  fn: (app: AppT) => void
+  fn: (app: AppT) => R
 }
 
 /** Generic identified plugin shape shared by the root and tiny entry points. */
-export type GenericIdentifiedPlugin<AppT, Id extends string = string> =
-  ((app: AppT) => void) & {
-    readonly id: Id
-    readonly version: string | undefined
-    readonly dependsOn: readonly string[]
-  }
+export type GenericIdentifiedPlugin<
+  AppT,
+  Id extends string = string,
+  R = void,
+> = ((app: AppT) => R) & {
+  readonly id: Id
+  readonly version: string | undefined
+  readonly dependsOn: readonly string[]
+}
 
 const PLUGIN_META = Symbol("mushiki.plugin")
 
 type PluginMetadata = {
-  id: string
-  version: string | undefined
-  dependsOn: readonly string[]
-}
-
-function isThenable(value: unknown): boolean {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  )
-}
-
-function pluginLabel(meta: PluginMetadata): string {
-  return meta.version === undefined ? meta.id : `${meta.id}@${meta.version}`
+  i: string
+  l: string
+  d: readonly string[]
 }
 
 /**
  * Create an explicitly identified plugin for an arbitrary app type. Entry
  * points wrap this with their own `App`/`Plugin` types.
  */
-export function createDefinedPlugin<AppT, Id extends string>(
-  definition: GenericPluginDefinition<AppT, Id>,
-): GenericIdentifiedPlugin<AppT, Id> {
+export function createDefinedPlugin<AppT, Id extends string, R = void>(
+  definition: GenericPluginDefinition<AppT, Id, R>,
+): GenericIdentifiedPlugin<AppT, Id, R> {
   if (
     definition === null ||
     typeof definition !== "object" ||
@@ -100,8 +103,9 @@ export function createDefinedPlugin<AppT, Id extends string>(
   }
 
   const dependencies = Object.freeze(dependsOn ? dependsOn.slice() : [])
-  const metadata: PluginMetadata = Object.freeze({ id, version, dependsOn: dependencies })
-  const plugin = ((app: AppT) => fn(app)) as GenericIdentifiedPlugin<AppT, Id>
+  const label = version === undefined ? id : `${id}@${version}`
+  const metadata: PluginMetadata = Object.freeze({ i: id, l: label, d: dependencies })
+  const plugin = ((app: AppT) => fn(app)) as GenericIdentifiedPlugin<AppT, Id, R>
   Object.defineProperties(plugin, {
     id: { value: id, enumerable: true },
     version: { value: version, enumerable: true },
@@ -121,10 +125,11 @@ export function createDefinedPlugin<AppT, Id extends string>(
 export function definePlugin<
   const Id extends string,
   State = any,
+  R = void,
 >(
-  definition: PluginDefinition<State, Id>,
-): IdentifiedPlugin<State, Id> {
-  return createDefinedPlugin<App<State>, Id>(definition)
+  definition: PluginDefinition<State, Id, R>,
+): IdentifiedPlugin<State, Id, R> {
+  return createDefinedPlugin<App<State>, Id, R>(definition)
 }
 
 function getPluginMetadata(plugin: unknown): PluginMetadata | undefined {
@@ -137,82 +142,77 @@ function getPluginMetadata(plugin: unknown): PluginMetadata | undefined {
  * atomicity rules.
  */
 export class PluginRegistry {
-  private readonly duplicateMode: DuplicatePluginOption
-  private readonly registered = new Map<string, PluginMetadata>()
-  private readonly active: PluginMetadata[] = []
+  declare readonly run: <AppT>(app: AppT, plugin: (app: AppT) => void) => void
 
   constructor(duplicatePlugins?: unknown) {
-    if (duplicatePlugins === undefined) {
-      this.duplicateMode = "skip"
-    } else if (duplicatePlugins === "skip" || duplicatePlugins === "error") {
-      this.duplicateMode = duplicatePlugins
-    } else {
+    if (
+      duplicatePlugins !== undefined &&
+      duplicatePlugins !== "skip" &&
+      duplicatePlugins !== "error"
+    ) {
       throw new TypeError(
         `duplicatePlugins must be "skip" or "error" (got ${JSON.stringify(duplicatePlugins)})`,
       )
     }
-  }
-
-  run<AppT>(app: AppT, plugin: (app: AppT) => void): void {
-    if (typeof plugin !== "function") {
-      throw new TypeError(`plugin must be a function (got ${typeof plugin})`)
-    }
-    const meta = getPluginMetadata(plugin)
-    if (!meta) {
-      this.invoke(app, plugin)
-      return
-    }
-
-    if (this.active.some((entry) => entry.id === meta.id)) {
-      const chain = [...this.active.map((entry) => entry.id), meta.id].join(" -> ")
-      throw new TypeError(`circular plugin registration detected: ${chain}`)
-    }
-
-    const existing = this.registered.get(meta.id)
-    if (existing) {
-      if (this.duplicateMode === "error") {
+    const mode = duplicatePlugins ?? "skip"
+    const registered = new Map<string, PluginMetadata>()
+    const active: string[] = []
+    const invoke = (app: unknown, plugin: (app: any) => unknown) => {
+      const result = plugin(app)
+      if (isThenable(result)) {
         throw new TypeError(
-          `duplicate plugin id "${meta.id}" (${pluginLabel(existing)} already registered, got ${pluginLabel(meta)})`,
-        )
-      }
-      return
-    }
-
-    for (const dependency of meta.dependsOn) {
-      if (dependency === meta.id) {
-        throw new TypeError(`plugin "${meta.id}" cannot depend on itself`)
-      }
-      const activeDependency = this.active.find((entry) => entry.id === dependency)
-      if (activeDependency) {
-        const chain = [
-          ...this.active.map((entry) => entry.id),
-          meta.id,
-          dependency,
-        ].join(" -> ")
-        throw new TypeError(`circular plugin dependency detected: ${chain}`)
-      }
-      if (!this.registered.has(dependency)) {
-        throw new TypeError(
-          `plugin "${meta.id}" depends on plugin "${dependency}" which is not registered`,
+          "plugins must be synchronous (async registrations race toBun())",
         )
       }
     }
+    this.run = (app, plugin) => {
+      if (typeof plugin !== "function") {
+        throw new TypeError(`plugin must be a function (got ${typeof plugin})`)
+      }
+      const meta = getPluginMetadata(plugin)
+      if (!meta) {
+        invoke(app, plugin)
+        return
+      }
 
-    this.active.push(meta)
-    try {
-      this.invoke(app, plugin)
-    } finally {
-      this.active.pop()
-    }
-    this.registered.set(meta.id, meta)
-  }
+      const id = meta.i
+      if (active.includes(id)) {
+        const chain = [...active, id].join(" -> ")
+        throw new TypeError(`circular plugin registration detected: ${chain}`)
+      }
 
-  private invoke<AppT>(app: AppT, plugin: (app: AppT) => void): void {
-    const result: unknown = plugin(app)
-    if (isThenable(result)) {
-      throw new TypeError(
-        "plugins must be synchronous (async registrations race toBun())",
-      )
+      const existing = registered.get(id)
+      if (existing) {
+        if (mode === "error") {
+          throw new TypeError(
+            `duplicate plugin id "${id}" (${existing.l} already registered, got ${meta.l})`,
+          )
+        }
+        return
+      }
+
+      for (const dependency of meta.d) {
+        if (dependency === id) {
+          throw new TypeError(`plugin "${id}" cannot depend on itself`)
+        }
+        if (active.includes(dependency)) {
+          const chain = [...active, id, dependency].join(" -> ")
+          throw new TypeError(`circular plugin dependency detected: ${chain}`)
+        }
+        if (!registered.has(dependency)) {
+          throw new TypeError(
+            `plugin "${id}" depends on plugin "${dependency}" which is not registered`,
+          )
+        }
+      }
+
+      active.push(id)
+      try {
+        invoke(app, plugin)
+      } finally {
+        active.pop()
+      }
+      registered.set(id, meta)
     }
   }
 }

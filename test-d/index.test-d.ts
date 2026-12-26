@@ -523,6 +523,29 @@ const pluginOptions: AppOptions<{ count: number }> = {
 }
 const pluginPolicy: DuplicatePluginOption = "skip"
 app.plugin(typedPlugin)
+
+// definePlugin preserves expression-returning plugin types for route-map widening.
+const expressionPlugin = definePlugin({
+  id: "expression-plugin",
+  fn: (pluginApp) =>
+    pluginApp.get("/expression-plugin", () => new Response("ok")),
+})
+const appWithExpressionPlugin = app.plugin(expressionPlugin)
+type _ExpressionPluginRoutes = Expect<
+  Equal<keyof RoutesOf<typeof appWithExpressionPlugin>, "/expression-plugin">
+>
+const inlineExpressionApp = app.plugin(
+  definePlugin({
+    id: "inline-expression-plugin",
+    fn: (pluginApp) =>
+      pluginApp.post("/inline-expression", () => new Response("ok")),
+  }),
+)
+type _InlineExpressionPluginRoutes = Expect<
+  Equal<keyof RoutesOf<typeof inlineExpressionApp>, "/inline-expression">
+>
+void appWithExpressionPlugin
+void inlineExpressionApp
 void typedPluginId
 void typedPluginVersion
 void typedPluginDeps

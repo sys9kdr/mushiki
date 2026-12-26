@@ -68,6 +68,23 @@ const identifiedPlugin = definePlugin({
 })
 type _TinyPluginId = Expect<Equal<typeof identifiedPlugin.id, "tiny-identified">>
 const tinyIdentified: IdentifiedPlugin<{}, "tiny-identified"> = identifiedPlugin
+const expressionPlugin = definePlugin({
+  id: "tiny-expression",
+  fn: (pluginApp: App<{ count: number }>) =>
+    pluginApp.get("/expression", () => new Response("ok")),
+})
+type _TinyExpressionReturn = Expect<
+  Equal<ReturnType<typeof expressionPlugin>, App<{ count: number }>>
+>
+const tinyExpressionAsPlugin: Plugin<{ count: number }> = expressionPlugin
+const tinyExpressionResult: App<{ count: number }> = expressionPlugin(app)
+const chainedExpressionPlugin = app.plugin(expressionPlugin)
+type _TinyExpressionPluginChain = Expect<
+  Equal<typeof chainedExpressionPlugin, typeof app>
+>
+void tinyExpressionAsPlugin
+void tinyExpressionResult
+void chainedExpressionPlugin
 const tinyOptions: TinyAppOptions = { duplicatePlugins: "error" }
 const tinyWithOptions = createApp(undefined, tinyOptions)
 void tinyIdentified
