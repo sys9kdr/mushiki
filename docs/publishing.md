@@ -21,8 +21,10 @@ which belongs to an unrelated project.
   `dist/tiny.d.ts` and `bun`/`default` to `tiny.ts`; each middleware subpath
   maps `types` to `dist/middleware/<name>.d.ts` and `bun`/`default` to
   `middleware/<name>.ts`; the JSX subpaths map to `dist/jsx/*.d.ts` and
-  `jsx/*.ts`. There are no wildcard exports; internal helpers (`internal.ts`,
-  `lifecycle.ts`, `multipart.ts`) are shipped for runtime imports but are not
+  `jsx/*.ts`. There are no wildcard exports; internal helper modules (for
+  example `core.ts`, `internal.ts`, `lifecycle.ts`, `multipart.ts`,
+  `openapi-shared.ts`, `file-shared.ts`, `scope-match.ts`, `symbols.ts`,
+  `thenable.ts`, and `finalize.ts`) are shipped for runtime imports but are not
   importable as package subpaths. `package.json#sideEffects` is `false` so
   consumers can tree-shake unused exports.
 - **Tarball contents.** `package.json#files` ships `index.ts`, `tiny.ts`,
@@ -70,7 +72,7 @@ try renaming your package to '@sys9kdr/mushiki' and publishing with
 Do **not** rename the package/brand to work around this. Keep
 `package.json#name` as `mushiki` and try these options in order:
 
-1. **Ask npm support for a manual review/exception.** Send the ready-to-edit
+1. **Ask npm support for a manual review/exception.** Send the ready-to-send
    request in [`.github/npm-name-support-request.md`](../.github/npm-name-support-request.md)
    to `support@npmjs.com`. `shiki` is an unrelated syntax highlighter, the
    project is a Bun middleware framework, and the request asks for a manual
@@ -114,9 +116,15 @@ Do not use `mushiki-bun`/`mushiki-server` as a silent rename. Keep
    (`workflow_dispatch` with `publish: true`, protected `npm` environment) or,
    for an authorized maintainer release from CI, `npm publish --access public
    --provenance`. If the npm name is still blocked, use `github_release: true`
-   instead to attach the tarball to the GitHub Release. The workflow runs
-   verification first and defaults to a dry run when neither option is set;
-   the two publish options are mutually exclusive.
+   instead to attach the tarball to the GitHub Release. The workflow inputs are
+   `ref` (string, default `main`), `publish` (boolean, default `false`), and
+   `github_release` (boolean, default `false`). It checks out `ref`, runs
+   `bun run verify`, `bun run coverage:gate`, and `bun run soak` before packing,
+   defaults to a dry run (`npm pack --dry-run`) when neither option is set, and
+   rejects `publish` and `github_release` both being true. It does not run
+   `aot:contract`, so run that locally or rely on CI before tagging. The `npm`
+   environment should require reviewers; configure npm trusted publishing
+   (OIDC) or the `NPM_TOKEN` secret before a real publish.
 7. Confirm with `npm view mushiki version` and a fresh `pack:check`
    against the published version when practical (or verify the GitHub Release
    asset and `bun add` the tarball URL).
