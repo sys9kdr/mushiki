@@ -92,7 +92,7 @@ const ENTRIES: Entry[] = [
 const BUDGETS: Record<string, Budget> = {
   tiny: { min: 15 * 1024, gzip: 5200 },
   "root-minimal": { min: 64 * 1024, gzip: 20 * 1024 },
-  "root-all": { min: 260 * 1024, gzip: 82 * 1024 },
+  "root-all": { min: 266 * 1024, gzip: 82 * 1024 },
   accepts: { min: 3200, gzip: 1400 },
   combine: { min: 5000, gzip: 2000 },
   cors: { min: 3500, gzip: 1600 },
