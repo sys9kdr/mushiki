@@ -1,4 +1,4 @@
-import type { Middleware, Method } from "../index.ts"
+import type { Middleware, Method } from "./core.ts"
 import type { StandardSchemaV1, ValidationSource } from "./validate.ts"
 
 /**

@@ -1,4 +1,9 @@
-import type { Context } from "../index.ts"
+import type { Context, FinalizeHandler } from "./core.ts"
+import { finalizeFailure, runFinalizers as runFinalizerChain } from "./finalize.ts"
+import { LIFECYCLE_EPOCH, LIFECYCLE_RUNTIME } from "./symbols.ts"
+import { isThenable } from "./thenable.ts"
+
+export { LIFECYCLE_EPOCH, LIFECYCLE_RUNTIME }
 
 /** Result information passed to finish/cancel/close callbacks. */
 export type LifecycleInfo = {
@@ -17,17 +22,6 @@ export type WaitUntilErrorHandler = (
   error: unknown,
   ctx?: Context<any>,
 ) => void | Promise<void>
-
-/**
- * App-level response finalizer registered with `app.finalize()`. Runs exactly
- * once per response exit after the handler/middleware/error handler has
- * produced a Response. It may mutate the response and return undefined, or
- * return a replacement Response (sync or async).
- */
-export type FinalizeHandler<State = {}> = (
-  ctx: Context<State>,
-  response: Response,
-) => Response | void | Promise<Response | void>
 
 /**
  * Internal bridge between the core dispatcher and the per-request scope.
@@ -78,8 +72,6 @@ export type RequestScope = {
  * per-request allocation on the common path. The active scope itself is
  * stored on the Request under a symbol (shared by `{ ...ctx }` copies).
  */
-export const LIFECYCLE_RUNTIME = Symbol("mushiki.lifecycleRuntime")
-export const LIFECYCLE_EPOCH = Symbol("mushiki.lifecycleEpoch")
 const SCOPE_SLOT = Symbol("mushiki.requestScope")
 const ENDED = Symbol("mushiki.requestEnded")
 
@@ -318,20 +310,26 @@ function runFinalizers(scope: RequestScope, response: Response): Response {
   return current
 }
 
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  )
-}
-
-function finalizeFailure(error: unknown): Response {
-  console.error("response finalize failed", error)
-  return new Response("Internal Server Error", {
-    status: 500,
-    headers: { "cache-control": "no-store" },
-  })
+function withErrorNoStore(response: Response): Response {
+  if (!(response instanceof Response)) return response
+  if (response.status < 400) return response
+  if (response.headers.has("cache-control")) return response
+  // Error responses are fresh per request in the common path. Setting the
+  // header in place avoids cloning the response body (a measurable cost on
+  // 4xx/5xx hot paths); fall back to a rebuilt response for immutable
+  // headers (e.g. Response.redirect()/fetch() responses).
+  try {
+    response.headers.set("cache-control", "no-store")
+    return response
+  } catch {
+    try {
+      const out = new Response(response.body, response)
+      out.headers.set("cache-control", "no-store")
+      return out
+    } catch {
+      return response
+    }
+  }
 }
 
 /**
@@ -372,66 +370,7 @@ export function runAppFinalizers(
       new TypeError("finalize handler must return a Response or undefined"),
     )
   }
-
-  let current = response
-  const runFrom = (start: number): Response | Promise<Response> => {
-    for (let i = start; i < handlers.length; i++) {
-      let result: Response | void | Promise<Response | void>
-      try {
-        result = handlers[i]!(ctx, current)
-      } catch (error) {
-        return finalizeFailure(error)
-      }
-      if (result === undefined) continue
-      if (result instanceof Response) {
-        current = result
-        continue
-      }
-      if (isThenable(result)) {
-        const index = i + 1
-        return Promise.resolve(result).then(
-          (value) => {
-            if (value === undefined) return runFrom(index)
-            if (value instanceof Response) {
-              current = value
-              return runFrom(index)
-            }
-            return finalizeFailure(
-              new TypeError("finalize handler must return a Response or undefined"),
-            )
-          },
-          (error) => finalizeFailure(error),
-        )
-      }
-      return finalizeFailure(
-        new TypeError("finalize handler must return a Response or undefined"),
-      )
-    }
-    return current
-  }
-  return runFrom(0)
-}
-
-function withErrorNoStore(response: Response): Response {
-  if (!(response instanceof Response)) return response
-  if (response.status < 400) return response
-  if (response.headers.has("cache-control")) return response
-  // Error responses are fresh per request in the common path. Setting the
-  // header in place avoids cloning the response body (a measurable cost on
-  // 4xx/5xx hot paths); fall back to a rebuilt response for immutable
-  // headers (e.g. Response.redirect()/fetch() responses).
-  try {
-    response.headers.set("cache-control", "no-store")
-    return response
-  } catch {
-    try {
-      const out = new Response(response.body, response)
-      out.headers.set("cache-control", "no-store")
-      return out
-    } catch {
-      return response
-    }
-  }
+  return runFinalizerChain(handlers, ctx, response)
 }
 
 /**
