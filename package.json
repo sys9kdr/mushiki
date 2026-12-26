@@ -248,6 +248,11 @@
       "bun": "./middleware/validate-response.ts",
       "default": "./middleware/validate-response.ts"
     },
+    "./validate-request": {
+      "types": "./dist/middleware/validate-request.d.ts",
+      "bun": "./middleware/validate-request.ts",
+      "default": "./middleware/validate-request.ts"
+    },
     "./derive": {
       "types": "./dist/middleware/derive.d.ts",
       "bun": "./middleware/derive.ts",

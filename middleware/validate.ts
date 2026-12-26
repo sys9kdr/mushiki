@@ -41,6 +41,24 @@ export type OutputOf<S> = S extends {
     ? Output
     : never
 
+const JSON_SCHEMA_META = Symbol.for("mushiki.jsonSchema")
+
+export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
+  const standard = (value as StandardSchemaV1 | null | undefined)?.["~standard"]
+  return standard?.version === 1 && typeof standard.validate === "function"
+}
+
+export function isJsonSchema(value: unknown): value is JsonSchema {
+  return (
+    typeof value === "boolean" ||
+    (value !== null && typeof value === "object" && !Array.isArray(value))
+  )
+}
+
+export function getAttachedJsonSchema(value: unknown): JsonSchema | undefined {
+  return (value as Record<PropertyKey, JsonSchema> | null | undefined)?.[JSON_SCHEMA_META]
+}
+
 export type ValidationSource = "body" | "query" | "params" | "headers" | "cookie"
 
 export type ValidationState<S, K extends PropertyKey = "body"> = {
@@ -91,6 +109,25 @@ type OptionStateKey<O extends ValidateOptions> = "stateKey" extends keyof O
     : Extract<NonNullable<O["stateKey"]>, string>
   : OptionDefaultStateKey<O>
 
+/**
+ * Attach documentation-only JSON Schema metadata to a Standard Schema V1
+ * schema. The returned schema preserves `InputOf`/`OutputOf` inference and its
+ * `~standard` validate/version/vendor/types descriptor. `validate()`,
+ * `validateResponse()`, `generateOpenApi()`, `generateMcpTools()`, and client
+ * response inference read the metadata; explicit `jsonSchema` options override
+ * it. JSON Schema is never executed at runtime.
+ */
+export function withJsonSchema<S extends StandardSchemaV1>(
+  schema: S,
+  jsonSchema: JsonSchema,
+): S {
+  if (!isStandardSchema(schema)) throw new TypeError("bad withJsonSchema schema")
+  if (!isJsonSchema(jsonSchema)) throw new TypeError("bad withJsonSchema jsonSchema")
+  const copy = { ...schema }
+  Object.defineProperty(copy, JSON_SCHEMA_META, { value: jsonSchema })
+  return copy
+}
+
 export function validate<S extends StandardSchemaV1>(
   schema: S,
   options?: { source?: "body" | "query"; stateKey?: undefined },
@@ -108,56 +145,35 @@ export function validate(
   options: ValidateOptions = {},
 ): Middleware<any> {
   if (options === null || typeof options !== "object") {
-    throw new TypeError("validate options must be an object")
+    throw new TypeError("bad options")
   }
   const { source = "body", onError } = options
   const stateKey =
     options.stateKey === undefined ? defaultStateKey(source) : options.stateKey
 
-  const standard = (schema as StandardSchemaV1 | null | undefined)?.["~standard"]
-  if (!standard || standard.version !== 1 || typeof standard.validate !== "function") {
-    throw new TypeError("validate schema must be a Standard Schema V1 schema")
-  }
-  if (
-    source !== "body" &&
-    source !== "query" &&
-    source !== "params" &&
-    source !== "headers" &&
-    source !== "cookie"
-  ) {
-    throw new TypeError(
-      'validate source must be "body", "query", "params", "headers", or "cookie"',
-    )
+  if (!isStandardSchema(schema)) throw new TypeError("bad validate schema")
+  const standard = schema["~standard"]
+  if (!["body", "query", "params", "headers", "cookie"].includes(source)) {
+    throw new TypeError("bad source")
   }
   if (onError !== undefined && typeof onError !== "function") {
-    throw new TypeError("validate onError must be a function")
+    throw new TypeError("bad onError")
   }
-  if (
-    options.jsonSchema !== undefined &&
-    typeof options.jsonSchema !== "boolean" &&
-    (options.jsonSchema === null ||
-      typeof options.jsonSchema !== "object" ||
-      Array.isArray(options.jsonSchema))
-  ) {
-    throw new TypeError("validate jsonSchema must be an object or boolean")
+  if (options.jsonSchema !== undefined && !isJsonSchema(options.jsonSchema)) {
+    throw new TypeError("bad validate jsonSchema")
   }
   if (
     options.responseSchema !== undefined &&
-    typeof options.responseSchema !== "boolean" &&
-    (options.responseSchema === null ||
-      typeof options.responseSchema !== "object" ||
-      Array.isArray(options.responseSchema))
+    !isJsonSchema(options.responseSchema)
   ) {
-    throw new TypeError("validate responseSchema must be a Standard Schema or JSON Schema")
+    throw new TypeError("bad responseSchema")
   }
   if (
     typeof stateKey !== "string" ||
     stateKey.length === 0 ||
-    stateKey === "__proto__" ||
-    stateKey === "constructor" ||
-    stateKey === "prototype"
+    ["__proto__", "constructor", "prototype"].includes(stateKey)
   ) {
-    throw new TypeError("validate stateKey must be a non-empty string other than __proto__/constructor/prototype")
+    throw new TypeError("bad stateKey")
   }
 
   const middleware = markSingleNext(function validateMiddleware(ctx, next) {
@@ -174,44 +190,48 @@ export function validate(
       return Promise.reject(error)
     }
   })
+  const jsonSchema =
+    options.jsonSchema !== undefined
+      ? options.jsonSchema
+      : getAttachedJsonSchema(schema)
+  const responseJsonSchema =
+    options.responseSchema !== undefined
+      ? getAttachedJsonSchema(options.responseSchema)
+      : undefined
+  const responseSchema =
+    responseJsonSchema !== undefined
+      ? responseJsonSchema
+      : options.responseSchema
   markValidationMeta(middleware, {
     source,
     stateKey,
     schema,
-    ...(options.jsonSchema !== undefined ? { jsonSchema: options.jsonSchema } : {}),
-    ...(options.responseSchema !== undefined
-      ? { responseSchema: options.responseSchema }
-      : {}),
+    ...(jsonSchema !== undefined ? { jsonSchema } : {}),
+    ...(responseSchema !== undefined ? { responseSchema } : {}),
   })
   return middleware
 }
 
 function defaultStateKey(source: ValidationSource): string {
-  switch (source) {
-    case "params":
-      return "params"
-    case "headers":
-      return "headers"
-    case "cookie":
-      return "cookies"
-    default:
-      return "body"
-  }
+  return source === "params"
+    ? "params"
+    : source === "headers"
+      ? "headers"
+      : source === "cookie"
+        ? "cookies"
+        : "body"
 }
 
 function extractSource(source: ValidationSource, ctx: Context<any>): unknown {
-  switch (source) {
-    case "body":
-      return ctx.state.body
-    case "query":
-      return extractQuery(ctx)
-    case "params":
-      return { ...ctx.params }
-    case "headers":
-      return extractHeaders(ctx)
-    case "cookie":
-      return parseCookies(ctx.req.headers.get("cookie"))
-  }
+  return source === "body"
+    ? ctx.state.body
+    : source === "query"
+      ? extractQuery(ctx)
+      : source === "params"
+        ? { ...ctx.params }
+        : source === "headers"
+          ? extractHeaders(ctx)
+          : parseCookies(ctx.req.headers.get("cookie"))
 }
 
 function finish<State>(
@@ -222,25 +242,25 @@ function finish<State>(
   onError: ValidateOptions["onError"],
 ): Response | Promise<Response> {
   if (result === null || typeof result !== "object") {
-    throw new TypeError("schema validate must return a Standard Schema result object")
+    throw new TypeError("bad validate result")
   }
   const issues = (result as { issues?: unknown }).issues
   if (issues !== undefined) {
     if (!Array.isArray(issues)) {
-      throw new TypeError("schema validate issues must be an array")
+      throw new TypeError("bad validate issues")
     }
     if (onError) {
       const response = onError(issues)
       if (response instanceof Promise) {
         return response.then((resolved) => {
           if (!(resolved instanceof Response)) {
-            throw new TypeError("validate onError must return a Response")
+            throw new TypeError("bad onError response")
           }
           return resolved
         })
       }
       if (!(response instanceof Response)) {
-        throw new TypeError("validate onError must return a Response")
+        throw new TypeError("bad onError response")
       }
       return response
     }

@@ -48,9 +48,11 @@ import {
   sse,
   startTime,
   validate,
+  validateRequest,
   validateResponse,
   verifyJwt,
   withHeaders,
+  withJsonSchema,
   wrapTime,
   type AcceptEntry,
   type AcceptsSource,
@@ -89,9 +91,11 @@ import {
   type HeaderPatch,
   type HeaderPatchValue,
   type HttpErrorInit,
+  type InputOf,
   type HttpErrorOptions,
   type IdentifiedPlugin,
   type IpRestrictionOptions,
+  type JsonSchema,
   type JwtClaims,
   type JwtVerifier,
   type MemoryCacheStore,
@@ -109,6 +113,7 @@ import {
   type ProxyTarget,
   type RawBodyState,
   type ResponseHeadersPatch,
+  type ResponseOfSchema,
   type ResponseStatusClass,
   type ResponseValidationMap,
   type RoutesOf,
@@ -124,6 +129,13 @@ import {
   type TimingState,
   type TrailingSlashMode,
   type ValidateOptions,
+  type ValidateRequestBodyOption,
+  type ValidateRequestMiddleware,
+  type ValidateRequestOptions,
+  type ValidateRequestResponse,
+  type ValidateRequestResponseMap,
+  type ValidateRequestSource,
+  type ValidateRequestState,
   type ValidateResponseError,
   type ValidateResponseOptions,
   type ValidateResponseParse,
@@ -1494,6 +1506,169 @@ const badValidationState: ValidationState<typeof typedSchema, "input"> = { input
 void badValidationState
 // @ts-expect-error validate source must be a ValidationSource
 validate(typedSchema, { source: "form" })
+
+// --- withJsonSchema and validateRequest ------------------------------------
+
+const wrappedSchema = withJsonSchema(typedSchema, {
+  type: "object",
+  properties: { name: { type: "string" } },
+})
+type _WithJsonSchemaPreservesType = Expect<Equal<typeof wrappedSchema, typeof typedSchema>>
+type _WithJsonSchemaOutput = Expect<
+  Equal<OutputOf<typeof wrappedSchema>, { name: string }>
+>
+type _WithJsonSchemaInput = Expect<Equal<InputOf<typeof wrappedSchema>, unknown>>
+const withJsonResponseApp = createApp().post(
+  "/with-json-response",
+  validate(typedSchema, { responseSchema: wrappedSchema }),
+  () => new Response("ok"),
+)
+type _WithJsonResponseInference = Expect<
+  Equal<
+    RoutesOf<typeof withJsonResponseApp>["/with-json-response"]["post"]["response"],
+    typeof typedSchema
+  >
+>
+// @ts-expect-error withJsonSchema requires a Standard Schema V1 schema
+withJsonSchema({}, { type: "object" })
+// @ts-expect-error withJsonSchema jsonSchema must be an object or boolean
+withJsonSchema(typedSchema, "nope")
+// @ts-expect-error withJsonSchema jsonSchema cannot be null
+withJsonSchema(typedSchema, null)
+
+const requestBodyOnly = validateRequest({ body: typedSchema })
+type _RequestBodyOnly = Expect<
+  Equal<typeof requestBodyOnly, Middleware<{ body?: { name: string } }>>
+>
+const requestQueryOnly = validateRequest({ query: typedSchema })
+type _RequestQueryOnly = Expect<
+  Equal<typeof requestQueryOnly, Middleware<{ query?: { name: string } }>>
+>
+const requestParamsOnly = validateRequest({ params: typedSchema })
+type _RequestParamsOnly = Expect<
+  Equal<typeof requestParamsOnly, Middleware<{ params?: { name: string } }>>
+>
+const requestHeadersOnly = validateRequest({ headers: typedSchema })
+type _RequestHeadersOnly = Expect<
+  Equal<typeof requestHeadersOnly, Middleware<{ headers?: { name: string } }>>
+>
+const requestCookieOnly = validateRequest({ cookie: typedSchema })
+type _RequestCookieOnly = Expect<
+  Equal<typeof requestCookieOnly, Middleware<{ cookies?: { name: string } }>>
+>
+const requestAllSources = validateRequest({
+  params: typedSchema,
+  query: typedSchema,
+  headers: typedSchema,
+  cookie: typedSchema,
+  body: typedSchema,
+})
+type _RequestAllSources = Expect<
+  Equal<
+    typeof requestAllSources,
+    Middleware<{
+      params?: { name: string }
+      query?: { name: string }
+      headers?: { name: string }
+      cookies?: { name: string }
+      body?: { name: string }
+    }>
+  >
+>
+const requestWrappedBody = validateRequest({
+  body: typedSchema,
+  raw: true,
+  limit: 1024,
+})
+const wrappedRawState: ValidateRequestState<{ body: typeof typedSchema; raw: true }> =
+  { body: { name: "x" }, rawBody: new Uint8Array(0) }
+void wrappedRawState
+void requestWrappedBody
+const requestOptions: ValidateRequestOptions = {
+  params: typedSchema,
+  query: typedSchema,
+  headers: typedSchema,
+  cookie: typedSchema,
+  body: typedSchema,
+  limit: 1024,
+  raw: true,
+  response: { 200: typedSchema, 404: { type: "object" } },
+  onError: () => new Response(null, { status: 400 }),
+}
+void requestOptions
+const requestBodyOption: ValidateRequestBodyOption = typedSchema
+const requestResponse: ValidateRequestResponse = { 200: typedSchema }
+const requestResponseMap: ValidateRequestResponseMap = { 200: typedSchema }
+const requestSource: ValidateRequestSource = "cookie"
+void requestBodyOption
+void requestResponse
+void requestResponseMap
+void requestSource
+
+const requestResponseApp = createApp().post(
+  "/request-response",
+  validateRequest({ body: typedSchema, response: typedSchema }),
+  () => new Response("ok"),
+)
+type _RequestResponseInference = Expect<
+  Equal<
+    RoutesOf<typeof requestResponseApp>["/request-response"]["post"]["response"],
+    typeof typedSchema
+  >
+>
+const requestResponseMapApp = createApp().post(
+  "/request-response-map",
+  validateRequest({
+    body: typedSchema,
+    response: { 200: typedSchema, 404: { type: "object" } },
+  }),
+  () => new Response("ok"),
+)
+type _RequestResponseMapInference = Expect<
+  Equal<
+    RoutesOf<typeof requestResponseMapApp>["/request-response-map"]["post"]["response"],
+    typeof typedSchema
+  >
+>
+const requestResponseJsonApp = createApp().post(
+  "/request-response-json",
+  validateRequest({ body: typedSchema, response: { type: "object" } }),
+  () => new Response("ok"),
+)
+type RequestResponseJsonRoutes = RoutesOf<typeof requestResponseJsonApp>
+type RequestResponseJsonSchema =
+  RequestResponseJsonRoutes["/request-response-json"]["post"]["response"]
+const requestResponseJsonType: JsonSchema = null as unknown as RequestResponseJsonSchema
+type _RequestResponseJsonClient = Expect<
+  Equal<ResponseOfSchema<RequestResponseJsonSchema>, unknown>
+>
+void requestResponseJsonType
+const requestMiddlewareType: ValidateRequestMiddleware<{ body: typeof typedSchema }> =
+  validateRequest({ body: typedSchema })
+void requestMiddlewareType
+
+createApp().post(
+  "/request-handler-state",
+  validateRequest({ query: typedSchema, body: typedSchema }),
+  (ctx) => {
+    const name: string | undefined = ctx.state.body?.name
+    const queryName: string | undefined = ctx.state.query?.name
+    void name
+    void queryName
+    // @ts-expect-error params was not provided
+    ctx.state.params
+    // @ts-expect-error cookies was not provided
+    ctx.state.cookies
+    return new Response("ok")
+  },
+)
+// @ts-expect-error validateRequest query must be a Standard Schema
+validateRequest({ query: "nope" })
+// @ts-expect-error validateRequest body must be a schema
+validateRequest({ body: { schema: "nope" } })
+// @ts-expect-error validateRequest response must be a schema, JSON Schema, or status map
+validateRequest({ response: 123 })
+
 
 // --- response validation and derive ----------------------------------------
 

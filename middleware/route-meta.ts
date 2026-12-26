@@ -110,6 +110,8 @@ export type ResponseValidationMetadata = {
 export type MiddlewareMetadata = {
   kind?: string
   validation?: ValidationMetadata
+  /** Multiple request validations attached by `validateRequest()`. */
+  validations?: ValidationMetadata[]
   responseValidation?: ResponseValidationMetadata
 }
 
@@ -130,6 +132,8 @@ export type RouteMiddlewareInfo = {
   origin: "global" | "scoped" | "route"
   scope?: string
   validation?: ValidationMetadata
+  /** Full validation list when the middleware validates multiple sources. */
+  validations?: ValidationMetadata[]
   responseValidation?: ResponseValidationMetadata
 }
 
@@ -212,7 +216,8 @@ export function markValidationMeta<T extends Middleware<any>>(
 }
 
 export function getValidationMeta(middleware: unknown): ValidationMetadata | undefined {
-  return getMiddlewareMeta(middleware)?.validation
+  const meta = getMiddlewareMeta(middleware)
+  return meta?.validation ?? meta?.validations?.[0]
 }
 
 export function markResponseValidationMeta<T extends Middleware<any>>(
@@ -419,6 +424,7 @@ export function inspectRoutes({
     ) => {
       const middlewareMeta = getMiddlewareMeta(fn)
       const validationMeta = middlewareMeta?.validation
+      const list = middlewareMeta?.validations
       const responseMeta = middlewareMeta?.responseValidation
       const scopeField = scope === undefined ? {} : { scope }
       const info: RouteMiddlewareInfo = {
@@ -426,9 +432,13 @@ export function inspectRoutes({
         origin,
         ...scopeField,
       }
-      if (validationMeta) {
-        info.validation = validationMeta
-        validations.push({ ...validationMeta, origin, ...scopeField })
+      const collected = list?.length ? list : validationMeta ? [validationMeta] : undefined
+      if (collected) {
+        info.validation = validationMeta ?? collected[0]
+        if (list?.length) info.validations = list
+        for (const validation of collected) {
+          validations.push({ ...validation, origin, ...scopeField })
+        }
       }
       if (responseMeta) {
         info.responseValidation = responseMeta

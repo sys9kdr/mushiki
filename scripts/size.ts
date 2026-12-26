@@ -70,6 +70,7 @@ const MIDDLEWARE = [
   "client",
   "testing",
   "validate-response",
+  "validate-request",
   "derive",
   "plugin",
 ] as const
@@ -135,6 +136,7 @@ const BUDGETS: Record<string, Budget> = {
   client: { min: 9000, gzip: 3400 },
   testing: { min: 9500, gzip: 3500 },
   "validate-response": { min: 12000, gzip: 4500 },
+  "validate-request": { min: 30000, gzip: 10000 },
   derive: { min: 2500, gzip: 1100 },
   plugin: { min: 4500, gzip: 1800 },
 }

@@ -5,14 +5,18 @@
 import {
   createApp,
   validate,
+  validateRequest,
   validateResponse,
+  withJsonSchema,
   type JsonSchema,
+  type MiddlewareMetadata,
   type ResponseJsonSchemaMap,
   type ResponseStatusClass,
   type ResponseValidationMap,
   type ResponseValidationMetadata,
   type RouteInspection,
   type RouteMeta,
+  type RouteMiddlewareInfo,
   type RouteResponseValidation,
   type StandardSchemaV1,
   type ValidateResponseJsonSchema,
@@ -22,6 +26,7 @@ import { generateOpenApi, type OpenApiDocument, type OpenApiOptions } from "../m
 import { generateLlmsTxt, type LlmsTxtOptions } from "../middleware/llms.ts"
 import { generateMcpTools, type McpTool, type McpToolsOptions } from "../middleware/mcp.ts"
 import {
+  getMiddlewareMeta,
   getResponseValidationMeta,
   getValidationMeta,
   inspectRoutes,
@@ -90,6 +95,28 @@ void aliased
 
 const validationMeta = getValidationMeta(validate(schema))
 void validationMeta
+
+const wrappedSchema = withJsonSchema(schema, jsonSchema)
+const wrappedMeta = validate(wrappedSchema)
+void wrappedMeta
+const requestValidated = validateRequest({
+  params: wrappedSchema,
+  body: schema,
+  response: { 200: wrappedSchema },
+})
+const requestValidations = getMiddlewareMeta(requestValidated)?.validations
+void requestValidations
+const middlewareValidations: MiddlewareMetadata["validations"] = undefined
+const routeMiddlewareValidations: RouteMiddlewareInfo["validations"] = undefined
+void middlewareValidations
+void routeMiddlewareValidations
+const requestInspection: RouteInspection = createApp()
+  .post("/request-validated", requestValidated, () => new Response("ok"))
+  .inspect()[0]!
+const requestSources: string[] = requestInspection.validations.map(
+  (validation) => validation.source,
+)
+void requestSources
 
 const responseValidationMeta: ResponseValidationMetadata | undefined =
   getResponseValidationMeta(validateResponse(schema, { parse: "text", maxSize: 1024 }))
