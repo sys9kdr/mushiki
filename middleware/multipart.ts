@@ -46,6 +46,7 @@ const CRLF = 13
 const LF = 10
 const HYPHEN = 45
 const HEADER_END = new Uint8Array([13, 10, 13, 10])
+const HEADER_END_PREFIX = buildPrefix(HEADER_END)
 
 class UploadedFile extends File {
   readonly #data: Uint8Array
@@ -92,7 +93,9 @@ export function parseMultipart(buffer: Uint8Array, boundary: string): MultipartB
 
   const delimiter = encoder.encode(`--${boundary}`)
   const separator = encoder.encode(`\r\n--${boundary}`)
-  let pos = findDelimiter(buffer, delimiter, 0)
+  const delimiterPrefix = buildPrefix(delimiter)
+  const separatorPrefix = buildPrefix(separator)
+  let pos = findDelimiter(buffer, delimiter, 0, delimiterPrefix)
   if (pos === -1) throw new Error("missing multipart boundary")
 
   pos += delimiter.length
@@ -105,9 +108,9 @@ export function parseMultipart(buffer: Uint8Array, boundary: string): MultipartB
   const files: Record<string, MultipartFile | MultipartFile[]> = {}
 
   for (;;) {
-    const separatorPos = findDelimiter(buffer, separator, pos)
+    const separatorPos = findDelimiter(buffer, separator, pos, separatorPrefix)
     if (separatorPos === -1) throw new Error("unterminated multipart body")
-    const headerEnd = indexOfBytes(buffer, HEADER_END, pos)
+    const headerEnd = indexOfBytes(buffer, HEADER_END, pos, HEADER_END_PREFIX)
     if (headerEnd === -1 || headerEnd + HEADER_END.length > separatorPos) {
       throw new Error("malformed multipart part headers")
     }
@@ -300,35 +303,65 @@ function decodeText(bytes: Uint8Array, label: string): string {
  * Find a boundary delimiter that is actually followed by CRLF or "--".
  * Boundary-like bytes inside part data (e.g. "\r\n--BOUNDXnotdelim") are
  * not delimiters per RFC 2046 and must be skipped.
+ *
+ * Uses KMP so scanning a boundary-like prefix at every byte stays linear in
+ * the body size instead of re-scanning the remaining input per candidate.
  */
-function findDelimiter(haystack: Uint8Array, needle: Uint8Array, from: number): number {
-  let i = from
-  for (;;) {
-    const pos = indexOfBytes(haystack, needle, i)
-    if (pos === -1) return -1
-    const after = pos + needle.length
-    if (
-      (haystack[after] === CRLF && haystack[after + 1] === LF) ||
-      (haystack[after] === HYPHEN && haystack[after + 1] === HYPHEN)
-    ) {
-      return pos
+function findDelimiter(
+  haystack: Uint8Array,
+  needle: Uint8Array,
+  from: number,
+  prefix: Uint8Array,
+): number {
+  const needleLength = needle.length
+  if (needleLength === 0) return -1
+  let matched = 0
+  for (let i = from; i < haystack.length; i++) {
+    const byte = haystack[i]!
+    while (matched > 0 && byte !== needle[matched]) matched = prefix[matched - 1]!
+    if (byte === needle[matched]) matched++
+    if (matched === needleLength) {
+      const pos = i - needleLength + 1
+      const after = i + 1
+      if (
+        (haystack[after] === CRLF && haystack[after + 1] === LF) ||
+        (haystack[after] === HYPHEN && haystack[after + 1] === HYPHEN)
+      ) {
+        return pos
+      }
+      matched = prefix[matched - 1]!
     }
-    i = pos + 1
   }
+  return -1
 }
 
-function indexOfBytes(haystack: Uint8Array, needle: Uint8Array, from: number): number {
+function buildPrefix(needle: Uint8Array): Uint8Array {
+  const length = needle.length
+  const prefix = new Uint8Array(length)
+  let matched = 0
+  for (let i = 1; i < length; i++) {
+    const byte = needle[i]!
+    while (matched > 0 && byte !== needle[matched]) matched = prefix[matched - 1]!
+    if (byte === needle[matched]) matched++
+    prefix[i] = matched
+  }
+  return prefix
+}
+
+function indexOfBytes(
+  haystack: Uint8Array,
+  needle: Uint8Array,
+  from: number,
+  prefix: Uint8Array,
+): number {
   const needleLength = needle.length
-  const limit = haystack.length - needleLength
-  const first = needle[0]
-  let i = from
-  while (i <= limit) {
-    if (haystack[i] === first) {
-      let j = 1
-      while (j < needleLength && haystack[i + j] === needle[j]) j++
-      if (j === needleLength) return i
-    }
-    i++
+  if (needleLength === 0) return from <= haystack.length ? from : -1
+  let matched = 0
+  for (let i = from; i < haystack.length; i++) {
+    const byte = haystack[i]!
+    while (matched > 0 && byte !== needle[matched]) matched = prefix[matched - 1]!
+    if (byte === needle[matched]) matched++
+    if (matched === needleLength) return i - needleLength + 1
   }
   return -1
 }

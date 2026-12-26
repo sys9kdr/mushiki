@@ -22,11 +22,18 @@ function makeRequest(
   if (contentType !== undefined) h.set("content-type", contentType)
   if (mode === "sync") {
     if (!h.has("content-length")) h.set("content-length", String(bytes.byteLength))
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    })
     return new Request("http://localhost/echo", {
       method: "POST",
       headers: h,
-      body: payload,
-    })
+      body: stream,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
   }
   h.delete("content-length")
   const stream = new ReadableStream<Uint8Array>({
@@ -614,12 +621,9 @@ describe("body sync fast path vs streaming parity", () => {
       expect(await asyncRun.response.text()).toBe(await syncRun.response.text())
     }
 
-    // A Request whose native reader returns a rejected promise must map to a
-    // controlled 400 instead of throwing from Bun.peek().
-    for (const [options, method] of [
-      [{}, "text"],
-      [{ raw: true }, "bytes"],
-    ] as const) {
+    // A body stream that errors must map to a controlled 400 instead of
+    // throwing out of the reader.
+    for (const options of [{}, { raw: true }] as const) {
       const req = {
         method: "POST",
         url: "http://localhost/echo",
@@ -629,11 +633,10 @@ describe("body sync fast path vs streaming parity", () => {
         }),
         body: new ReadableStream<Uint8Array>({
           start(controller) {
-            controller.close()
+            controller.error(new Error("body read failed"))
           },
         }),
         bodyUsed: false,
-        [method]: () => Promise.reject(new Error(`${method} failed`)),
       } as unknown as Request
       const ctx: any = { req, params: {}, state: {} }
       const result = body(options)(ctx, () => new Response("ok"))

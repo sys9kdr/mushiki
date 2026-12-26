@@ -64,25 +64,33 @@ function gzipBytes(text: string): Uint8Array {
   return Bun.gzipSync(ENCODER.encode(text))
 }
 
+function syncStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes)
+      controller.close()
+    },
+  })
+}
+
 describe("body construction-time specialization", () => {
-  test("default body() uses the known-length text fast path only", () => {
+  test("default body() uses the bounded stream path with known length", () => {
     const text = '{"a":1}'
+    const wire = ENCODER.encode(text)
     const { req, counters } = fakeRequest({
       headers: {
         "content-type": "application/json",
-        "content-length": String(text.length),
+        "content-length": String(wire.byteLength),
       },
-      body: () => {
-        throw new Error("req.body should not be read on the fast path")
-      },
-      text: () => Promise.resolve(text),
+      body: () => syncStream(wire),
+      text: () => Promise.reject(new Error("req.text should not be used")),
     })
     const run = invoke(body(), req)
     expect(run.sync).toBe(true)
     expect(run.calls).toBe(1)
     expect(run.state.body).toEqual({ a: 1 })
     expect(Object.hasOwn(run.state, "rawBody")).toBe(false)
-    expect(counters).toEqual({ body: 0, text: 1, bytes: 0 })
+    expect(counters).toEqual({ body: 1, text: 0, bytes: 0 })
   })
 
   test("default body() still streams chunked bodies and cancels early over limit", async () => {
@@ -120,15 +128,15 @@ describe("body construction-time specialization", () => {
         "content-type": "application/json",
         "content-length": String(wire.byteLength),
       },
-      bytes: () => Promise.resolve(wire),
-      body: () => new ReadableStream(),
+      bytes: () => Promise.reject(new Error("req.bytes should not be used")),
+      body: () => syncStream(wire),
     })
     const run = invoke(body({ raw: true }), req)
     expect(run.sync).toBe(true)
     expect(run.calls).toBe(1)
     expect(run.state.body).toEqual({ raw: true })
     expect(Array.from(run.state.rawBody as Uint8Array)).toEqual(Array.from(wire))
-    expect(counters).toEqual({ body: 1, text: 0, bytes: 1 })
+    expect(counters).toEqual({ body: 1, text: 0, bytes: 0 })
   })
 
   test("verify-only sees wire bytes before decompression and leaves rawBody absent", async () => {
@@ -162,17 +170,16 @@ describe("body construction-time specialization", () => {
     expect(Array.from(seen[0]!)).toEqual(Array.from(wire))
   })
 
-  test("parsers keep the text fast path when no custom parser matches", () => {
+  test("parsers keep the default parser when no custom parser matches", () => {
     const text = '{"fallback":true}'
+    const wire = ENCODER.encode(text)
     const { req, counters } = fakeRequest({
       headers: {
         "content-type": "application/json",
-        "content-length": String(text.length),
+        "content-length": String(wire.byteLength),
       },
-      body: () => {
-        throw new Error("req.body should not be read on the fast path")
-      },
-      text: () => Promise.resolve(text),
+      body: () => syncStream(wire),
+      text: () => Promise.reject(new Error("req.text should not be used")),
     })
     const run = invoke(
       body({ parsers: { "application/x-custom": () => ({ custom: true }) } }),
@@ -181,7 +188,7 @@ describe("body construction-time specialization", () => {
     expect(run.sync).toBe(true)
     expect(run.calls).toBe(1)
     expect(run.state.body).toEqual({ fallback: true })
-    expect(counters).toEqual({ body: 0, text: 1, bytes: 0 })
+    expect(counters).toEqual({ body: 1, text: 0, bytes: 0 })
   })
 
   test("parser specialization keeps sync parsers sync and async parsers Promise-based", async () => {
@@ -194,8 +201,8 @@ describe("body construction-time specialization", () => {
           "content-type": "application/x-custom; charset=utf-8",
           "content-length": String(wire.byteLength),
         },
-        bytes: () => Promise.resolve(wire),
-        body: () => new ReadableStream(),
+        bytes: () => Promise.reject(new Error("req.bytes should not be used")),
+        body: () => syncStream(wire),
       }).req
 
     const syncRun = invoke(
@@ -242,8 +249,8 @@ describe("body construction-time specialization", () => {
         "content-type": "text/plain",
         "content-length": String(plainWire.byteLength),
       },
-      bytes: () => Promise.resolve(plainWire),
-      body: () => new ReadableStream(),
+      bytes: () => Promise.reject(new Error("req.bytes should not be used")),
+      body: () => syncStream(plainWire),
     })
     const wireRun = invoke(body({ limit: 5, verify }), overWire.req)
     expect(wireRun.sync).toBe(true)
@@ -364,8 +371,8 @@ describe("body construction-time specialization", () => {
           "content-type": "application/json",
           "content-length": String(text.length),
         },
-        body: () => new ReadableStream(),
-        text: () => Promise.resolve(text),
+        body: () => syncStream(ENCODER.encode(text)),
+        text: () => Promise.reject(new Error("req.text should not be used")),
       })
       const run = invoke(body(), req)
       expect(run.sync).toBe(true)
@@ -393,8 +400,8 @@ describe("body construction-time specialization", () => {
           "content-type": "text/plain",
           "content-length": String(wire.byteLength),
         },
-        bytes: () => Promise.resolve(wire),
-        body: () => new ReadableStream(),
+        bytes: () => Promise.reject(new Error("req.bytes should not be used")),
+        body: () => syncStream(wire),
       })
       const run = invoke(body(options), req)
       expect(run.sync).toBe(true)
