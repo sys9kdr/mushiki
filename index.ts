@@ -4,6 +4,7 @@ import {
   assertResponse,
   combineFinalizers,
   compose,
+  EMPTY_INITIAL_STATE,
   fetchMiddlewareChain,
   freshStaticResponse,
   inScopePath,
@@ -11,7 +12,6 @@ import {
   isThenable,
   isWebSocketUpgrade,
   linkMiddlewareChain,
-  makeContext,
   makeDrainContext,
   makeErrorHandler,
   normalizeScope,
@@ -684,7 +684,9 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     endRequest: (epoch) => {
       if (epoch !== this.requestEpoch) return
       if (this.activeRequests > 0) this.activeRequests--
-      this.notifyDrainWaiters()
+      if (this.activeRequests === 0 && this.drainWaiters.length > 0) {
+        this.wakeDrainWaiters()
+      }
     },
     addScope: (scope) => {
       this.activeScopes.add(scope)
@@ -721,11 +723,6 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     const waiters = this.drainWaiters
     this.drainWaiters = []
     for (const waiter of waiters) waiter()
-  }
-
-  private notifyDrainWaiters(): void {
-    if (this.activeRequests !== 0 || this.drainWaiters.length === 0) return
-    this.wakeDrainWaiters()
   }
 
   private abortActiveScopes(reason: unknown): void {
@@ -2904,95 +2901,116 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
    * unset) are absent in-process. WebSocket upgrades are not supported
    * in-process.
    */
-  async request(input: string | Request, init?: RequestInit): Promise<Response> {
-    let req: Request
-    let knownPathname: string | undefined
-    if (typeof input === "string") {
-      let url: string
-      // Treat a leading "//" as a path, not a protocol-relative URL: real
-      // Bun.serve() sees "//users" as a pathname, not host "users". Common
-      // single-slash paths build the absolute URL directly when the WHATWG
-      // parser would leave them byte-for-byte unchanged; anything the parser
-      // normalizes (dot segments, backslashes, percent escapes, spaces, ...)
-      // falls back to `new URL()`.
-      if (input.charCodeAt(0) === 47 && input.charCodeAt(1) !== 47) {
-        const pathEnd = safeRelativePathEnd(input)
-        if (pathEnd !== -1) {
+  request(input: string | Request, init?: RequestInit): Promise<Response> {
+    try {
+      let req: Request
+      let knownPathname: string | undefined
+      if (typeof input === "string") {
+        let url: string
+        // Treat a leading "//" as a path, not a protocol-relative URL: real
+        // Bun.serve() sees "//users" as a pathname, not host "users". Common
+        // single-slash paths build the absolute URL directly when the WHATWG
+        // parser would leave them byte-for-byte unchanged; anything the parser
+        // normalizes (dot segments, backslashes, percent escapes, spaces, ...)
+        // falls back to `new URL()`.
+        if (input.charCodeAt(0) === 47 && input.charCodeAt(1) !== 47) {
+          const pathEnd = safeRelativePathEnd(input)
+          if (pathEnd !== -1) {
+            url = `http://localhost${input}`
+            knownPathname = input.slice(0, pathEnd)
+          } else {
+            url = new URL(input, "http://localhost").href
+          }
+        } else if (input.startsWith("//")) {
           url = `http://localhost${input}`
-          knownPathname = input.slice(0, pathEnd)
         } else {
           url = new URL(input, "http://localhost").href
         }
-      } else if (input.startsWith("//")) {
-        url = `http://localhost${input}`
+        req = new Request(url, init)
       } else {
-        url = new URL(input, "http://localhost").href
+        req = init ? new Request(input, init) : input
       }
-      req = new Request(url, init)
-    } else {
-      req = init ? new Request(input, init) : input
-    }
-    let plan = this.requestPlan
-    if (!plan) {
-      const { routes, fetch } = this.toBun()
-      plan = {
-        routes,
-        fetch,
-        matcher: compileRequestMatcher(routes),
-        needsPathname:
-          this.middlewares.length > 0 ||
-          this.responseFinalizers.length > 0 ||
-          this.fallback !== undefined,
+      let plan = this.requestPlan
+      if (!plan) {
+        const { routes, fetch } = this.toBun()
+        let needsPathname = false
+        for (let i = 0; i < this.middlewares.length; i++) {
+          const scope = this.middlewares[i]!.scope
+          if (scope !== undefined && scope !== "/") {
+            needsPathname = true
+            break
+          }
+        }
+        if (!needsPathname) {
+          for (let i = 0; i < this.responseFinalizers.length; i++) {
+            const scope = this.responseFinalizers[i]!.scope
+            if (scope !== undefined && scope !== "/") {
+              needsPathname = true
+              break
+            }
+          }
+        }
+        plan = {
+          routes,
+          fetch,
+          matcher: compileRequestMatcher(routes),
+          needsPathname,
+        }
+        this.requestPlan = plan
       }
-      this.requestPlan = plan
-    }
-    const { fetch } = plan
-    if (this.rejectingRequests) {
-      const response = drainResponse()
-      const finalizers = resolveFinalizers(this.responseFinalizers)
-      if (finalizers === undefined || finalizers.length === 0) return response
-      return runAppFinalizers(
-        finalizers,
-        makeDrainContext(req, undefined, undefined, this.initialState),
-        response,
-      )
-    }
-    let pathname: string
-    if (knownPathname !== undefined) {
-      pathname = knownPathname
-    } else {
-      const fast = fastPathname(req.url)
-      if (fast !== undefined) {
-        pathname = fast
+      const { fetch } = plan
+      if (this.rejectingRequests) {
+        const response = drainResponse()
+        const finalizers = resolveFinalizers(this.responseFinalizers)
+        if (finalizers === undefined || finalizers.length === 0) {
+          return Promise.resolve(response)
+        }
+        const finalized = runAppFinalizers(
+          finalizers,
+          makeDrainContext(req, undefined, undefined, this.initialState),
+          response,
+        )
+        return finalized instanceof Promise ? finalized : Promise.resolve(finalized)
+      }
+      let pathname: string
+      if (knownPathname !== undefined) {
+        pathname = knownPathname
       } else {
-        try {
-          pathname = new URL(req.url).pathname
-        } catch {
-          pathname = req.url
+        const fast = fastPathname(req.url)
+        if (fast !== undefined) {
+          pathname = fast
+        } else {
+          try {
+            pathname = new URL(req.url).pathname
+          } catch {
+            pathname = req.url
+          }
         }
       }
+      // Bun's router collapses repeated leading slashes when matching
+      // ("//users" matches "/users"), while interior double slashes stay
+      // distinct ("/a//b" is not "/a/b"). Normalize once here and cache it on
+      // the request so scoped middleware and the fallback reuse it.
+      while (pathname.startsWith("//")) {
+        pathname = pathname.slice(1)
+      }
+      const method = req.method
+      const match = matchCompiledRoute(plan.matcher, method, pathname, req)
+      if (match === undefined || plan.needsPathname) {
+        ;(req as Request & { [REQUEST_PATHNAME]?: string })[REQUEST_PATHNAME] =
+          pathname
+      }
+      const result = match
+        ? invokeRouteValue(match.handler, req, match.pattern)
+        : fetch(req)
+      if (result instanceof Promise) {
+        if (method !== "HEAD") return result
+        return result.then(stripHeadBody)
+      }
+      return method === "HEAD" ? stripHeadBody(result) : Promise.resolve(result)
+    } catch (error) {
+      return Promise.reject(error)
     }
-    // Bun's router collapses repeated leading slashes when matching
-    // ("//users" matches "/users"), while interior double slashes stay
-    // distinct ("/a//b" is not "/a/b"). Normalize once here and cache it on
-    // the request so scoped middleware and the fallback reuse it.
-    while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
-      pathname = pathname.slice(1)
-    }
-    const method = req.method
-    const match = matchCompiledRoute(plan.matcher, method, pathname, req)
-    if (match === undefined || plan.needsPathname) {
-      ;(req as Request & { [REQUEST_PATHNAME]?: string })[REQUEST_PATHNAME] =
-        pathname
-    }
-    const result = match
-      ? invokeRouteValue(match.handler, req, match.pattern)
-      : fetch(req)
-    if (result instanceof Promise) {
-      if (method !== "HEAD") return result
-      return stripHeadBody(await result)
-    }
-    return method === "HEAD" ? stripHeadBody(result) : result
   }
 
   private add(methods: Method[], path: string, args: any[]): this {
@@ -3412,9 +3430,21 @@ function rootMakeContext<State>(
   runtime?: unknown,
   epoch?: number,
 ): Context<State> {
-  const ctx = makeContext(req, server, initialState, cloneParams, route)
+  const params = cloneParams
+    ? (req as Request & { params?: Record<string, string> }).params
+    : undefined
+  const lazyState = initialState === (EMPTY_INITIAL_STATE as unknown as () => State)
+  const ctx = new RequestContext<State>(
+    req,
+    params ? { ...params } : null,
+    lazyState ? null : initialState(),
+    server,
+    route,
+  ) as unknown as Context<State>
   ;(ctx as any)[LIFECYCLE_RUNTIME] = runtime
-  ;(ctx as any)[LIFECYCLE_EPOCH] = epoch ?? 0
+  if (epoch !== undefined && epoch !== 0) {
+    ;(ctx as any)[LIFECYCLE_EPOCH] = epoch
+  }
   return ctx
 }
 
@@ -3463,7 +3493,7 @@ function rootPathnameOf(ctx: Context<any>): string {
   // (`//api/x` arrives as `/api/x`), and the route matcher does the same.
   // Normalize here too so scoped middleware cannot be skipped by a leading
   // slash while Bun's router still dispatches the route.
-  while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
+  while (pathname.startsWith("//")) {
     pathname = pathname.slice(1)
   }
   ;(ctx as Record<symbol, string>)[PATHNAME] = pathname
@@ -3553,10 +3583,15 @@ function safeRelativePathEnd(input: string): number {
  * URL is not absolute, so callers fall back to `new URL()`.
  */
 function fastPathname(url: string): string | undefined {
-  const scheme = url.indexOf("://")
-  if (scheme === -1) return undefined
+  let i: number
+  if (url.startsWith("http://")) i = 7
+  else if (url.startsWith("https://")) i = 8
+  else {
+    const scheme = url.indexOf("://")
+    if (scheme === -1) return undefined
+    i = scheme + 3
+  }
   const length = url.length
-  let i = scheme + 3
   while (i < length) {
     const code = url.charCodeAt(i)
     if (code === 47) break
@@ -3655,6 +3690,10 @@ function wrapDefaultFallback(
   routeAllows: RouteAllowTable,
   lifecycle: LifecycleRuntime,
 ): RouteHandler {
+  const notFoundSnapshot = new Response("Not Found", {
+    status: 404,
+    headers: { "cache-control": "no-store" },
+  })
   return (req) => {
     if (lifecycle.rejecting()) return drainResponse()
     const epoch = lifecycle.beginRequest()
@@ -3675,14 +3714,14 @@ function wrapDefaultFallback(
           pathname = req.url
         }
       }
-      while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
+      while (pathname.startsWith("//")) {
         pathname = pathname.slice(1)
       }
     }
     const notAllowed = methodNotAllowedForPath(routeAllows, pathname)
     const response =
-      notAllowed ?? new Response("Not Found", { status: 404 })
-    return finishRouteResponse(req, lifecycle, undefined, epoch, response)
+      notAllowed ?? new Response("Not Found", notFoundSnapshot)
+    return finishRouteResponseSync(req, lifecycle, undefined, epoch, response, true)
   }
 }
 
@@ -3865,7 +3904,7 @@ function wrapBareHandler<State>(
 ): RouteHandler {
   const hasFinalizers = finalizers !== undefined && finalizers.length > 0
   return (req, server) => {
-    if (lifecycle.rejecting() && !allowDuringDrain) {
+    if (!allowDuringDrain && lifecycle.rejecting()) {
       if (!hasFinalizers) return drainResponse()
       return runAppFinalizers(
         finalizers!,
@@ -3941,7 +3980,7 @@ function wrapMiddlewareHandler<State>(
   const next = linkMiddlewareChain(handler, chain, restoreReplacedContext)
   const hasFinalizers = finalizers !== undefined && finalizers.length > 0
   return (req, server) => {
-    if (lifecycle.rejecting() && !allowDuringDrain) {
+    if (!allowDuringDrain && lifecycle.rejecting()) {
       if (!hasFinalizers) return drainResponse()
       return runAppFinalizers(
         finalizers!,
@@ -4009,7 +4048,7 @@ function wrapRoute<State>(
   const composed = handler as unknown as ComposedHandler
   if (finalizers === undefined || finalizers.length === 0) {
     return (req, server) => {
-      if (lifecycle.rejecting() && !allowDuringDrain) return drainResponse()
+      if (!allowDuringDrain && lifecycle.rejecting()) return drainResponse()
       const epoch = lifecycle.beginRequest()
       let result: Response | Promise<Response>
       try {
@@ -4031,7 +4070,7 @@ function wrapRoute<State>(
     }
   }
   return (req, server) => {
-    if (lifecycle.rejecting() && !allowDuringDrain) {
+    if (!allowDuringDrain && lifecycle.rejecting()) {
       return runAppFinalizers(
         finalizers,
         makeDrainContext(req, server, route, initialState),
@@ -4179,7 +4218,7 @@ type SegmentKind = 0 | 1 | 2 // exact, param, wildcard
 type RouteAllowTable = {
   exact: Map<string, Method[]>
   dynamic: Array<{ segments: string[]; kinds: SegmentKind[]; methods: Method[] }>
-  cache: Map<string, string | null>
+  cache: Map<string, Response | null>
 }
 
 /**
@@ -4226,13 +4265,10 @@ function methodNotAllowedForPath(
   table: RouteAllowTable,
   pathname: string,
 ): Response | undefined {
-  if (table.cache.has(pathname)) {
-    const cached = table.cache.get(pathname)!
+  const cached = table.cache.get(pathname)
+  if (cached !== undefined) {
     if (cached === null) return undefined
-    return new Response("Method Not Allowed", {
-      status: 405,
-      headers: { allow: cached },
-    })
+    return new Response("Method Not Allowed", cached)
   }
   let allow: Set<Method> | undefined
   const exact = table.exact.get(pathname)
@@ -4256,11 +4292,12 @@ function methodNotAllowedForPath(
     if (!allow.has(method)) continue
     header = header === "" ? method : `${header}, ${method}`
   }
-  if (table.cache.size < 1024) table.cache.set(pathname, header)
-  return new Response("Method Not Allowed", {
+  const template = new Response("Method Not Allowed", {
     status: 405,
-    headers: { allow: header },
+    headers: { allow: header, "cache-control": "no-store" },
   })
+  if (table.cache.size < 1024) table.cache.set(pathname, template)
+  return new Response("Method Not Allowed", template)
 }
 
 type CompiledRouteMatch = {
@@ -4417,9 +4454,13 @@ function buildParams(
   route: CompiledDynamicRoute,
   pathname: string,
 ): Record<string, string> {
-  if (route.singleParamStart !== undefined) {
+  const singleStart = route.singleParamStart
+  if (singleStart !== undefined) {
     const name = route.singleParamName!
-    const value = decodeParam(pathname.slice(route.singleParamStart))
+    const value =
+      pathname.indexOf("%", singleStart) === -1
+        ? pathname.slice(singleStart)
+        : decodeParam(pathname.slice(singleStart))
     const params: Record<string, string> = {}
     if (name === "__proto__") {
       Object.defineProperty(params, name, {

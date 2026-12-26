@@ -1200,3 +1200,138 @@ describe("app.request parity with a real Bun.serve()", () => {
     })
   }
 })
+
+describe("routed dispatch fast-path parity", () => {
+  test("request always returns a promise and converts sync setup failures to rejections", async () => {
+    const app = createApp().get("/ok", () => new Response("ok"))
+    const pending = app.request("/ok")
+    expect(pending).toBeInstanceOf(Promise)
+    expectStatus(await pending, 200)
+
+    let thrown: unknown
+    let rejected: Promise<Response> | undefined
+    try {
+      rejected = app.request({
+        get url(): string {
+          throw new Error("boom")
+        },
+      } as unknown as Request)
+    } catch (error) {
+      thrown = error
+    }
+    expect(thrown).toBeUndefined()
+    expect(rejected).toBeInstanceOf(Promise)
+    await expect(rejected!).rejects.toThrow("boom")
+  })
+
+  test("default 404 and 405 responses keep headers isolated per request", async () => {
+    const app = createApp().get("/known", () => new Response("ok"))
+
+    const first = await app.request("/missing")
+    expectStatus(first, 404)
+    expect(first.headers.get("cache-control")).toBe("no-store")
+    await expectText(first, "Not Found")
+    first.headers.set("x-mutated", "1")
+    first.headers.delete("cache-control")
+
+    const second = await app.request("/missing")
+    expectStatus(second, 404)
+    expect(second.headers.get("x-mutated")).toBeNull()
+    expect(second.headers.get("cache-control")).toBe("no-store")
+    await expectText(second, "Not Found")
+
+    const denied = await app.request("/known", { method: "POST" })
+    expectStatus(denied, 405)
+    expect(denied.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+    expect(denied.headers.get("cache-control")).toBe("no-store")
+    await expectText(denied, "Method Not Allowed")
+    denied.headers.delete("allow")
+    denied.headers.delete("cache-control")
+
+    const deniedAgain = await app.request("/known", { method: "POST" })
+    expectStatus(deniedAgain, 405)
+    expect(deniedAgain.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+    expect(deniedAgain.headers.get("cache-control")).toBe("no-store")
+    await expectText(deniedAgain, "Method Not Allowed")
+  })
+
+  test("global and scoped middleware still resolve ctx.path", async () => {
+    const seen: string[] = []
+    const globalOnly = createApp()
+      .use((ctx, next) => {
+        seen.push(ctx.path)
+        return next(ctx)
+      })
+      .get("/global", (ctx) => Response.json({ path: ctx.path }))
+    await expectJson(await globalOnly.request("/global"), { path: "/global" })
+
+    const scoped = createApp()
+      .use((ctx, next) => {
+        seen.push(`global:${ctx.path}`)
+        return next(ctx)
+      })
+      .use("/api", (ctx, next) => {
+        seen.push(`scope:${ctx.path}`)
+        return next(ctx)
+      })
+      .get("/*", (ctx) => Response.json({ path: ctx.path }))
+    await expectJson(await scoped.request("//api/users/42?x=1"), {
+      path: "/api/users/42",
+    })
+    expect(seen).toEqual(["/global", "global:/api/users/42", "scope:/api/users/42"])
+  })
+
+  test("lazy state and params accessors preserve explicit undefined values", async () => {
+    const app = createApp()
+      .use((ctx, next) => {
+        ctx.state = undefined as never
+        ctx.params = undefined as never
+        return next(ctx)
+      })
+      .get("/x", (ctx) =>
+        Response.json({
+          stateUndefined: ctx.state === undefined,
+          paramsUndefined: ctx.params === undefined,
+        }),
+      )
+    await expectJson(await app.request("/x"), {
+      stateUndefined: true,
+      paramsUndefined: true,
+    })
+  })
+
+  test("repeated leading slashes collapse for routing and scoped middleware", async () => {
+    let hits = 0
+    const app = createApp()
+      .use("/api", (ctx, next) => {
+        hits++
+        return next(ctx)
+      })
+      .get("/api/me", (ctx) => new Response(ctx.path))
+    await expectText(await app.request("///api/me"), "/api/me")
+    expect(hits).toBe(1)
+  })
+
+  test("single-param fast path decodes percent escapes and leaves plain values intact", async () => {
+    const app = createApp().get("/v/:id", ({ params }) => Response.json(params))
+    await expectJson(await app.request("/v/plain"), { id: "plain" })
+    await expectJson(await app.request("/v/a%20b"), { id: "a b" })
+    await expectJson(await app.request("/v/a%252Fb"), { id: "a%2Fb" })
+    await expectJson(await app.request("/v/%zz"), { id: "%zz" })
+  })
+
+  test("HEAD strips bodies for both sync and async handlers", async () => {
+    const app = createApp()
+      .get("/sync", () => new Response("sync"))
+      .get("/async", async () => new Response("async"))
+    for (const [path, length] of [
+      ["/sync", "4"],
+      ["/async", "5"],
+    ] as const) {
+      const res = await app.request(path, { method: "HEAD" })
+      expectStatus(res, 200)
+      expect(res.headers.get("content-length")).toBe(length)
+      await expectText(res, "")
+    }
+  })
+})

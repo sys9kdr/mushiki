@@ -254,8 +254,24 @@ function lazyAccessor(
     enumerable: true,
     configurable: true,
     get(this: any) {
-      if (slot in this) return this[slot]
+      const value = this[slot]
+      if (value !== undefined || slot in this) return value
       return (this[slot] = init(this))
+    },
+    set(this: any, value: any) {
+      this[slot] = value
+    },
+  }
+}
+
+function emptyObjectAccessor(slot: symbol): PropertyDescriptor {
+  return {
+    enumerable: true,
+    configurable: true,
+    get(this: any) {
+      const value = this[slot]
+      if (value !== undefined || slot in this) return value
+      return (this[slot] = {})
     },
     set(this: any, value: any) {
       this[slot] = value
@@ -279,8 +295,8 @@ const CONTEXT_ACCESSORS: PropertyDescriptorMap = {
       return value
     },
   ),
-  params: lazyAccessor(PARAMS_VALUE, EMPTY_INITIAL_STATE),
-  state: lazyAccessor(STATE_VALUE, EMPTY_INITIAL_STATE),
+  params: emptyObjectAccessor(PARAMS_VALUE),
+  state: emptyObjectAccessor(STATE_VALUE),
   path: lazyAccessor(PATHNAME, pathnameOf),
   query: lazyAccessor(Symbol(), (ctx) => new URL(ctx.req.url).searchParams),
 }
@@ -518,7 +534,7 @@ export function pathnameOf(ctx: Context<any>): string {
   } catch {
     pathname = url
   }
-  while (pathname.length > 1 && pathname.charCodeAt(1) === 47) pathname = pathname.slice(1)
+  while (pathname.startsWith("//")) pathname = pathname.slice(1)
   ;(ctx as Record<symbol, string>)[PATHNAME] = pathname
   return pathname
 }
