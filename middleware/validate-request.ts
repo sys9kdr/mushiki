@@ -4,6 +4,7 @@ import { body } from "./body.ts"
 import { combine } from "./combine.ts"
 import { markSingleNext } from "./internal.ts"
 import type {
+  CanonicalResponseStatusKey,
   JsonSchema,
   ResponseValidationMetadata,
   ValidationMetadata,
@@ -13,7 +14,11 @@ import {
   getValidationMeta,
   setMiddlewareMeta,
 } from "./route-meta.ts"
-import { validateResponse, type ResponseStatusClass } from "./validate-response.ts"
+import {
+  isResponseStatusKey,
+  validateResponse,
+  type ResponseStatusClass,
+} from "./validate-response.ts"
 import {
   isJsonSchema,
   isStandardSchema,
@@ -146,18 +151,6 @@ type ValidateRequestResponseSchema<O> = ResponseSchemaOfOption<
   ResponseOptionOf<O>
 >
 
-type CanonicalResponseStatusKey<K extends PropertyKey> = K extends string
-  ? Lowercase<K> extends "default"
-    ? "default"
-    : Lowercase<K> extends `${infer StatusClass}xx`
-      ? StatusClass extends "1" | "2" | "3" | "4" | "5"
-        ? `${StatusClass}XX`
-        : K
-      : K
-  : K extends number
-    ? `${K}`
-    : K
-
 export type ValidateRequestMiddleware<
   O extends ValidateRequestOptions = ValidateRequestOptions,
 > = [ValidateRequestResponseSchema<O>] extends [never]
@@ -167,7 +160,6 @@ export type ValidateRequestMiddleware<
     }
 
 const SOURCES = ["params", "query", "headers", "cookie"] as const
-const STATUS_KEY_RE = /^(?:[1-5][0-9]{2}|[1-5]xx|default)$/i
 /**
  * Validate multiple request sources with Standard Schema V1 in one middleware.
  *
@@ -229,7 +221,7 @@ export function validateRequest<const O extends ValidateRequestOptions>(
       typeof response === "boolean" ||
       !(
         Object.keys(response).length > 0 &&
-        (Object.keys(response).some((key) => STATUS_KEY_RE.test(key)) ||
+        (Object.keys(response).some((key) => isResponseStatusKey(key)) ||
           Object.values(response).every((value) => isStandardSchema(value)))
       )
     ) {

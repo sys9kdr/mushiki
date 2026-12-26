@@ -81,7 +81,10 @@ const DEFAULT_MAX_SIZE = 1024 * 1024
 const EMPTY_BYTES = new Uint8Array(0)
 const UTF8 = new TextEncoder()
 const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true })
+const EXACT_STATUS_KEY_RE = /^[1-5][0-9]{2}$/
 const STATUS_KEY_RE = /^(?:[1-5]xx|default)$/
+const JSON_SCHEMA_STATUS_KEY_RE = /^(?:[0-9]{3}|[0-9]xx|default)$/i
+const CONTENT_LENGTH_RE = /^\d+$/
 const STALE_BODY_HEADERS = [
   "etag",
   "content-digest",
@@ -185,6 +188,9 @@ function normalizeSchemas(
     throw new TypeError("empty status map")
   }
   const responses: Record<string, StandardSchemaV1> = {}
+  const exact = new Map<number, StandardSchemaV1>()
+  const classes: Array<StandardSchemaV1 | undefined> = new Array(6)
+  let defaultSchema: StandardSchemaV1 | undefined
   for (const [rawKey, schema] of entries) {
     if (!isStandardSchema(schema)) {
       throw new TypeError("bad schema")
@@ -194,18 +200,27 @@ function normalizeSchemas(
       throw new TypeError(`duplicate status key ${rawKey}`)
     }
     responses[key] = schema
+    if (key === "default") defaultSchema = schema
+    else if (key.endsWith("xx")) classes[Number(key[0])] = schema
+    else exact.set(Number(key), schema)
   }
-  return {
-    lookup: (status) =>
-      responses[String(status)] ??
-      responses[`${Math.floor(status / 100)}xx`] ??
-      responses.default,
-    responses,
-  }
+  const lookup: SchemaLookup = (status) =>
+    exact.get(status) ??
+    classes[Math.floor(status / 100)] ??
+    defaultSchema
+  return { lookup, responses }
+}
+
+/**
+ * Whether a raw key is a valid response status selector: an exact `1xx`-`5xx`
+ * status code, a status class (`"2xx"`/`"2XX"`), or `"default"`.
+ */
+export function isResponseStatusKey(rawKey: string): boolean {
+  return EXACT_STATUS_KEY_RE.test(rawKey) || STATUS_KEY_RE.test(rawKey.toLowerCase())
 }
 
 function normalizeResponseStatusKey(rawKey: string): string {
-  if (/^[1-5][0-9]{2}$/.test(rawKey)) return rawKey
+  if (EXACT_STATUS_KEY_RE.test(rawKey)) return rawKey
   const key = rawKey.toLowerCase()
   if (STATUS_KEY_RE.test(key)) return key
   throw new TypeError(`bad status key ${rawKey}`)
@@ -237,7 +252,7 @@ function normalizeJsonSchemas(
   const entries = Object.entries(record)
   if (
     !entries.length ||
-    !entries.every(([key]) => /^(?:[0-9]{3}|[0-9]xx|default)$/i.test(key))
+    !entries.every(([key]) => JSON_SCHEMA_STATUS_KEY_RE.test(key))
   ) {
     return mapAllResponseStatuses(responses, record as JsonSchema)
   }
@@ -744,7 +759,7 @@ function parseContentLength(headers: Headers): number | undefined {
   const raw = headers.get("content-length")
   if (raw === null) return undefined
   const trimmed = raw.trim()
-  if (!/^\d+$/.test(trimmed)) return undefined
+  if (!CONTENT_LENGTH_RE.test(trimmed)) return undefined
   const value = Number(trimmed)
   return Number.isSafeInteger(value) ? value : undefined
 }

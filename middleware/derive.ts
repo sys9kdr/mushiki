@@ -1,10 +1,16 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 
+type DeriveResult<Added> = Added extends (...args: any[]) => any
+  ? never
+  : Added extends readonly unknown[]
+    ? never
+    : Added
+
 /** Callback that produces values to merge into `ctx.state`. */
 export type DeriveCallback<Added extends object> = (
   ctx: Context<any>,
-) => Added | Promise<Added>
+) => DeriveResult<Added> | Promise<DeriveResult<Added>>
 
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"])
 

@@ -96,7 +96,8 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
   if (typeof header !== "string" || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(header)) {
     throw new TypeError(`logger header is not a valid header name: ${JSON.stringify(header)}`)
   }
-  if (FORBIDDEN_HEADERS.has(header.toLowerCase()) || header.toLowerCase().startsWith("access-control-")) {
+  const lowerHeader = header.toLowerCase()
+  if (FORBIDDEN_HEADERS.has(lowerHeader) || lowerHeader.startsWith("access-control-")) {
     throw new TypeError(`logger header must not be ${JSON.stringify(header)}`)
   }
   if (typeof sink !== "function") {
@@ -210,8 +211,8 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
     failed: boolean,
     incoming: string,
     start: number,
+    sampled: boolean,
   ): boolean => {
-    const sampled = alwaysSample || Math.random() < sample
     const shouldLog = sampled || (sampleErrors && (status >= 400 || failed))
     if (!shouldLog) return false
     const req = ctx.req
@@ -235,6 +236,7 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
     failed: boolean,
     incoming: string,
     start: number,
+    sampled: boolean,
   ): Response => {
     if (!failed && !(res instanceof Response)) {
       failed = true
@@ -248,23 +250,24 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
       // the conventional 500 immediately.
       if (hasRequestScope(ctx)) {
         onFinalize(ctx, (_ctx, response) => {
-          emitEntry(ctx, response.status, error, true, incoming, start)
+          emitEntry(ctx, response.status, error, true, incoming, start, sampled)
         })
       } else {
-        emitEntry(ctx, 500, error, true, incoming, start)
+        emitEntry(ctx, 500, error, true, incoming, start, sampled)
       }
       throw error
     }
     const status = (res as Response).status
-    if (!emitEntry(ctx, status, undefined, false, incoming, start)) {
+    if (!emitEntry(ctx, status, undefined, false, incoming, start, sampled)) {
       return res as Response
     }
     return withHeader(ctx, res as Response, header, incoming)
   }
 
   return markSingleNext((ctx, next) => {
+    const sampled = alwaysSample || Math.random() < sample
     // Fast path: unsampled with no error interest — pure passthrough.
-    if (!child && !alwaysSample && !sampleErrors && Math.random() >= sample) {
+    if (!child && !sampleErrors && !sampled) {
       return next(ctx)
     }
 
@@ -281,7 +284,7 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
       out = next(ctx)
     } catch (error) {
       try {
-        return finalize(ctx, undefined, error, true, incoming, start)
+        return finalize(ctx, undefined, error, true, incoming, start, sampled)
       } catch (thrown) {
         return Promise.reject(thrown)
       }
@@ -289,13 +292,13 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
 
     if (out instanceof Promise) {
       return out.then(
-        (res) => finalize(ctx, res, undefined, false, incoming, start),
-        (error) => finalize(ctx, undefined, error, true, incoming, start),
+        (res) => finalize(ctx, res, undefined, false, incoming, start, sampled),
+        (error) => finalize(ctx, undefined, error, true, incoming, start, sampled),
       )
     }
 
     try {
-      return finalize(ctx, out, undefined, false, incoming, start)
+      return finalize(ctx, out, undefined, false, incoming, start, sampled)
     } catch (error) {
       return Promise.reject(error)
     }

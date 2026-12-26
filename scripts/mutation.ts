@@ -1147,7 +1147,7 @@ const MUTANTS: Mutant[] = [
   {
     id: "validate-response-json-schema-case",
     file: "middleware/validate-response.ts",
-    find: "    !entries.every(([key]) => /^(?:[0-9]{3}|[0-9]xx|default)$/i.test(key))",
+    find: "    !entries.every(([key]) => JSON_SCHEMA_STATUS_KEY_RE.test(key))",
     replace: "    !entries.every(([key]) => /^(?:[0-9]{3}|[0-9]xx|default)$/.test(key))",
     why: "A jsonSchema map with uppercase status keys is misclassified as a single JSON Schema applied to every status.",
     killedBy: "validateResponse metadata and status canonicalization",

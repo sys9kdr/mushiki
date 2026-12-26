@@ -1512,6 +1512,50 @@ const badValidationState: ValidationState<typeof typedSchema, "input"> = { input
 void badValidationState
 // @ts-expect-error validate source must be a ValidationSource
 validate(typedSchema, { source: "form" })
+const unionSourceValidate = validate(typedSchema, {
+  source: "params" as "params" | "query",
+})
+type _UnionSourceValidate = Expect<
+  Equal<
+    typeof unionSourceValidate,
+    Middleware<{ params?: { name: string }; body?: { name: string } }>
+  >
+>
+const maybeSourceOptions: { source?: "params" } = {}
+const maybeSourceValidate = validate(typedSchema, maybeSourceOptions)
+type _MaybeSourceValidate = Expect<
+  Equal<
+    typeof maybeSourceValidate,
+    Middleware<{ params?: { name: string }; body?: { name: string } }>
+  >
+>
+const undefinedSourceOptions: { source?: undefined } = {}
+const undefinedSourceValidate = validate(typedSchema, undefinedSourceOptions)
+type _UndefinedSourceValidate = Expect<
+  Equal<typeof undefinedSourceValidate, Middleware<{ body?: { name: string } }>>
+>
+const maybeStateKeyOptions: { stateKey?: "validated" } = {}
+const maybeStateKeyValidate = validate(typedSchema, maybeStateKeyOptions)
+type _MaybeStateKeyValidate = Expect<
+  Equal<
+    typeof maybeStateKeyValidate,
+    Middleware<{ validated?: { name: string }; body?: { name: string } }>
+  >
+>
+const maybeStateKeyWithSourceOptions: {
+  source: "params"
+  stateKey?: "validated"
+} = { source: "params" }
+const maybeStateKeyWithSourceValidate = validate(
+  typedSchema,
+  maybeStateKeyWithSourceOptions,
+)
+type _MaybeStateKeyWithSourceValidate = Expect<
+  Equal<
+    typeof maybeStateKeyWithSourceValidate,
+    Middleware<{ validated?: { name: string }; params?: { name: string } }>
+  >
+>
 
 // --- withJsonSchema and validateRequest ------------------------------------
 
@@ -1751,6 +1795,24 @@ createApp()
 derive(() => null)
 // @ts-expect-error derive callback must return an object
 derive(() => "nope")
+interface DerivedInterface {
+  ok: boolean
+}
+const derivedInterface = derive((): DerivedInterface => ({ ok: true }))
+type _DerivedInterface = Expect<
+  Equal<typeof derivedInterface, Middleware<DerivedInterface>>
+>
+// @ts-expect-error derive callback must not return an array
+derive(() => [1, 2])
+// @ts-expect-error derive callback must not return a function
+derive(() => () => 1)
+// @ts-expect-error derive callback must not return a Promise of an array
+derive(async () => [1, 2])
+// @ts-expect-error derive callback must not return a Promise of a function
+derive(async () => () => 1)
+// @ts-expect-error DeriveCallback rejects array state
+const badArrayCallback: DeriveCallback<string[]> = () => ["x"]
+void badArrayCallback
 
 // --- accepts / combine helpers ---------------------------------------------
 
