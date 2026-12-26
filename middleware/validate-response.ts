@@ -11,11 +11,20 @@ import {
   type StandardResult,
   type StandardSchemaV1,
 } from "./validate.ts"
+import { isThenable } from "./thenable.ts"
 
-/** Status selector used by a {@link ResponseValidationMap}. */
+type CaseVariants<S extends string> = S extends `${infer C}${infer Rest}`
+  ? `${Lowercase<C> | Uppercase<C>}${CaseVariants<Rest>}`
+  : ""
+
+/**
+ * Status class selector (`"2xx"`/`"2XX"`/`"2xX"`, case-insensitive) or any
+ * casing of `"default"` (`"default"`/`"DEFAULT"`/...), matching runtime
+ * normalization.
+ */
 export type ResponseStatusClass =
   | `${"1" | "2" | "3" | "4" | "5"}${"x" | "X"}${"x" | "X"}`
-  | "default"
+  | CaseVariants<"default">
 
 type ResponseStatusDigit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
 
@@ -27,25 +36,33 @@ type ResponseStatusCode =
       : never
     : never
 
-/** Exact status code (e.g. `201`), status class (`"2xx"`), or `"default"`. */
-export type ResponseValidationSelector = ResponseStatusCode | ResponseStatusClass
+/** Exact status code (`201` or `"201"`), status class (`"2xx"`), or `"default"`. */
+export type ResponseValidationSelector =
+  | ResponseStatusCode
+  | `${ResponseStatusCode}`
+  | ResponseStatusClass
+
+type ResponseValidationMapKey = Exclude<ResponseValidationSelector, number>
 
 /**
  * Per-status response schemas. Lookup prefers an exact status code, then the
- * status class (`"2xx"`/`"2XX"`), then `"default"`. A single schema passed
- * directly to `validateResponse()` validates `200` responses only.
+ * status class (`"2xx"`/`"2XX"`), then `"default"`. Keys accept numeric or
+ * string exact statuses and case-insensitive status class/`"default"` forms;
+ * explicit `undefined` values are ignored. A single schema passed directly to
+ * `validateResponse()` validates `200` responses only.
  */
 export type ResponseValidationMap = Partial<
-  Record<ResponseValidationSelector, StandardSchemaV1>
+  Record<ResponseValidationMapKey, StandardSchemaV1>
 >
 
 /**
  * Per-status JSON Schema documentation map for `validateResponse()`. Prefer
  * the explicit `jsonSchemaByStatus` option over `jsonSchema` so status maps
- * are unambiguous at the type level.
+ * are unambiguous at the type level. Keys must normalize to statuses present
+ * in the runtime response schema map; unknown status keys throw at construction.
  */
 export type ResponseJsonSchemaMap = Partial<
-  Record<ResponseValidationSelector, JsonSchema>
+  Record<ResponseValidationMapKey, JsonSchema>
 >
 
 /**
@@ -88,17 +105,20 @@ export type ValidateResponseOptions = {
    * OpenAPI/MCP metadata generation. Accepts a single JSON Schema (applied to
    * every runtime response status) or, for backward compatibility, a status
    * selector map detected by key shape and normalized case-insensitively
-   * alongside the runtime schema map. Prefer `jsonSchemaByStatus` for status
-   * maps so keys are checked at the type level. Runtime validation remains
-   * Standard Schema V1 only.
+   * alongside the runtime schema map. Status map keys must normalize to
+   * statuses present in the runtime schema map; unknown keys throw. Prefer
+   * `jsonSchemaByStatus` for status maps so keys are checked at the type level.
+   * Runtime validation remains Standard Schema V1 only.
    */
   jsonSchema?: ValidateResponseJsonSchema
   /**
    * Per-status JSON Schema documentation map keyed by exact status code,
    * status class, or `"default"` (normalized case-insensitively alongside the
    * runtime schema map). Unlike `jsonSchema`, this field is always treated as
-   * a status map; pass a single JSON Schema through `jsonSchema`. Cannot be
-   * combined with `jsonSchema`.
+   * a status map; pass a single JSON Schema through `jsonSchema`. Keys must
+   * normalize to statuses present in the runtime schema map; unknown keys
+   * throw. Explicit `undefined` values are ignored. Cannot be combined with
+   * `jsonSchema`.
    */
   jsonSchemaByStatus?: ResponseJsonSchemaMap
 }
@@ -182,8 +202,8 @@ export function validateResponse(
   const middleware = markSingleNext(function validateResponseMiddleware(ctx, next) {
     try {
       const out = next(ctx)
-      if (out instanceof Promise) {
-        return out.then((res) =>
+      if (isThenable(out)) {
+        return Promise.resolve(out).then((res) =>
           validateResponseValue(ctx, res, lookup, parse, maxSize, onError),
         )
       }
@@ -225,7 +245,9 @@ function normalizeSchemas(
       responses,
     }
   }
-  const entries = Object.entries(schemaOrMap)
+  const entries = Object.entries(schemaOrMap).filter(
+    ([, schema]) => schema !== undefined,
+  )
   if (!entries.length) {
     throw new TypeError("empty status map")
   }
@@ -293,12 +315,21 @@ function normalizeJsonSchemas(
     throw new TypeError("bad jsonSchema")
   }
   const record = option as Record<string, unknown>
-  const entries = Object.entries(record)
+  const rawEntries = Object.entries(record)
+  const entries = rawEntries.filter(([, value]) => value !== undefined)
+  if (!entries.length) {
+    if (explicit) throw new TypeError("bad jsonSchemaByStatus")
+    if (rawEntries.length) throw new TypeError("bad jsonSchema")
+    return mapAllResponseStatuses(responses, record as JsonSchema)
+  }
   if (
-    !entries.length ||
-    !entries.every(([key]) => JSON_SCHEMA_STATUS_KEY_RE.test(key))
+    !explicit &&
+    !(
+      entries.every(([key]) => JSON_SCHEMA_STATUS_KEY_RE.test(key)) &&
+      entries.some(([key]) => key.toLowerCase() !== "default")
+    )
   ) {
-    if (!explicit) return mapAllResponseStatuses(responses, record as JsonSchema)
+    return mapAllResponseStatuses(responses, record as JsonSchema)
   }
   const jsonSchema: Record<string, JsonSchema> = { ...attached }
   const seen: Record<string, boolean> = {}
@@ -374,12 +405,22 @@ function validateResponseValue(
     )
   }
   const collected = collectBody(res.body, maxSize)
-  if (collected instanceof Promise) {
-    return collected.then((resolved) =>
+  if (isThenable(collected)) {
+    return Promise.resolve(
+      collected as unknown as PromiseLike<Collected>,
+    ).then((resolved) =>
       validateCollected(resolved, schema, ctx, res, status, mode, onError),
     )
   }
-  return validateCollected(collected, schema, ctx, res, status, mode, onError)
+  return validateCollected(
+    collected as Collected,
+    schema,
+    ctx,
+    res,
+    status,
+    mode,
+    onError,
+  )
 }
 
 function validateCollected(
@@ -457,8 +498,10 @@ function validateCollected(
   } catch (error) {
     throw error
   }
-  if (result instanceof Promise) {
-    return result.then((resolved) =>
+  if (isThenable(result)) {
+    return Promise.resolve(
+      result as unknown as PromiseLike<StandardResult<unknown>>,
+    ).then((resolved) =>
       finishResponse(
         resolved,
         ctx,
@@ -472,7 +515,7 @@ function validateCollected(
     )
   }
   return finishResponse(
-    result,
+    result as StandardResult<unknown>,
     ctx,
     res,
     status,
@@ -568,8 +611,8 @@ function validationFailure(
 ): Response | Promise<Response> {
   if (onError) {
     const response = onError(issues, ctx, res, status)
-    return response instanceof Promise
-      ? response.then(assertOnErrorResponse)
+    return isThenable(response)
+      ? Promise.resolve(response).then(assertOnErrorResponse)
       : assertOnErrorResponse(response)
   }
   return errorResponse(500, "Response validation failed", {
