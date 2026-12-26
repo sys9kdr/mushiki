@@ -4,12 +4,18 @@
   "description": "Add middlewares for Bun.serve",
   "type": "module",
   "module": "index.ts",
+  "sideEffects": false,
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "bun": "./index.ts",
       "default": "./index.ts"
+    },
+    "./tiny": {
+      "types": "./dist/tiny.d.ts",
+      "bun": "./tiny.ts",
+      "default": "./tiny.ts"
     },
     "./package.json": "./package.json",
     "./jsx": {
@@ -180,6 +186,7 @@
   },
   "files": [
     "index.ts",
+    "tiny.ts",
     "middleware/*.ts",
     "!middleware/*.test.ts",
     "jsx/*.ts",
@@ -226,6 +233,7 @@
     "prepack": "bun run build:types",
     "pack": "bun pm pack",
     "pack:check": "bun scripts/pack-check.ts",
+    "size": "bun scripts/size.ts",
     "verify": "bun run lint && bun run typecheck && bun run test:types && bun test && bun run smoke && bun run pack:check",
     "verify:coverage": "bun run verify && bun run coverage:gate",
     "hooks:install": "git config core.hooksPath .githooks",
