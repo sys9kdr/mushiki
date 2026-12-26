@@ -141,7 +141,7 @@ export function expandRoutePaths(
   ) {
     return [path]
   }
-  const rawSegments = path.split("/")
+  const rawSegments: string[] = path.split("/")
   let optionalCount = 0
   for (let i = 0; i < rawSegments.length; i++) {
     const segment = rawSegments[i]!
@@ -174,20 +174,21 @@ export function expandRoutePaths(
     const seen = new Set<string>()
     const total = 1 << optionalCount
     for (let mask = total - 1; mask >= 0; mask--) {
-      const segments: string[] = []
+      let candidate = ""
       let optionalIndex = 0
       for (let i = 0; i < rawSegments.length; i++) {
         const segment = rawSegments[i]!
         if (isOptionalSegment(segment)) {
           if ((mask & (1 << optionalIndex)) !== 0) {
-            segments.push(segment.slice(0, -1))
+            if (i > 0) candidate += "/"
+            candidate += segment.substring(0, segment.length - 1)
           }
           optionalIndex++
         } else {
-          segments.push(segment)
+          if (i > 0) candidate += "/"
+          candidate += segment
         }
       }
-      let candidate = segments.join("/")
       if (candidate === "") candidate = "/"
       if (!seen.has(candidate)) {
         seen.add(candidate)

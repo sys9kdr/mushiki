@@ -15,10 +15,7 @@ import {
   type RouteInspection,
   type RouteMeta,
 } from "./middleware/route-meta.ts"
-import {
-  createDefinedPlugin,
-  type DuplicatePluginOption,
-} from "./middleware/plugin.ts"
+import type { DuplicatePluginOption } from "./middleware/plugin.ts"
 import {
   ALL_METHODS,
   assertFunction,
@@ -106,7 +103,16 @@ export function definePlugin<
 >(
   definition: PluginDefinition<State, Id>,
 ): IdentifiedPlugin<State, Id> {
-  return createDefinedPlugin<App<State>, Id>(definition)
+  const plugin = ((app: App<State>) => definition.fn(app)) as IdentifiedPlugin<
+    State,
+    Id
+  >
+  Object.assign(plugin, {
+    id: definition.id,
+    version: definition.version,
+    dependsOn: definition.dependsOn ?? [],
+  })
+  return plugin
 }
 
 export type TinyAppOptions = {
@@ -122,15 +128,14 @@ type Route<State> = {
   handler: Handler<State> | StaticRouteValue
 }
 
-const defaultErrorHandler: ErrorHandler<any> = (error, _ctx) => {
+const defaultErrorHandler: ErrorHandler<any> = (error) => {
   console.error(error)
-  if (process.env.NODE_ENV === "production") {
-    return new Response("Internal Server Error", {
-      status: 500,
-      headers: { "cache-control": "no-store" },
-    })
-  }
-  const message = error instanceof Error ? error.message : String(error)
+  const message =
+    process.env.NODE_ENV === "production"
+      ? "Internal Server Error"
+      : error instanceof Error
+        ? error.message
+        : String(error)
   return new Response(message, {
     status: 500,
     headers: { "cache-control": "no-store" },
