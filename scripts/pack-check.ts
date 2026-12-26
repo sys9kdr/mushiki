@@ -92,6 +92,7 @@ const SUBPATHS: Record<string, string> = {
   metrics: "createMetrics",
   observe: "observe",
   openapi: "generateOpenApi",
+  "openapi-docs": "openApiDocs",
   overload: "createOverloadGuard",
   proxy: "proxy",
   "rate-limit": "rateLimit",

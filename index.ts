@@ -4642,6 +4642,22 @@ export type {
   OpenApiServer,
   OpenApiTag,
 } from "./middleware/openapi.ts"
+export {
+  openApiDocs,
+  openApiDocsResponse,
+  renderOpenApiDocs,
+} from "./middleware/openapi-docs.ts"
+export type {
+  OpenApiDocsApp,
+  OpenApiDocsOptions,
+  OpenApiDocsPlugin,
+  OpenApiDocsRender,
+  OpenApiDocsRenderContext,
+  OpenApiDocsRenderResult,
+  OpenApiDocsResponseOptions,
+  OpenApiDocsUi,
+  RenderOpenApiDocsOptions,
+} from "./middleware/openapi-docs.ts"
 export { generateLlmsTxt } from "./middleware/llms.ts"
 export type { LlmsTxtOptions } from "./middleware/llms.ts"
 export { generateMcpTools } from "./middleware/mcp.ts"

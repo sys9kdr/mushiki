@@ -13,6 +13,7 @@
     "tiny.ts",
     "middleware/route-meta.ts",
     "middleware/openapi.ts",
+    "middleware/openapi-docs.ts",
     "middleware/llms.ts",
     "middleware/mcp.ts",
     "middleware/client.ts",

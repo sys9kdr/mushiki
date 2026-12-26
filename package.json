@@ -163,6 +163,11 @@
       "bun": "./middleware/openapi.ts",
       "default": "./middleware/openapi.ts"
     },
+    "./openapi-docs": {
+      "types": "./dist/middleware/openapi-docs.d.ts",
+      "bun": "./middleware/openapi-docs.ts",
+      "default": "./middleware/openapi-docs.ts"
+    },
     "./overload": {
       "types": "./dist/middleware/overload.d.ts",
       "bun": "./middleware/overload.ts",
