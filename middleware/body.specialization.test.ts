@@ -327,6 +327,34 @@ describe("body construction-time specialization", () => {
     expect(decodedCtx.state.body).toBeUndefined()
   })
 
+  test("malformed, negative, and infinite Content-Length fall back to streaming", async () => {
+    const wire = ENCODER.encode('{"streamed":true}')
+    for (const contentLength of ["abc", "-1", "Infinity"]) {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(wire.slice(0, 4))
+          controller.enqueue(wire.slice(4))
+          controller.close()
+        },
+      })
+      const req = new Request("http://localhost/echo", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": contentLength,
+        },
+        body: stream,
+        duplex: "half",
+      } as RequestInit & { duplex: "half" })
+      const run = invoke(body({ limit: wire.byteLength }), req)
+      expect(run.sync).toBe(false)
+      const { res, state, calls } = await settle(run)
+      expect(res.status).toBe(200)
+      expect(calls).toBe(1)
+      expect(state.body).toEqual({ streamed: true })
+    }
+  })
+
   test("skipPresence only skips for dynamic method and positive content-length", () => {
     for (const method of ["GET", "HEAD"]) {
       const text = '{"method":true}'
