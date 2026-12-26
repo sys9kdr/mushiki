@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   cache,
   createApp,
+  etag,
   memoryCacheStore,
   type CacheEntry,
   type CacheStore,
@@ -1105,6 +1106,7 @@ describe("cache", () => {
     expect(() => cache({ tags: "all" as any })).toThrow(TypeError)
     expect(() => cache({ tags: [1 as any] })).toThrow(TypeError)
     expect(() => cache({ cacheAuthenticated: "yes" as any })).toThrow(TypeError)
+    expect(() => cache({ cacheCookies: "yes" as any })).toThrow(TypeError)
     expect(() => cache({ store: {} as any })).toThrow(TypeError)
     expect(() => cache({ keyGenerator: () => 1 as any })).not.toThrow()
     expect(() => memoryCacheStore(null as any)).toThrow(TypeError)
@@ -1244,5 +1246,288 @@ describe("cache", () => {
       )
       .get("/async-set", () => new Response("ok"))
     await expectCaught(asyncSetReject, "/async-set", "async set boom")
+  })
+
+  test("bypasses cookie-bearing requests by default to avoid session leaks", async () => {
+    let calls = 0
+    const app = createApp()
+      .use(async (ctx, next) => {
+        const cookie = ctx.req.headers.get("cookie")
+        if (cookie?.startsWith("sid=")) {
+          ;(ctx.state as { user?: string }).user = cookie.slice(4)
+        }
+        return next(ctx)
+      })
+      .use(cache({ ttlMs: 10_000 }))
+      .get("/me", (ctx) => {
+        calls++
+        return new Response(String((ctx.state as { user?: string }).user ?? "anon"))
+      })
+
+    expect(await (await app.request("/me", { headers: { cookie: "sid=alice" } })).text()).toBe("alice")
+    expect(await (await app.request("/me", { headers: { cookie: "sid=bob" } })).text()).toBe("bob")
+    expect(await (await app.request("/me")).text()).toBe("anon")
+    expect(await (await app.request("/me")).text()).toBe("anon")
+    expect(calls).toBe(3)
+    expect(await (await app.request("/me", { headers: { cookie: "sid=alice" } })).text()).toBe("alice")
+    expect(calls).toBe(4)
+
+    let optedCalls = 0
+    const opted = createApp()
+      .use(cache({ ttlMs: 10_000, cacheCookies: true }))
+      .get("/public", () => {
+        optedCalls++
+        return new Response(`public-${optedCalls}`)
+      })
+    expect(
+      await (await opted.request("/public", { headers: { cookie: "theme=dark" } })).text(),
+    ).toBe("public-1")
+    expect(
+      await (await opted.request("/public", { headers: { cookie: "theme=light" } })).text(),
+    ).toBe("public-1")
+    expect(optedCalls).toBe(1)
+  })
+
+  test("bypasses cache lookup and storage for range and conditional requests", async () => {
+    let calls = 0
+    const app = createApp()
+      .use(cache({ ttlMs: 10_000 }))
+      .use(etag())
+      .get("/cond", (ctx) => {
+        calls++
+        if (ctx.req.headers.get("range") === "bytes=0-1") {
+          return new Response("he", {
+            status: 206,
+            headers: { "content-range": "bytes 0-1/5" },
+          })
+        }
+        return new Response("hello")
+      })
+
+    const first = await app.request("/cond")
+    const tag = first.headers.get("etag")
+    expect(tag).toBeTruthy()
+    expect(await first.text()).toBe("hello")
+
+    const hit = await app.request("/cond")
+    expect(hit.status).toBe(200)
+    expect(await hit.text()).toBe("hello")
+    expect(calls).toBe(1)
+
+    const notModified = await app.request("/cond", {
+      headers: { "if-none-match": tag! },
+    })
+    expect(notModified.status).toBe(304)
+    expect(await notModified.text()).toBe("")
+    expect(calls).toBe(2)
+
+    const ranged = await app.request("/cond", { headers: { range: "bytes=0-1" } })
+    expect(ranged.status).toBe(206)
+    expect(ranged.headers.get("content-range")).toBe("bytes 0-1/5")
+    expect(await ranged.text()).toBe("he")
+    expect(calls).toBe(3)
+
+    const afterRange = await app.request("/cond")
+    expect(afterRange.status).toBe(200)
+    expect(await afterRange.text()).toBe("hello")
+    expect(calls).toBe(3)
+
+    const conditionalHeaders = [
+      "if-range",
+      "if-modified-since",
+      "if-match",
+      "if-unmodified-since",
+    ]
+    for (const header of conditionalHeaders) {
+      const value =
+        header === "if-modified-since" ? "Wed, 21 Oct 2015 07:28:00 GMT" : '"tag"'
+      const res = await app.request("/cond", { headers: { [header]: value } })
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe("hello")
+    }
+    expect(calls).toBe(3 + conditionalHeaders.length)
+
+    let coldCalls = 0
+    const cold = createApp()
+      .use(cache({ ttlMs: 10_000 }))
+      .get("/cold", () => {
+        coldCalls++
+        return new Response(`cold-${coldCalls}`)
+      })
+    expect(
+      await (await cold.request("/cold", { headers: { "if-none-match": '"x"' } })).text(),
+    ).toBe("cold-1")
+    expect(await (await cold.request("/cold")).text()).toBe("cold-2")
+    expect(coldCalls).toBe(2)
+  })
+
+  test("invalidateTag purges tracked vary metadata with deleteByTag stores", async () => {
+    const map = new Map<string, CacheEntry>()
+    const calls = { get: 0, delete: 0, deleteByTag: 0 }
+    const store: CacheStore = {
+      get: (key) => {
+        calls.get++
+        return map.get(key)
+      },
+      set: (key, entry) => {
+        map.set(key, entry)
+      },
+      delete: (key) => {
+        calls.delete++
+        map.delete(key)
+      },
+      deleteByTag: (tag) => {
+        calls.deleteByTag++
+        let removed = 0
+        for (const [key, entry] of map) {
+          if (entry.tags?.includes(tag)) {
+            map.delete(key)
+            removed++
+          }
+        }
+        return removed
+      },
+    }
+    let handlerCalls = 0
+    const middleware = cache({
+      ttlMs: 10_000,
+      store,
+      tags: ["t"],
+      keyGenerator: (ctx) => new URL(ctx.req.url).pathname,
+    })
+    const app = createApp()
+      .use(middleware)
+      .get("/rv", (ctx) => {
+        handlerCalls++
+        return new Response(`${ctx.req.headers.get("accept-language")}:${handlerCalls}`, {
+          headers: { vary: "Accept-Language" },
+        })
+      })
+
+    expect(
+      await (await app.request("/rv", { headers: { "accept-language": "en" } })).text(),
+    ).toBe("en:1")
+    expect(map.size).toBe(1)
+    await middleware.invalidateTag("t")
+    expect(calls.deleteByTag).toBe(1)
+    expect(map.size).toBe(0)
+    expect(calls.delete).toBe(0)
+
+    await middleware.clear()
+    expect(calls.delete).toBe(0)
+
+    calls.get = 0
+    expect(
+      await (await app.request("/rv", { headers: { "accept-language": "en" } })).text(),
+    ).toBe("en:2")
+    expect(calls.get).toBe(1)
+  })
+
+  test("prunes expired derived-key metadata on lookup miss", async () => {
+    const clock = createClock(1_000)
+    const restore = clock.install()
+    try {
+      const map = new Map<string, CacheEntry>()
+      const calls = { delete: 0 }
+      const store: CacheStore = {
+        get: (key) => map.get(key),
+        set: (key, entry) => {
+          map.set(key, entry)
+        },
+        delete: (key) => {
+          calls.delete++
+          map.delete(key)
+        },
+      }
+      let handlerCalls = 0
+      const middleware = cache({
+        ttlMs: 10,
+        store,
+        tags: ["t"],
+        keyGenerator: (ctx) => new URL(ctx.req.url).pathname,
+      })
+      const app = createApp()
+        .use(middleware)
+        .get("/rv", (ctx) => {
+          handlerCalls++
+          if (ctx.req.headers.has("x-no-store")) {
+            return new Response("nostore", { headers: { "cache-control": "no-store" } })
+          }
+          return new Response(`${ctx.req.headers.get("accept-language")}:${handlerCalls}`, {
+            headers: { vary: "Accept-Language" },
+          })
+        })
+
+      expect(
+        await (await app.request("/rv", { headers: { "accept-language": "en" } })).text(),
+      ).toBe("en:1")
+      expect(map.size).toBe(1)
+      clock.advance(11)
+      expect(
+        await (
+          await app.request("/rv", {
+            headers: { "accept-language": "en", "x-no-store": "1" },
+          })
+        ).text(),
+      ).toBe("nostore")
+
+      calls.delete = 0
+      await middleware.invalidateTag("t")
+      expect(calls.delete).toBe(0)
+      await middleware.invalidate("/rv")
+      expect(calls.delete).toBe(1)
+    } finally {
+      restore()
+    }
+  })
+
+  test("prunes derived-key metadata on memory store LRU eviction", async () => {
+    const store = memoryCacheStore({ maxEntries: 2 })
+    const deleted: string[] = []
+    const originalDelete = store.delete
+    store.delete = (key) => {
+      deleted.push(key)
+      originalDelete(key)
+    }
+    const middleware = cache({
+      ttlMs: 10_000,
+      store,
+      tags: ["t"],
+      keyGenerator: (ctx) => new URL(ctx.req.url).pathname,
+    })
+    const app = createApp()
+      .use(middleware)
+      .get("/:name", (ctx) => {
+        if (ctx.params.name === "rv") {
+          return new Response("rv", { headers: { vary: "Accept-Language" } })
+        }
+        return new Response(ctx.params.name!)
+      })
+
+    await app.request("/rv", { headers: { "accept-language": "en" } })
+    await app.request("/a")
+    await app.request("/b")
+    deleted.length = 0
+    await middleware.invalidate("/rv")
+    expect(deleted).toEqual(["/rv"])
+  })
+
+  test("memoryCacheStore deleteByTag removes every tagged entry while iterating", () => {
+    const store = memoryCacheStore()
+    const entry = (tag: string): CacheEntry => ({
+      status: 200,
+      statusText: "OK",
+      headers: [],
+      body: encoder.encode(tag),
+      expiresAt: Date.now() + 10_000,
+      tags: [tag],
+    })
+    store.set("a", entry("t"))
+    store.set("b", entry("t"))
+    store.set("c", entry("u"))
+    expect(store.deleteByTag("t")).toBe(2)
+    expect(store.get("a")).toBeUndefined()
+    expect(store.get("b")).toBeUndefined()
+    expect(store.get("c")).toBeDefined()
   })
 })
