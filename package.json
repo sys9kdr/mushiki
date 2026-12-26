@@ -33,6 +33,11 @@
       "bun": "./jsx/jsx-runtime.ts",
       "default": "./jsx/jsx-runtime.ts"
     },
+    "./accepts": {
+      "types": "./dist/middleware/accepts.d.ts",
+      "bun": "./middleware/accepts.ts",
+      "default": "./middleware/accepts.ts"
+    },
     "./auth": {
       "types": "./dist/middleware/auth.d.ts",
       "bun": "./middleware/auth.ts",
@@ -62,6 +67,11 @@
       "types": "./dist/middleware/client-ip.d.ts",
       "bun": "./middleware/client-ip.ts",
       "default": "./middleware/client-ip.ts"
+    },
+    "./combine": {
+      "types": "./dist/middleware/combine.d.ts",
+      "bun": "./middleware/combine.ts",
+      "default": "./middleware/combine.ts"
     },
     "./compress": {
       "types": "./dist/middleware/compress.d.ts",

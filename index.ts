@@ -3446,6 +3446,10 @@ export type {
 } from "./middleware/validate-response.ts"
 export { derive } from "./middleware/derive.ts"
 export type { DeriveCallback } from "./middleware/derive.ts"
+export { accepts, parseAccept } from "./middleware/accepts.ts"
+export type { AcceptEntry, AcceptsSource } from "./middleware/accepts.ts"
+export { combine } from "./middleware/combine.ts"
+export type { CombineInput } from "./middleware/combine.ts"
 export type {
   Client,
   ClientBody,

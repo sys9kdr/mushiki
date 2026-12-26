@@ -11,11 +11,13 @@
  * handler-context, and negative cases were added on top.
  */
 import {
+  accepts,
   apiKey,
   authenticate,
   basicAuth,
   body,
   cache,
+  combine,
   createApp,
   createJwtVerifier,
   createOverloadGuard,
@@ -33,6 +35,7 @@ import {
   isHttpError,
   jwt,
   memoryCacheStore,
+  parseAccept,
   parseCron,
   proxy,
   proxyMiddleware,
@@ -48,6 +51,8 @@ import {
   verifyJwt,
   withHeaders,
   wrapTime,
+  type AcceptEntry,
+  type AcceptsSource,
   type ApiKeyUser,
   type App,
   type AppOptions,
@@ -58,6 +63,7 @@ import {
   type CacheMiddleware,
   type CacheOptions,
   type CacheStore,
+  type CombineInput,
   type Context,
   type CronContext,
   type CronErrorHandler,
@@ -1255,6 +1261,73 @@ createApp()
 derive(() => null)
 // @ts-expect-error derive callback must return an object
 derive(() => "nope")
+
+// --- accepts / combine helpers ---------------------------------------------
+
+const accepted = accepts("text/html", ["application/json", "text/html"] as const)
+type _Accepted = Expect<Equal<typeof accepted, "application/json" | "text/html" | false>>
+const acceptsFromRequest: "application/json" | false = accepts(
+  new Request("http://test.local"),
+  ["application/json"] as const,
+)
+const acceptsSource: AcceptsSource = "application/json"
+const parsedAccept: AcceptEntry[] = parseAccept("application/json;q=0.5")
+void accepts({} as Context, ["text/html"] as const)
+void acceptsFromRequest
+void acceptsSource
+void parsedAccept
+// @ts-expect-error invalid accepts source
+accepts(123, ["application/json"])
+// @ts-expect-error accepts types must be strings
+accepts("*/*", [123])
+
+const combineMwA: Middleware<{ a: number }> = (ctx, next) => next(ctx)
+const combineMwB: Middleware<{ b: string }> = (ctx, next) => next(ctx)
+const combinedMiddleware = combine(combineMwA, combineMwB)
+type _CombinedMiddleware = Expect<
+  Equal<typeof combinedMiddleware, Middleware<{ a: number } & { b: string }>>
+>
+const combinedHandler = combine(combineMwA, combineMwB, (ctx) => {
+  const a: number = ctx.state.a
+  const b: string = ctx.state.b
+  void a
+  void b
+  return new Response()
+})
+type _CombinedHandler = Expect<Equal<typeof combinedHandler, Handler<{}>>>
+app.use(combinedMiddleware)
+app.get("/combined", combinedMiddleware, (ctx) => {
+  const a: number = ctx.state.a
+  const b: string = ctx.state.b
+  void a
+  void b
+  return new Response()
+})
+app.get("/combined-handler", combinedHandler)
+app.get(
+  "/combined-app-state",
+  combine(combineMwA, (ctx) => {
+    const count: number = ctx.state.count
+    const a: number = ctx.state.a
+    void count
+    void a
+    return new Response()
+  }),
+)
+const combinedSoloHandler: Handler<{ count: number }> = combine(
+  (ctx: Context<{ count: number }>) => {
+    const count: number = ctx.state.count
+    void count
+    return new Response()
+  },
+)
+void combinedSoloHandler
+const combineInput: CombineInput = combineMwA
+void combineInput
+// @ts-expect-error combine requires at least one argument
+combine()
+// @ts-expect-error combine arguments must be functions
+combine(combineMwA, 123)
 
 // --- WebSocket endpoint contract -------------------------------------------
 

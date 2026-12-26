@@ -26,6 +26,8 @@ export const config = app.toBun()
 `
 
 const MIDDLEWARE = [
+  "accepts",
+  "combine",
   "cors",
   "helmet",
   "body",
@@ -82,7 +84,9 @@ const ENTRIES: Entry[] = [
 const BUDGETS: Record<string, Budget> = {
   tiny: { min: 15 * 1024, gzip: 5200 },
   "root-minimal": { min: 64 * 1024, gzip: 20 * 1024 },
-  "root-all": { min: 220 * 1024, gzip: 67 * 1024 },
+  "root-all": { min: 230 * 1024, gzip: 69 * 1024 },
+  accepts: { min: 3200, gzip: 1400 },
+  combine: { min: 1700, gzip: 850 },
   cors: { min: 3500, gzip: 1600 },
   helmet: { min: 7000, gzip: 2600 },
   body: { min: 13500, gzip: 5000 },
