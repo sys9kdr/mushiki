@@ -82,22 +82,13 @@ interface BaseHTMLAttributes {
   [attribute: string]: unknown
 }
 
-export interface HTMLAttributes extends BaseHTMLAttributes {
-  children?: Renderable
-  dangerouslySetInnerHTML?: { __html: string }
-}
-
-export interface VoidHTMLAttributes extends BaseHTMLAttributes {
-  children?: never
-  dangerouslySetInnerHTML?: never
-}
-
 /**
- * Known non-void HTML elements: either normal children or
- * `dangerouslySetInnerHTML`, never both. Custom elements and unknown tags fall
- * back to the permissive `HTMLAttributes` index signature.
+ * Attributes for non-void HTML elements and custom/unknown tags: either
+ * normal children or `dangerouslySetInnerHTML`, never both. The base index
+ * signature still allows arbitrary attributes; runtime validation remains for
+ * dynamic JSX calls and custom elements.
  */
-type IntrinsicHTMLAttributes =
+export type HTMLAttributes =
   | (BaseHTMLAttributes & {
       children?: Renderable
       dangerouslySetInnerHTML?: never
@@ -106,6 +97,13 @@ type IntrinsicHTMLAttributes =
       children?: never
       dangerouslySetInnerHTML: { __html: string }
     })
+
+export interface VoidHTMLAttributes extends BaseHTMLAttributes {
+  children?: never
+  dangerouslySetInnerHTML?: never
+}
+
+type IntrinsicHTMLAttributes = HTMLAttributes
 
 export namespace JSX {
   export type Element = JsxElement
