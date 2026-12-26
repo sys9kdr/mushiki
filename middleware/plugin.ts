@@ -36,7 +36,7 @@ export type IdentifiedPlugin<
   readonly dependsOn: readonly string[]
 }
 
-/** Generic definition shape shared by the root and tiny entry points. */
+/** Generic definition shape used by the root plugin API. */
 export type GenericPluginDefinition<
   AppT,
   Id extends string = string,
@@ -48,7 +48,7 @@ export type GenericPluginDefinition<
   fn: (app: AppT) => R
 }
 
-/** Generic identified plugin shape shared by the root and tiny entry points. */
+/** Generic identified plugin shape used by the root plugin API. */
 export type GenericIdentifiedPlugin<
   AppT,
   Id extends string = string,
@@ -68,8 +68,8 @@ type PluginMetadata = {
 }
 
 /**
- * Create an explicitly identified plugin for an arbitrary app type. Entry
- * points wrap this with their own `App`/`Plugin` types.
+ * Create an explicitly identified plugin for an app type. The root
+ * `definePlugin()` wraps this with the `App`/`Plugin` types.
  */
 export function createDefinedPlugin<AppT, Id extends string, R = void>(
   definition: GenericPluginDefinition<AppT, Id, R>,
@@ -108,9 +108,8 @@ export function createDefinedPlugin<AppT, Id extends string, R = void>(
 /**
  * Define an explicitly identified plugin for the root `mushiki` entry.
  *
- * The returned function is still a normal `Plugin`, so it works with both the
- * root `mushiki` entry and `mushiki/tiny`. Metadata is read-only and the
- * `id` literal is preserved in the return type.
+ * The returned function is still a normal `Plugin`. Metadata is read-only and
+ * the `id` literal is preserved in the return type.
  */
 export function definePlugin<
   const Id extends string,
@@ -123,9 +122,8 @@ export function definePlugin<
 }
 
 /**
- * Per-App plugin registration state. Kept in a small shared helper so the
- * root and tiny entries enforce the exact same dedupe, dependency, and
- * atomicity rules.
+ * Per-App plugin registration state. Enforces dedupe, dependency, and
+ * atomicity rules for plugins registered on an app.
  */
 export class PluginRegistry {
   declare readonly run: <AppT>(app: AppT, plugin: (app: AppT) => void) => void

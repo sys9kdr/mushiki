@@ -63,9 +63,8 @@ type PackResult = {
   files: { path: string }[]
 }
 
-/** Public subpaths: the tiny entry plus every middleware module except internal helpers. */
+/** Public subpaths: every middleware module except internal helpers. */
 const SUBPATHS: Record<string, string> = {
-  tiny: "createApp",
   accepts: "accepts",
   auth: "authenticate",
   body: "body",
@@ -114,11 +113,6 @@ const SUBPATHS: Record<string, string> = {
   "validate-request": "validateRequest",
   derive: "derive",
   plugin: "definePlugin",
-}
-
-/** Entry-point subpaths that are not middleware modules. */
-const SUBPATH_FILES: Record<string, string> = {
-  tiny: "tiny.ts",
 }
 
 /** JSX/SSR runtime subpaths (explicitly exported like middleware subpaths). */
@@ -195,9 +189,7 @@ try {
   for (const required of [
     "package.json",
     "index.ts",
-    "tiny.ts",
     "dist/index.d.ts",
-    "dist/tiny.d.ts",
     "README.md",
     "LICENSE",
   ]) {
@@ -208,7 +200,7 @@ try {
     "tarball is missing docs/*.md",
   )
   for (const name of Object.keys(SUBPATHS)) {
-    const source = SUBPATH_FILES[name] ?? `middleware/${name}.ts`
+    const source = `middleware/${name}.ts`
     const declaration = `dist/${source.replace(/\.ts$/, ".d.ts")}`
     assert(files.has(source), `tarball is missing ${source}`)
     assert(files.has(declaration), `tarball is missing ${declaration}`)
@@ -288,15 +280,9 @@ try {
 
   // --- 3. TypeScript nodenext fixture ------------------------------------
   const subpathImports = Object.entries(SUBPATHS)
-    .map(([name, symbol]) =>
-      name === "tiny"
-        ? `import { ${symbol} as tiny_${symbol} } from "${pkg.name}/${name}"`
-        : `import { ${symbol} } from "${pkg.name}/${name}"`,
-    )
+    .map(([name, symbol]) => `import { ${symbol} } from "${pkg.name}/${name}"`)
     .join("\n")
-  const symbolList = Object.entries(SUBPATHS)
-    .map(([name, symbol]) => (name === "tiny" ? `tiny_${symbol}` : symbol))
-    .join(", ")
+  const symbolList = Object.values(SUBPATHS).join(", ")
   const jsxImports = Object.entries(JSX_SUBPATHS)
     .map(([name, spec]) => {
       const alias = name.replace(/[^A-Za-z0-9]/g, "_")
@@ -348,12 +334,6 @@ if (res.headers.get("x-content-type-options") !== "nosniff") {
 const payload = (await res.json()) as { hello: string; path: string }
 if (payload.hello !== "world" || payload.path !== "/hello") {
   throw new Error(\`unexpected body: \${JSON.stringify(payload)}\`)
-}
-const tinyApp = tiny_createApp().get("/tiny", () => new Response("tiny"))
-const tinyConfig = tinyApp.toBun()
-const tinyRes = await tinyConfig.routes["/tiny"].GET(new Request("http://localhost/tiny"))
-if (tinyRes.status !== 200 || (await tinyRes.text()) !== "tiny") {
-  throw new Error("tiny entry did not serve its route")
 }
 const jsxResponse = jsx_htmlResponse(jsx_jsx("div", { children: ["<x>", jsx_jsx("span", { children: "ok" })] }))
 if (jsxResponse.headers.get("content-type") !== "text/html; charset=utf-8") {

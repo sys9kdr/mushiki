@@ -9,7 +9,7 @@ import {
 } from "./internal.ts"
 import type { RouteInspection, RouteMeta } from "./route-meta.ts"
 
-/** App surface required by the OpenAPI docs plugin (root and tiny apps). */
+/** App surface required by the OpenAPI docs plugin. */
 export type OpenApiDocsApp = {
   inspect(): RouteInspection[]
   get(path: string, handler: Handler<any>): unknown

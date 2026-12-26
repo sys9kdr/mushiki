@@ -1179,21 +1179,6 @@ const MUTANTS: Mutant[] = [
     adapted: "Boolean jsonSchema options map the boolean value across every runtime response key.",
   },
   {
-    id: "tiny-plugin-registry-bypass",
-    file: "tiny.ts",
-    find: [
-      "  plugin(plugin: Plugin<State>): this {",
-      "    this.reg.run(this, plugin)",
-    ].join("\n"),
-    replace: [
-      "  plugin(plugin: Plugin<State>): this {",
-      "    plugin(this)",
-    ].join("\n"),
-    why: "mushiki/tiny bypasses PluginRegistry, disabling duplicate-id skipping, dependency validation, and sync checks.",
-    killedBy: "plugin duplicate policy / plugin dependencies (tiny)",
-    adapted: "tiny.ts delegates to the shared PluginRegistry.run() like the root entry.",
-  },
-  {
     id: "plugin-missing-dependency",
     file: "middleware/plugin.ts",
     find: [
@@ -1210,8 +1195,8 @@ const MUTANTS: Mutant[] = [
       "          )",
       "        }",
     ].join("\n"),
-    why: "Plugins with unregistered dependsOn entries run anyway, violating dependency ordering on both entries.",
-    killedBy: "plugin dependencies (root and tiny)",
+    why: "Plugins with unregistered dependsOn entries run anyway, violating dependency ordering on the root entry.",
+    killedBy: "plugin dependencies (root)",
     adapted: "PluginRegistry validates each dependency against registered ids before invoking the plugin body.",
   },
   {
@@ -1228,7 +1213,7 @@ const MUTANTS: Mutant[] = [
       "        }",
     ].join("\n"),
     why: "A plugin may list itself in dependsOn and fails later with the wrong missing-dependency path instead of a self-dependency error.",
-    killedBy: "plugin dependencies (root and tiny)",
+    killedBy: "plugin dependencies (root)",
     adapted: "PluginRegistry checks self-dependency before circular and registered checks.",
   },
 

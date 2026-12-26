@@ -6,7 +6,6 @@ import {
   withJsonSchema,
   type StandardSchemaV1,
 } from "../index.ts"
-import { createApp as createTinyApp } from "../tiny.ts"
 import { generateMcpTools } from "./mcp.ts"
 
 const schema: StandardSchemaV1<unknown, unknown> = {
@@ -207,8 +206,8 @@ describe("generateMcpTools", () => {
     expect(filtered).toHaveLength(4)
   })
 
-  test("normalizes boolean input schemas and works with tiny apps", () => {
-    const app = createTinyApp()
+  test("normalizes boolean input schemas", () => {
+    const app = createApp()
       .describe("/bool", { mcp: { inputSchema: true } })
       .get("/bool", () => new Response("ok"))
       .describe("/bool-body", { requestBody: true })

@@ -21,7 +21,7 @@ import type { SetCookieOptions } from "./cookie.ts"
 /** Minimal app surface required by the in-memory test client. */
 export type TestableApp = {
   request(input: string | Request, init?: RequestInit): Promise<Response>
-  /** Optional `inspect()` surface (root and tiny apps both provide it). */
+  /** Optional `inspect()` surface (provided by the root app). */
   inspect?: () => unknown[]
 }
 

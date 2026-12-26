@@ -72,7 +72,7 @@ export function forkContext<State>(
   return copy
 }
 
-// --- Route definition helpers shared by index.ts and tiny.ts ---------------
+// --- Route definition helpers -----------------------------------------------
 
 /** Maximum optional segments expanded into Bun routes per registration. */
 const MAX_OPTIONAL_ROUTE_SEGMENTS = 4

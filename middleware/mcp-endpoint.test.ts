@@ -6,7 +6,6 @@ import {
   validate,
   type StandardSchemaV1,
 } from "../index.ts"
-import { createApp as createTinyApp } from "../tiny.ts"
 import { sendJson } from "../test/helpers.ts"
 import {
   createMcpHandler,
@@ -316,8 +315,9 @@ describe("mcpEndpoint protocol", () => {
     expect(calledB.result.structuredContent).toEqual({ b: true })
   })
 
-  test("creates a manual handler for tiny-style apps with request()", async () => {
-    const app = createTinyApp().get("/tiny", () => Response.json({ ok: true }))
+  test("creates a manual handler for minimal structural apps with request()", async () => {
+    const app = createApp().get("/manual", () => Response.json({ ok: true }))
+    const routes = app.toBun().routes
     const handler = createMcpHandler({
       inspect: () => app.inspect(),
       request: (input, init) => {
@@ -325,7 +325,7 @@ describe("mcpEndpoint protocol", () => {
           input instanceof Request
             ? input
             : new Request(new URL(String(input), "http://localhost").toString(), init)
-        const route = app.toBun().routes[new URL(req.url).pathname]
+        const route = routes[new URL(req.url).pathname]
         if (!route?.GET) return Promise.resolve(new Response("Not Found", { status: 404 }))
         return Promise.resolve(route.GET(req))
       },
@@ -338,7 +338,7 @@ describe("mcpEndpoint protocol", () => {
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "getTiny", arguments: {} },
+          params: { name: "getManual", arguments: {} },
         }),
       }),
     )

@@ -6,7 +6,6 @@ import {
   withJsonSchema,
   type StandardSchemaV1,
 } from "../index.ts"
-import { createApp as createTinyApp } from "../tiny.ts"
 import { generateOpenApi } from "./openapi.ts"
 import { generateLlmsTxt as openapiLlmsTxt } from "./openapi.ts"
 import { generateLlmsTxt } from "./llms.ts"
@@ -370,9 +369,6 @@ describe("generateOpenApi", () => {
 
     const noPrefix = generateOpenApi(app, { pathPrefix: "/" })
     expect(noPrefix.paths["/"]!.get).toBeDefined()
-
-    const tiny = createTinyApp().get("/tiny/:id", () => new Response("ok"))
-    expect(generateOpenApi(tiny).paths["/tiny/{id}"]!.get!.operationId).toBe("getTinyById")
   })
 
   test("derives responses from validateResponse metadata with explicit precedence", () => {

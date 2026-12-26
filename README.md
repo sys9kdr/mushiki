@@ -42,22 +42,7 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (52 explicit subpaths plus the root, covering `mushiki/<middleware>` such as `cors`, `body`, `logger`, `request-id`, `rate-limit`, `session`, `jwt`, `http-error`, plus helpers such as `accepts` at `mushiki/accepts`, `combine` at `mushiki/combine`, `withHeaders` at `mushiki/headers`, the typed response helpers at `mushiki/response`, the single-file response helper at `mushiki/file`, the multi-source validation middleware at `mushiki/validate-request`, and the `definePlugin` helper at `mushiki/plugin`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/openapi-docs`, `mushiki/mcp`, `mushiki/mcp-endpoint`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform and `mushiki/jsx/jsx-dev-runtime` for development transforms). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
-
-## Minimal bundle: `mushiki/tiny`
-
-For deployments that only define routes and call `toBun()`, import the core from `mushiki/tiny` to keep the bundled entry small:
-
-```ts
-import { createApp } from "mushiki/tiny"
-import { cors } from "mushiki/cors"
-
-const app = createApp().use(cors()).get("/", () => new Response("Hello"))
-
-Bun.serve({ ...app.toBun() })
-```
-
-`mushiki/tiny` exports `createApp`, `App`, `definePlugin`, and the core routing/context types (`Context`, `Handler`, `Middleware`, `Next`, `RouteHandler`, `Routes`, `ServeConfig`, and friends). It includes route registration, middleware composition (including scoped middleware), `onError`, `notFound`, `finalize`, `plugin` (explicit-id dedupe, duplicate policy, dependency validation, and definition validation), route metadata (`describe`/`routeMeta`/`inspect`/`routesMeta`), and `toBun()`. The full root entry (`mushiki`) adds the in-process `app.request()` matcher, 405 `Allow` tables, lifecycle/shutdown (`start`/`stop`, `waitUntil`, `onFinish`), cron jobs, `staticDir` serving with middleware, `responseHeaders()`, and the `HttpError` JSON envelope. Both entries share the same core route registration, lazy context accessors (including restoring missing lazy fields on replacement contexts), middleware composition, error/finalize handling, static-value handling, and `toBun()` output contract; use the root entry when you need those extra runtime features. Run `bun scripts/size.ts [--gate]` to inspect bundle budgets.
+Subpaths are enumerated in `package.json` (51 explicit subpaths plus the root, covering `mushiki/<middleware>` such as `cors`, `body`, `logger`, `request-id`, `rate-limit`, `session`, `jwt`, `http-error`, plus helpers such as `accepts` at `mushiki/accepts`, `combine` at `mushiki/combine`, `withHeaders` at `mushiki/headers`, the typed response helpers at `mushiki/response`, the single-file response helper at `mushiki/file`, the multi-source validation middleware at `mushiki/validate-request`, and the `definePlugin` helper at `mushiki/plugin`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/openapi-docs`, `mushiki/mcp`, `mushiki/mcp-endpoint`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform and `mushiki/jsx/jsx-dev-runtime` for development transforms). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ---
 
@@ -362,7 +347,7 @@ const logger: Middleware = async (ctx, next) => {
 app.use(logger)
 ```
 
-Middleware share a single per-request context. Call `next(ctx)` to continue (or `next()` — the same context is forwarded; `next(newCtx)` replaces the context for everything downstream). Call `next` at most once per middleware, and always return (or `await`) its result: returning `undefined` or any non-`Response` is an error routed to the error handler, not a silent pass-through. `ctx.signal`, `ctx.clientIp`, `ctx.path`, and `ctx.query` are lazy prototype accessors, so spreading `{ ...ctx }` copies only own fields; passing a replacement context (`next({ ...ctx })`) restores missing lazy accessors (`signal`, `clientIp`, `path`, `query`, `params`, `state`, and the request-scoped child `log`) on both the root and tiny entries without overwriting explicit replacement fields. Use `forkContext(ctx, patch)` when creating a derived context that must keep them. `ctx.path` is the normalized pathname and `ctx.query` is a Web `URLSearchParams`, both computed once on first access. Middleware can read and write `ctx.state`:
+Middleware share a single per-request context. Call `next(ctx)` to continue (or `next()` — the same context is forwarded; `next(newCtx)` replaces the context for everything downstream). Call `next` at most once per middleware, and always return (or `await`) its result: returning `undefined` or any non-`Response` is an error routed to the error handler, not a silent pass-through. `ctx.signal`, `ctx.clientIp`, `ctx.path`, and `ctx.query` are lazy prototype accessors, so spreading `{ ...ctx }` copies only own fields; passing a replacement context (`next({ ...ctx })`) restores missing lazy accessors (`signal`, `clientIp`, `path`, `query`, `params`, `state`, and the request-scoped child `log`) without overwriting explicit replacement fields. Use `forkContext(ctx, patch)` when creating a derived context that must keep them. `ctx.path` is the normalized pathname and `ctx.query` is a Web `URLSearchParams`, both computed once on first access. Middleware can read and write `ctx.state`:
 
 ```ts
 const requestId: Middleware<{ requestId: string }> = (ctx, next) => {
@@ -379,7 +364,7 @@ Type the app's state once and it flows to every handler:
 const app = createApp<{ user?: User }>()
 ```
 
-State starts empty per request unless you seed it: pass `initialState` either as the first argument (`createApp(initialState)`) or in the options object (`createApp({ initialState })`; the options form can combine it with `basePath`, `trailingSlash`, `duplicateRoutes`, and `duplicatePlugins`, while `mushiki/tiny` takes `createApp(initialState, { duplicatePlugins? })`). It accepts a value or a factory called per request. An object whose own keys are all app-option names is interpreted as options, so pass a state object that only uses those names via `createApp(state, {})` or a factory. Flat values are copied with a shallow spread; nested mutable values are deep-cloned with `structuredClone` (non-cloneable nested values throw at creation, so use a factory for those). Unscoped and route-level middleware that provides state widens the app type when chained, so `createApp().use(logger()).get("/", ({ state }) => ...)` knows `state.requestId` is a `string`, and multiple route middleware contributions compose in registration order. Scoped `use("/api", mw)` applies at runtime but does not widen the app-wide state type, because its state exists only inside that path scope.
+State starts empty per request unless you seed it: pass `initialState` either as the first argument (`createApp(initialState)`) or in the options object (`createApp({ initialState })`; the options form can combine it with `basePath`, `trailingSlash`, `duplicateRoutes`, and `duplicatePlugins`). It accepts a value or a factory called per request. An object whose own keys are all app-option names is interpreted as options, so pass a state object that only uses those names via `createApp(state, {})` or a factory. Flat values are copied with a shallow spread; nested mutable values are deep-cloned with `structuredClone` (non-cloneable nested values throw at creation, so use a factory for those). Unscoped and route-level middleware that provides state widens the app type when chained, so `createApp().use(logger()).get("/", ({ state }) => ...)` knows `state.requestId` is a `string`, and multiple route middleware contributions compose in registration order. Scoped `use("/api", mw)` applies at runtime but does not widen the app-wide state type, because its state exists only inside that path scope.
 
 Reserved state keys used by built-in middleware (pre-1.0): `requestId` and `trace` (`observe()`/`logger()`), `log` (`logger({ child: true })`, also exposed as `ctx.log`), `signal` (`timeout()`, kept for backwards compatibility with `ctx.signal`), `body` (`body()`/`validate()` default for `body` and `query`), `params` and `headers` (`validate()` defaults for those sources), `cookies` (`cookie()`/`validate()` cookie source), `user` (`authenticate()`/`authorize()`/`basicAuth()`/`apiKey()`/`jwt()`), and `session` (`session()`). Avoid reusing these names for unrelated data.
 
@@ -550,7 +535,7 @@ Plugins are intended for application-level extensions that need to inspect or mo
 
 ## Explicit plugin identity and duplicate registration
 
-Anonymous plugins keep the original behavior: every `app.plugin(fn)` call runs `fn`. To make registration idempotent, give the plugin an explicit id with `definePlugin()` (also exported from `mushiki/plugin` and `mushiki/tiny`):
+Anonymous plugins keep the original behavior: every `app.plugin(fn)` call runs `fn`. To make registration idempotent, give the plugin an explicit id with `definePlugin()` (also exported from `mushiki/plugin`):
 
 ```ts
 import { createApp, definePlugin } from "mushiki"
@@ -578,7 +563,7 @@ Duplicate policy is configured per app with `duplicatePlugins`:
 
 Dependencies are explicit ids that must already be registered on the same app before the dependent plugin runs. A missing dependency throws before the plugin body runs; self-dependencies and cycles through nested `app.plugin()` calls are reported as errors. Because dependencies must be registered first, an unresolvable mutual dependency fails with a missing-dependency error instead of looping.
 
-A plugin is marked registered only after its synchronous body completes successfully. If it throws or returns a promise/thenable, it is not recorded as registered and can be registered again later. Both the root `mushiki` entry and `mushiki/tiny` enforce all of the rules above, including explicit-id dedupe, duplicate policy, dependency validation, definition validation, and failure atomicity (use `createApp(undefined, { duplicatePlugins: "error" })` on tiny to select `"error"`). When a plugin `fn` returns the chained app expression or an array/tuple of chained route apps, `definePlugin()` preserves that return type so `app.plugin(...)` widens the phantom route map just like an anonymous expression-returning plugin; block-style void plugins remain outside the route map (return the chained app or a route-fragment array to opt in).
+A plugin is marked registered only after its synchronous body completes successfully. If it throws or returns a promise/thenable, it is not recorded as registered and can be registered again later. The root `mushiki` entry enforces all of the rules above, including explicit-id dedupe, duplicate policy, dependency validation, definition validation, and failure atomicity (use `createApp({ duplicatePlugins: "error" })` to select `"error"`). When a plugin `fn` returns the chained app expression or an array/tuple of chained route apps, `definePlugin()` preserves that return type so `app.plugin(...)` widens the phantom route map just like an anonymous expression-returning plugin; block-style void plugins remain outside the route map (return the chained app or a route-fragment array to opt in).
 
 Most request-time concerns should simply be middleware.
 

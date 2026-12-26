@@ -6,7 +6,6 @@ import {
   type Middleware,
   type StandardSchemaV1,
 } from "../index.ts"
-import { createApp as createTinyApp } from "../tiny.ts"
 import {
   appInspectionRevision,
   getMiddlewareMeta,
@@ -262,15 +261,9 @@ describe("route metadata", () => {
     expect(diagnostics[0]!.methods).toEqual(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
   })
 
-  test("routesMeta alias and tiny app support describe/inspect", () => {
+  test("routesMeta aliases inspect", () => {
     const app = createApp().describe("/a", { summary: "A" }).get("/a", () => new Response("a"))
     expect(app.routesMeta()).toEqual(app.inspect())
-
-    const tiny = createTinyApp()
-      .describe("/b", { summary: "B" })
-      .get("/b", () => new Response("b"))
-    expect(tiny.routesMeta()[0]!.meta.summary).toBe("B")
-    expect(tiny.inspect()[0]!.path).toBe("/b")
   })
 
   test("stored route metadata is canonicalized, frozen, and cloned defensively", () => {

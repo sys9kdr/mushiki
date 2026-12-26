@@ -2,9 +2,9 @@
  * Bundle size report (no dependencies).
  *
  * Builds representative consumer entries with `Bun.build({ target: "bun",
- * minify: true })` and reports minified and gzip byte sizes. Covers the
- * minimal `mushiki/tiny` app, the root minimal app, all root exports, and each
- * public middleware subpath as a standalone entry.
+ * minify: true })` and reports minified and gzip byte sizes. Covers the root
+ * minimal app, all root exports, and each public middleware subpath as a
+ * standalone entry.
  *
  * Usage:
  *   bun scripts/size.ts [--gate]
@@ -77,7 +77,6 @@ const MIDDLEWARE = [
 ] as const
 
 const ENTRIES: Entry[] = [
-  entry("tiny", minimalApp("tiny.ts")),
   entry("root-minimal", minimalApp("index.ts")),
   entry("root-all", `export * from ${importPath("index.ts")}\n`),
   ...MIDDLEWARE.map((name) =>
@@ -85,12 +84,10 @@ const ENTRIES: Entry[] = [
   ),
 ]
 
-// Budgets are in bytes. The tiny entry targets <= 15 KiB minified / <= 5 KiB
-// gzip, below Hono's minimal app (~19.8 KiB min / ~8.1 KiB gzip).
+// Budgets are in bytes. `root-minimal` is the minimal application entry.
 // `response` and `sse` include async-iterable streaming conversion, abort
 // cleanup, and `textStream`; the `root-all` gzip budget follows that growth.
 const BUDGETS: Record<string, Budget> = {
-  tiny: { min: 15 * 1024, gzip: 5400 },
   "root-minimal": { min: 66 * 1024, gzip: 22 * 1024 },
   "root-all": { min: 296 * 1024, gzip: 90 * 1024 },
   accepts: { min: 4200, gzip: 1700 },

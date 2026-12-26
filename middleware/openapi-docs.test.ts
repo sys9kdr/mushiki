@@ -12,7 +12,6 @@ import {
   type OpenApiDocument,
   type StandardSchemaV1,
 } from "../index.ts"
-import { createApp as createTinyApp } from "../tiny.ts"
 import { send } from "../test/helpers.ts"
 
 describe("openApiDocs plugin", () => {
@@ -510,18 +509,18 @@ describe("openApiDocs plugin", () => {
     expect(fourthJson.paths["/a"]?.get?.parameters?.some((p) => p.name === "page")).toBe(true)
   })
 
-  test("works with the tiny app entry", async () => {
-    const app = createTinyApp()
-      .get("/tiny", () => new Response("ok"))
+  test("works when dispatched through toBun routes", async () => {
+    const app = createApp()
+      .get("/page", () => new Response("ok"))
       .plugin(openApiDocs())
     const routes = app.toBun().routes
     const jsonRes = await routes["/openapi.json"]!.GET(new Request("http://localhost/openapi.json"))
     expect(jsonRes.status).toBe(200)
     const document = (await jsonRes.json()) as OpenApiDocument
-    expect(document.paths["/tiny"]).toBeDefined()
+    expect(document.paths["/page"]).toBeDefined()
     expect(document.paths["/docs"]).toBeUndefined()
     const htmlRes = await routes["/docs"]!.GET(new Request("http://localhost/docs"))
-    expect(await htmlRes.text()).toContain("/tiny")
+    expect(await htmlRes.text()).toContain("/page")
   })
 })
 

@@ -16,10 +16,7 @@ import {
   schemaProperties,
 } from "./openapi-shared.ts"
 
-/**
- * Minimal app shape needed by `createMcpHandler()`. Both the root `App` and
- * the tiny `App` satisfy it.
- */
+/** Minimal app shape needed by `createMcpHandler()`. The root `App` satisfies it. */
 export type McpEndpointApp = {
   inspect(): RouteInspection[]
   request(input: string | Request, init?: RequestInit): Promise<Response>

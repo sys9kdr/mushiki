@@ -22,7 +22,6 @@ import {
   type OpenApiDocsPlugin,
   type OpenApiDocsRender,
 } from "../middleware/openapi-docs.ts"
-import { createApp as createTinyApp, type Plugin as TinyPlugin } from "../tiny.ts"
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
@@ -62,15 +61,11 @@ const options: OpenApiDocsOptions = {
 const plugin: OpenApiDocsPlugin = openApiDocs(options)
 const subpathPlugin: OpenApiDocsPlugin = openApiDocsSubpath(options)
 const rootPlugin: Plugin = plugin
-const tinyPlugin: TinyPlugin = plugin
 void subpathPlugin
 void rootPlugin
-void tinyPlugin
 
 const pluginApp = createApp().plugin(plugin)
-const tinyPluginApp = createTinyApp().plugin(plugin)
 void pluginApp
-void tinyPluginApp
 
 const appShape: OpenApiDocsApp = createApp()
 void appShape

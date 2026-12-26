@@ -21,7 +21,6 @@ import {
   type StandardSchemaV1,
   type ValidateResponseJsonSchema,
 } from "../index.ts"
-import { createApp as createTinyApp } from "../tiny.ts"
 import { generateOpenApi, type OpenApiDocument, type OpenApiOptions } from "../middleware/openapi.ts"
 import { generateLlmsTxt, type LlmsTxtOptions } from "../middleware/llms.ts"
 import { generateMcpTools, type McpTool, type McpToolsOptions } from "../middleware/mcp.ts"
@@ -219,11 +218,6 @@ const llmsOptions: LlmsTxtOptions = {
 const llms: string = generateLlmsTxt(app, llmsOptions)
 void llms
 
-const tiny = createTinyApp().describe("/tiny", { summary: "Tiny" })
-const tinyInspected: RouteInspection[] = tiny.inspect()
-void tinyInspected
-void generateOpenApi(tiny)
-void generateMcpTools(tiny)
 
 // Invalid metadata shapes are rejected.
 // @ts-expect-error summary must be a string

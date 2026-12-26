@@ -12,11 +12,6 @@
       "bun": "./index.ts",
       "default": "./index.ts"
     },
-    "./tiny": {
-      "types": "./dist/tiny.d.ts",
-      "bun": "./tiny.ts",
-      "default": "./tiny.ts"
-    },
     "./package.json": "./package.json",
     "./jsx": {
       "types": "./dist/jsx/index.d.ts",
@@ -276,7 +271,6 @@
   },
   "files": [
     "index.ts",
-    "tiny.ts",
     "middleware/*.ts",
     "!middleware/*.test.ts",
     "jsx/*.ts",
