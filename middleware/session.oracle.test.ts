@@ -277,6 +277,63 @@ describe("session oracle", () => {
     expect(check.session.data).toEqual({ nested: { n: 2 } })
   })
 
+  test("in-place mutations of structured-cloneable builtins are detected and persisted", async () => {
+    let sets = 0
+    const inner = memorySessionStore()
+    const store: SessionStore = {
+      get: (id) => inner.get(id),
+      set: (id, record) => {
+        sets++
+        return inner.set(id, record)
+      },
+      destroy: (id) => inner.destroy(id),
+    }
+    const mw = session({ secret: SECRET, store, cookie: { secure: false } })
+    const first = await run(mw, undefined, (s) => {
+      s.data.date = new Date(1000)
+      s.data.map = new Map<string, number>([["a", 1]])
+      s.data.set = new Set<string>(["a"])
+      s.data.regex = /a/g
+      s.data.buffer = new Uint8Array([1, 2, 3]).buffer
+      s.data.typed = new Uint8Array([4, 5, 6])
+      s.data.view = new DataView(new Uint8Array([7, 8, 9]).buffer)
+    })
+    const cookie = pair(first.setCookie!)
+    expect(sets).toBe(1)
+
+    await run(mw, cookie) // untouched builtins are not rewritten
+    expect(sets).toBe(1)
+
+    await run(mw, cookie, (s) => {
+      s.data.date.setTime(2000)
+      s.data.map.set("b", 2)
+      s.data.set.add("b")
+      new Uint8Array(s.data.buffer)[0] = 9
+      s.data.typed[1] = 8
+      s.data.view.setUint8(2, 0)
+    })
+    expect(sets).toBe(2)
+    const check = await run(mw, cookie)
+    expect(check.session.data.date.getTime()).toBe(2000)
+    expect([...check.session.data.map.entries()]).toEqual([["a", 1], ["b", 2]])
+    expect([...check.session.data.set]).toEqual(["a", "b"])
+    expect(new Uint8Array(check.session.data.buffer)[0]).toBe(9)
+    expect([...check.session.data.typed]).toEqual([4, 8, 6])
+    expect(check.session.data.view.getUint8(2)).toBe(0)
+
+    await run(mw, cookie, (s) => {
+      s.data.regex.lastIndex = 1
+    })
+    expect(sets).toBe(3)
+    await run(mw, cookie, (s) => {
+      s.data.regex = /b/i
+    })
+    expect(sets).toBe(4)
+    const checkRegex = await run(mw, cookie)
+    expect(checkRegex.session.data.regex.source).toBe("b")
+    expect(checkRegex.session.data.regex.flags).toBe("i")
+  })
+
   test("stored data is isolated from handler mutation by reference", async () => {
     const mw = session({ secret: SECRET, cookie: { secure: false } })
     const first = await run(mw, undefined, (s) => {

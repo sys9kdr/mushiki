@@ -154,6 +154,7 @@ export function cors(options: CorsOptions = {}): Middleware {
     response: Response,
     reqOrigin: string | undefined,
   ): Response => {
+    if (!(response instanceof Response)) return response
     try {
       const headers = response.headers
       if (origin === "*") {

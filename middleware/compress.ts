@@ -47,6 +47,7 @@ function compressResponse(
   maxSize: number,
   types: RegExp,
 ): Response | Promise<Response> {
+  if (!(res instanceof Response)) return res
   if (ctx.req.method === "HEAD") return res
   if (res.status === 204 || res.status === 304) return res
   if (!res.body) return res

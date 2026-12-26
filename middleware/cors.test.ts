@@ -171,6 +171,19 @@ describe("cors", () => {
     expect(denied.headers.get("access-control-expose-headers")).toBeNull()
   })
 
+  test("passes through undefined results on WebSocket upgrades (sync and async)", async () => {
+    const mw = cors()
+    const ctx = {
+      req: new Request("http://x/ws", {
+        headers: { origin: "https://app.example.com", upgrade: "websocket" },
+      }),
+      params: {},
+      state: {},
+    } as any
+    expect(mw(ctx, () => undefined as any)).toBeUndefined()
+    expect(await mw(ctx, async () => undefined as any)).toBeUndefined()
+  })
+
   test("does not run on preflight when origin is disallowed", async () => {
     await withCors(
       async (base) => {

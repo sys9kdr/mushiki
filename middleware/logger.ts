@@ -77,9 +77,13 @@ const FORBIDDEN_HEADERS = new Set([
   "content-security-policy",
 ])
 
-export function logger(options: LoggerOptions & { child: true }): Middleware<ChildLoggerState>
-export function logger(options?: LoggerOptions): Middleware<LoggerState>
-export function logger(options: LoggerOptions = {}): Middleware<any> {
+export function logger(
+  options: LoggerOptions & { child: true },
+): Middleware<ChildLoggerState> & { flush: () => void }
+export function logger(options?: LoggerOptions): Middleware<LoggerState> & { flush: () => void }
+export function logger(
+  options: LoggerOptions = {},
+): Middleware<any> & { flush: () => void } {
   if (options === null || typeof options !== "object") {
     throw new TypeError("logger options must be an object")
   }
@@ -145,12 +149,23 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
   const flushMs = typeof batch === "object" ? batch.flushMs : undefined
   const alwaysSample = sample >= 1
   let buffer: string[] | undefined = batchSize > 0 ? [] : undefined
-  if (buffer && flushMs !== undefined) {
-    const timer = setInterval(() => flush(), flushMs)
+  let timer: ReturnType<typeof setInterval> | undefined
+
+  function clearTimer() {
+    if (timer !== undefined) {
+      clearInterval(timer)
+      timer = undefined
+    }
+  }
+
+  function armTimer() {
+    if (flushMs === undefined || timer !== undefined) return
+    timer = setInterval(() => flush(), flushMs)
     ;(timer as unknown as { unref?: () => void }).unref?.()
   }
 
   function flush() {
+    clearTimer()
     if (!buffer || buffer.length === 0) return
     const lines = buffer
     buffer = []
@@ -183,7 +198,11 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
       return
     }
     buffer.push(line)
-    if (buffer.length >= batchSize) flush()
+    if (buffer.length >= batchSize) {
+      flush()
+    } else {
+      armTimer()
+    }
   }
 
   function createChildLogger(
@@ -249,10 +268,7 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
     start: number,
     sampled: boolean,
   ): Response => {
-    if (!failed && !(res instanceof Response)) {
-      failed = true
-      error = new TypeError("downstream handler must return a Response")
-    }
+    if (!failed && !(res instanceof Response)) return res as Response
     if (failed) {
       // Rethrow (including falsy thrown values) so the framework error
       // handler owns the error response. Log after the framework maps the
@@ -275,10 +291,12 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
     return withHeader(ctx, res as Response, header, incoming)
   }
 
-  return markSingleNext((ctx, next) => {
+  const middleware = markSingleNext((ctx, next) => {
     const sampled = alwaysSample || Math.random() < sample
-    // Fast path: unsampled with no error interest — pure passthrough.
+    // Fast path: unsampled with no error interest — no logging/response header,
+    // but still resolve the request id promised by LoggerState.
     if (!child && !sampleErrors && !sampled) {
+      ensureRequestId(ctx, header)
       return next(ctx)
     }
 
@@ -313,7 +331,9 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
     } catch (error) {
       return Promise.reject(error)
     }
-  })
+  }) as Middleware<any> & { flush: () => void }
+  middleware.flush = flush
+  return middleware
 }
 
 function elapsed(start: number): number {

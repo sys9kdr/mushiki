@@ -198,8 +198,11 @@ export function rateLimit(options: RateLimitOptions = {}): Middleware {
 
     const out = next(ctx)
     if (out instanceof Promise) {
-      return out.then((res) => applyHeaders(res, false, remaining, resetInSeconds))
+      return out.then((res) =>
+        res instanceof Response ? applyHeaders(res, false, remaining, resetInSeconds) : res,
+      )
     }
+    if (!(out instanceof Response)) return out
     return applyHeaders(out, false, remaining, resetInSeconds)
   }
 

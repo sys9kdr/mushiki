@@ -195,4 +195,35 @@ describe("session", () => {
       expect(sameOrigin.status).toBe(200)
     })
   })
+
+  test("passes through undefined results on WebSocket upgrades without saving", async () => {
+    let sets = 0
+    const store = {
+      get: () => undefined,
+      set: () => {
+        sets++
+      },
+      destroy: () => {},
+    }
+    const mw = session<Data>({
+      secret: SECRET,
+      store,
+      saveUninitialized: true,
+      cookie: { secure: false },
+    })
+    const upgradeCtx = () =>
+      ({
+        req: new Request("https://example.com/ws", {
+          headers: { upgrade: "websocket" },
+        }),
+        params: {},
+        state: {},
+      }) as any
+    expect(mw(upgradeCtx(), () => undefined as any)).toBeUndefined()
+    expect(await mw(upgradeCtx(), async () => undefined as any)).toBeUndefined()
+    expect(sets).toBe(0)
+    await expect(
+      mw(makeCtx(), async () => undefined as any) as Promise<Response>,
+    ).rejects.toThrow("session downstream must return a Response")
+  })
 })

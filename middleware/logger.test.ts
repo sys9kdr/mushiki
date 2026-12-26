@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, HttpError, logger, type App, type LogEntry } from "../index.ts"
+import {
+  compress,
+  cors,
+  createApp,
+  helmet,
+  HttpError,
+  logger,
+  rateLimit,
+  session,
+  type App,
+  type LogEntry,
+} from "../index.ts"
 
 async function withApp<State>(app: App<State>, fn: (base: string) => Promise<void>) {
   const server = Bun.serve({ port: 0, ...app.toBun() })
@@ -214,6 +225,125 @@ describe("logger", () => {
     })
     expect(entries).toHaveLength(1)
     expect(entries[0]!.path).toBe("/bad")
+  })
+
+  test("sample: 0 with sampleErrors false still resolves state.requestId", async () => {
+    let seen = ""
+    const app = createApp()
+      .use(logger({ sample: 0, sampleErrors: false, sink: () => {} }))
+      .get("/id", ({ state }) => {
+        seen = state.requestId
+        return new Response(state.requestId)
+      })
+    const res = await app.request("/id", { headers: { "x-request-id": "corr-fast" } })
+    expect(seen).toBe("corr-fast")
+    expect(await res.text()).toBe("corr-fast")
+    expect(res.headers.get("x-request-id")).toBeNull()
+
+    const generated = await app.request("/id")
+    expect(await generated.text()).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    )
+  })
+
+  test("batch flush timer is armed lazily, cleared on flush, and exposes flush()", async () => {
+    const writes: string[] = []
+    const originalSet = globalThis.setInterval
+    const originalClear = globalThis.clearInterval
+    let setCalls = 0
+    let clearCalls = 0
+    globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+      setCalls++
+      return originalSet(...args)
+    }) as typeof setInterval
+    globalThis.clearInterval = ((...args: Parameters<typeof clearInterval>) => {
+      clearCalls++
+      return originalClear(...args)
+    }) as typeof clearInterval
+    try {
+      const mw = logger({
+        batch: { size: 10, flushMs: 25 },
+        write: (text) => writes.push(text),
+      })
+      expect(setCalls).toBe(0)
+      const ctx = {
+        req: new Request("http://x/a"),
+        params: {},
+        state: {},
+      } as any
+      await mw(ctx, async () => new Response("ok"))
+      expect(setCalls).toBe(1)
+      expect(writes).toHaveLength(0)
+      await Bun.sleep(80)
+      expect(writes).toHaveLength(1)
+      expect(clearCalls).toBeGreaterThanOrEqual(1)
+      const clearsAfterFlush = clearCalls
+      await Bun.sleep(60)
+      expect(clearCalls).toBe(clearsAfterFlush)
+
+      await mw(ctx, async () => new Response("ok"))
+      expect(setCalls).toBe(2)
+      mw.flush()
+      expect(writes).toHaveLength(2)
+      expect(clearCalls).toBeGreaterThan(clearsAfterFlush)
+    } finally {
+      globalThis.setInterval = originalSet
+      globalThis.clearInterval = originalClear
+    }
+  })
+
+  test("WebSocket upgrade succeeds through the post-processing middleware chain", async () => {
+    let errorCalls = 0
+    let finalizeCalls = 0
+    const entries: LogEntry[] = []
+    const app = createApp()
+      .use(logger({ sink: (entry) => { entries.push(entry) } }))
+      .use(cors())
+      .use(helmet())
+      .use(compress())
+      .use(rateLimit({ windowMs: 60_000, limit: 10 }))
+      .use(
+        session({
+          secret: "test-secret-with-plenty-of-entropy-0123456789",
+          cookie: { secure: false },
+        }),
+      )
+      .onError(() => {
+        errorCalls++
+        return new Response("error", { status: 500 })
+      })
+      .finalize((_ctx, response) => {
+        finalizeCalls++
+        return response
+      })
+      .wsRoute("/ws", {
+        message(ws, message) {
+          ws.send(`echo:${message}`)
+        },
+      })
+    const server = Bun.serve({ port: 0, ...app.toBun() })
+    try {
+      const echoed = await new Promise<string>((resolve, reject) => {
+        const ws = new WebSocket(`ws://localhost:${server.port}/ws`)
+        const timer = setTimeout(() => reject(new Error("ws timeout")), 3000)
+        ws.onopen = () => ws.send("hi")
+        ws.onmessage = (event) => {
+          clearTimeout(timer)
+          ws.close()
+          resolve(String(event.data))
+        }
+        ws.onerror = () => {
+          clearTimeout(timer)
+          reject(new Error("ws error"))
+        }
+      })
+      expect(echoed).toBe("echo:hi")
+      expect(errorCalls).toBe(0)
+      expect(finalizeCalls).toBe(0)
+      expect(entries).toHaveLength(0)
+    } finally {
+      server.stop()
+    }
   })
 
   test("batch flushes entries as one write", async () => {

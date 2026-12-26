@@ -210,6 +210,7 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   }
 
   const apply = (response: Response): Response => {
+    if (!(response instanceof Response)) return response
     if (processed.has(response)) return response
     if (
       defaultHeaders !== undefined &&
