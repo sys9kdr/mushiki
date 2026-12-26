@@ -1,6 +1,20 @@
 import type { Context, Handler, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
+import {
+  canonicalRoot,
+  isInsideRoot,
+  isMissingError,
+  makeEtag,
+  MISSING_MTIME,
+  prepareFileResponse,
+  realpathFile,
+  resolveCacheControl,
+  tryResolveSync,
+  type PreparedFile,
+} from "./file-shared.ts"
+
+const MAX_CACHE_ENTRIES = 1024
 
 export type ServeStaticOptions = {
   /** Directory served by this middleware. Relative paths resolve from cwd. */
@@ -128,13 +142,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     /** Invariant headers used to build per-request headers for resolvers. */
     baseHeaders: Headers | null
   }
-  type Prepared =
-    | Response
-    | {
-        status: number
-        headers: Headers
-        range: { start: number; end: number } | null
-      }
+  type Prepared = PreparedFile
 
   // Metadata cache keyed by candidate path. Fresh `size`/`lastModified`
   // probes from Bun.file validate each entry, and canonical resolution is
@@ -150,16 +158,10 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     cache.set(candidate, meta)
   }
 
-  const cacheControlFor = (relativePath: string): string => {
-    if (typeof cacheControlOption === "function") return cacheControlOption(relativePath)
-    if (typeof cacheControlOption === "string") return cacheControlOption
-    if (maxAge !== undefined) {
-      return `public, max-age=${Math.floor(maxAge)}${immutable ? ", immutable" : ""}`
-    }
-    return immutable
-      ? "public, max-age=0, immutable"
-      : "public, max-age=0, must-revalidate"
-  }
+  const cacheControlFor = (relativePath: string): string =>
+    typeof cacheControlOption === "function"
+      ? cacheControlOption(relativePath)
+      : resolveCacheControl(cacheControlOption, maxAge, immutable)
 
   const notFoundResponse = (): Response => {
     if (notFoundOption) {
@@ -203,45 +205,19 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     return headers
   }
 
-  const mutableHeaders = (meta: StaticMeta, relativePath: string): Headers => {
-    const headers = fullHeaders(meta, relativePath)
-    return meta.headers !== null ? new Headers(headers) : headers
-  }
-
   const prepare = (
     ctx: Context<any>,
-    method: string,
+    _method: string,
     meta: StaticMeta,
     relativePath: string,
-  ): Prepared => {
-    if (meta.etag !== null && matchesIfNoneMatch(ctx.req.headers.get("if-none-match"), meta.etag)) {
-      const headers = mutableHeaders(meta, relativePath)
-      headers.delete("content-length")
-      headers.delete("content-type")
-      return new Response(null, { status: 304, headers })
-    }
-
-    const rangeHeader = ctx.req.headers.get("range")
-    const range = rangeHeader === null ? null : parseRange(rangeHeader, meta.size)
-    if (range === "unsatisfiable") {
-      const headers = mutableHeaders(meta, relativePath)
-      headers.set("content-range", `bytes */${meta.size}`)
-      headers.delete("content-length")
-      headers.delete("content-type")
-      return new Response(null, { status: 416, headers })
-    }
-
-    let status = 200
-    let headers = fullHeaders(meta, relativePath)
-    if (range !== null) {
-      status = 206
-      if (meta.headers !== null) headers = new Headers(headers)
-      headers.set("content-range", `bytes ${range.start}-${range.end}/${meta.size}`)
-      headers.set("content-length", String(range.end - range.start + 1))
-    }
-    if (method === "HEAD") return new Response(null, { status, headers })
-    return { status, headers, range }
-  }
+  ): Prepared =>
+    prepareFileResponse(
+      ctx.req,
+      meta.size,
+      meta.etag,
+      fullHeaders(meta, relativePath),
+      (headers) => (meta.headers !== null ? new Headers(headers) : headers),
+    )
 
   const makeMeta = (
     canonical: string,
@@ -566,138 +542,6 @@ function decodeRelative(
     parts.push(decoded)
   }
   return { parts, directory, hasDotfile }
-}
-
-function normalizeAbsolute(input: string): string {
-  const absolute = input.startsWith("/") ? input : `${process.cwd()}/${input}`
-  const out: string[] = []
-  for (const part of absolute.split("/")) {
-    if (part === "" || part === ".") continue
-    if (part === "..") {
-      out.pop()
-      continue
-    }
-    out.push(part)
-  }
-  return "/" + out.join("/")
-}
-
-function canonicalRoot(root: string): string {
-  const lexical = normalizeAbsolute(root)
-  const real = realpathDir(lexical)
-  return stripTrailingSlash(real ?? lexical)
-}
-
-const MISSING_MTIME = 4503599627370495
-const MAX_CACHE_ENTRIES = 1024
-
-function tryResolveSync(path: string): string | null {
-  try {
-    return stripTrailingSlash(Bun.resolveSync(path, "/"))
-  } catch {
-    return null
-  }
-}
-
-function realpathFile(path: string): string | null {
-  try {
-    const resolved = Bun.resolveSync(path, "/")
-    if (resolved === path) return stripTrailingSlash(resolved)
-    // Bun's resolver caches symlink targets per process; use the OS realpath
-    // for symlinks so retargets are observed and cannot escape the root.
-    return realpathSpawn(path)
-  } catch {
-    // Bun.resolveSync rejects filenames containing "?" (or missing files);
-    // fall back to the OS realpath for those rare paths.
-    return realpathSpawn(path)
-  }
-}
-
-function realpathDir(path: string): string | null {
-  return realpathSpawn(path)
-}
-
-function realpathSpawn(path: string): string | null {
-  try {
-    const proc = Bun.spawnSync(["realpath", path])
-    if (proc.exitCode !== 0) return null
-    const out = new TextDecoder().decode(proc.stdout).trim()
-    return out === "" ? null : stripTrailingSlash(out)
-  } catch {
-    return null
-  }
-}
-
-function stripTrailingSlash(path: string): string {
-  if (path.length > 1 && path.endsWith("/")) {
-    let end = path.length
-    while (end > 1 && path.charCodeAt(end - 1) === 47) end--
-    return path.slice(0, end)
-  }
-  return path
-}
-
-function isInsideRoot(path: string, root: string): boolean {
-  if (root === "/") return path.startsWith("/")
-  return path === root || path.startsWith(root + "/")
-}
-
-function isMissingError(error: unknown): boolean {
-  if (error !== null && typeof error === "object") {
-    const code = (error as { code?: unknown }).code
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "ERR_MODULE_NOT_FOUND") {
-      return true
-    }
-  }
-  return false
-}
-
-function makeEtag(size: number, mtimeMs: number): string {
-  return `"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`
-}
-
-function matchesIfNoneMatch(header: string | null, etag: string): boolean {
-  if (!header) return false
-  const trimmed = header.trim()
-  if (trimmed === "*") return true
-  const target = etag.replace(/^W\//, "")
-  for (const part of trimmed.split(",")) {
-    const tag = part.trim()
-    if (!tag) continue
-    if (tag === "*") return true
-    if (tag.replace(/^W\//, "") === target) return true
-  }
-  return false
-}
-
-function parseRange(
-  header: string,
-  size: number,
-): { start: number; end: number } | "unsatisfiable" | null {
-  const trimmed = header.trim()
-  const eq = trimmed.indexOf("=")
-  if (eq === -1) return null
-  if (trimmed.slice(0, eq).trim().toLowerCase() !== "bytes") return null
-  const spec = trimmed.slice(eq + 1).trim()
-  if (spec === "" || spec.includes(",")) return null
-  const match = /^(\d*)-(\d*)$/.exec(spec)
-  if (!match) return null
-  const startText = match[1] ?? ""
-  const endText = match[2] ?? ""
-  if (startText === "" && endText === "") return null
-  if (size === 0) return "unsatisfiable"
-  if (startText === "") {
-    const suffix = Number(endText)
-    if (!Number.isFinite(suffix) || suffix <= 0) return "unsatisfiable"
-    const start = Math.max(0, size - Math.floor(suffix))
-    return { start, end: size - 1 }
-  }
-  const start = Number(startText)
-  if (!Number.isFinite(start) || start >= size) return "unsatisfiable"
-  if (endText === "") return { start, end: size - 1 }
-  const end = Number(endText)
-  if (!Number.isFinite(end) || end < start) return "unsatisfiable"
-  return { start, end: Math.min(end, size - 1) }
 }
 
 async function openBody(file: Bun.BunFile): Promise<ReadableStream<Uint8Array>> {

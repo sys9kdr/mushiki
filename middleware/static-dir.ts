@@ -9,6 +9,18 @@
  * conditional GET, single Range requests, directory index/redirect, and 404s.
  */
 
+import {
+  isInsideRoot,
+  isMissingError,
+  matchesIfNoneMatch,
+  normalizeAbsolute,
+  parseRange,
+  realpathDir,
+  realpathFile,
+  stripTrailingSlash,
+  tryResolveSync,
+} from "./file-shared.ts"
+
 /** Options accepted by `staticDir()` (Bun's directory route options minus `dir`). */
 export type StaticDirOptions = Omit<Bun.Serve.DirectoryRouteOptions, "dir">
 
@@ -260,7 +272,8 @@ function respondWithMeta(meta: DirMeta, file: Bun.BunFile, req: Request): Respon
   }
 
   const rangeHeader = req.headers.get("range")
-  const range = rangeHeader === null ? null : parseRange(rangeHeader, meta.size)
+  const range =
+    rangeHeader === null ? null : parseRange(rangeHeader, meta.size, true)
   if (range === "unsatisfiable") {
     const headers = new Headers(meta.headers)
     headers.set("content-length", "0")
@@ -388,50 +401,6 @@ function notModified(req: Request, etag: string, mtimeMs: number): boolean {
   return false
 }
 
-function matchesIfNoneMatch(header: string, etag: string): boolean {
-  const trimmed = header.trim()
-  if (trimmed === "*") return true
-  const target = etag.replace(/^W\//, "")
-  for (const part of trimmed.split(",")) {
-    const tag = part.trim()
-    if (!tag) continue
-    if (tag === "*") return true
-    if (tag.replace(/^W\//, "") === target) return true
-  }
-  return false
-}
-
-function parseRange(
-  header: string,
-  size: number,
-): { start: number; end: number } | "unsatisfiable" | null {
-  const trimmed = header.trim()
-  const eq = trimmed.indexOf("=")
-  if (eq === -1) return null
-  if (trimmed.slice(0, eq).trim().toLowerCase() !== "bytes") return null
-  const spec = trimmed.slice(eq + 1).trim()
-  if (spec === "" || spec.includes(",")) return null
-  const match = /^(\d*)-(\d*)$/.exec(spec)
-  if (!match) return null
-  const startText = match[1] ?? ""
-  const endText = match[2] ?? ""
-  if (startText === "" && endText === "") return null
-  if (size === 0) return "unsatisfiable"
-  if (startText === "") {
-    const suffix = Number(endText)
-    if (!Number.isFinite(suffix) || suffix <= 0) return "unsatisfiable"
-    const start = Math.max(0, size - Math.floor(suffix))
-    return { start, end: size - 1 }
-  }
-  const start = Number(startText)
-  if (!Number.isFinite(start)) return null
-  if (start >= size) return "unsatisfiable"
-  if (endText === "") return { start, end: size - 1 }
-  const end = Number(endText)
-  if (!Number.isFinite(end) || end < start) return null
-  return { start, end: Math.min(end, size - 1) }
-}
-
 async function statPath(path: string): Promise<FileStat | null> {
   const file = Bun.file(path)
   if (file instanceof Blob && file.lastModified === MISSING_MTIME) return null
@@ -441,30 +410,6 @@ async function statPath(path: string): Promise<FileStat | null> {
     if (isMissingError(error)) return null
     throw error
   }
-}
-
-function isMissingError(error: unknown): boolean {
-  if (error !== null && typeof error === "object") {
-    const code = (error as { code?: unknown }).code
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "ERR_MODULE_NOT_FOUND") {
-      return true
-    }
-  }
-  return false
-}
-
-function normalizeAbsolute(input: string): string {
-  const absolute = input.startsWith("/") ? input : `${process.cwd()}/${input}`
-  const out: string[] = []
-  for (const part of absolute.split("/")) {
-    if (part === "" || part === ".") continue
-    if (part === "..") {
-      out.pop()
-      continue
-    }
-    out.push(part)
-  }
-  return "/" + out.join("/")
 }
 
 const ROOT_CACHE = new WeakMap<object, string | null>()
@@ -484,50 +429,6 @@ function canonicalRoot(dir: string): string | null {
   return stripTrailingSlash(real)
 }
 
-function tryResolveSync(path: string): string | null {
-  try {
-    return stripTrailingSlash(Bun.resolveSync(path, "/"))
-  } catch {
-    return null
-  }
-}
-
-// Files (including symlinks) resolve through Bun's native resolver without
-// spawning a process. Directories are not modules, so they use the OS
-// realpath once (root is cached above; directory index requests are rare).
-function realpathFile(path: string): string | null {
-  const resolved = tryResolveSync(path)
-  if (resolved === path) return resolved
-  // Symlinks and paths the resolver rejects (e.g. containing "?") use the OS
-  // realpath so retargets are not hidden by Bun's resolver cache.
-  return realpathDir(path)
-}
-
-function realpathDir(path: string): string | null {
-  try {
-    const proc = Bun.spawnSync(["realpath", path])
-    if (proc.exitCode !== 0) return null
-    const out = new TextDecoder().decode(proc.stdout).trim()
-    return out === "" ? null : stripTrailingSlash(out)
-  } catch {
-    return null
-  }
-}
-
-function stripTrailingSlash(path: string): string {
-  if (path.length > 1 && path.endsWith("/")) {
-    let end = path.length
-    while (end > 1 && path.charCodeAt(end - 1) === 47) end--
-    return path.slice(0, end)
-  }
-  return path
-}
-
 function joinPath(root: string, relative: string): string {
   return root === "/" ? `/${relative}` : `${root}/${relative}`
-}
-
-function isInsideRoot(path: string, root: string): boolean {
-  if (root === "/") return path.startsWith("/")
-  return path === root || path.startsWith(root + "/")
 }
