@@ -121,6 +121,45 @@ scoped.get("/api/x", (ctx) => {
   return new Response()
 })
 
+const tinyMw1: Middleware<{ one: string }> = (ctx, next) => next(ctx)
+const tinyMw2: Middleware<{ two: number }> = (ctx, next) => next(ctx)
+const tinyMw3: Middleware<{ three: boolean }> = (ctx, next) => next(ctx)
+const tinyMw4: Middleware<{ four: string }> = (ctx, next) => next(ctx)
+const tinyMw5: Middleware<{ five: number }> = (ctx, next) => next(ctx)
+const tinyMw6: Middleware<{ six: boolean }> = (ctx, next) => next(ctx)
+const tinyManyMwHandler: Handler<{
+  count: number
+  one: string
+  two: number
+  three: boolean
+  four: string
+  five: number
+  six: boolean
+}> = (ctx) => {
+  const one: string = ctx.state.one
+  const two: number = ctx.state.two
+  const three: boolean = ctx.state.three
+  const four: string = ctx.state.four
+  const five: number = ctx.state.five
+  const six: boolean = ctx.state.six
+  void one
+  void two
+  void three
+  void four
+  void five
+  void six
+  return new Response()
+}
+app
+  .get("/many-get", tinyMw1, tinyMw2, tinyMw3, tinyMw4, tinyMw5, tinyMw6, tinyManyMwHandler)
+  .post("/many-post", tinyMw1, tinyMw2, tinyMw3, tinyMw4, tinyMw5, tinyMw6, tinyManyMwHandler)
+  .put("/many-put", tinyMw1, tinyMw2, tinyMw3, tinyMw4, tinyMw5, tinyMw6, tinyManyMwHandler)
+  .patch("/many-patch", tinyMw1, tinyMw2, tinyMw3, tinyMw4, tinyMw5, tinyMw6, tinyManyMwHandler)
+  .delete("/many-delete", tinyMw1, tinyMw2, tinyMw3, tinyMw4, tinyMw5, tinyMw6, tinyManyMwHandler)
+  .head("/many-head", tinyMw1, tinyMw2, tinyMw3, tinyMw4, tinyMw5, tinyMw6, tinyManyMwHandler)
+  .options("/many-options", tinyMw1, tinyMw2, tinyMw3, tinyMw4, tinyMw5, tinyMw6, tinyManyMwHandler)
+  .all("/many-all", tinyMw1, tinyMw2, tinyMw3, tinyMw4, tinyMw5, tinyMw6, tinyManyMwHandler)
+
 const config: ServeConfig = app.toBun()
 void config
 void middleware

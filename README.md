@@ -187,7 +187,7 @@ app.get("/users", listUsers) // GET /v1/users
 app.use("/admin", requireAdmin) // scope /v1/admin
 ```
 
-`basePath` can also be passed as `createApp({ basePath: "/v1" })`. Prefixes for `group()`, `route()`/`mount()`, and `basePath()` are normalized: they must start with `/`, repeated slashes collapse, a trailing slash is removed, and `/` means root (or clears `basePath`). Route paths retain their existing exact semantics (including distinct trailing slashes in strict mode). Type-level route maps/prefix inference is not implemented yet; prefixing is enforced at runtime in the generated route table.
+`basePath` can also be passed as `createApp({ basePath: "/v1" })`. Prefixes for `group()`, `route()`/`mount()`, and `basePath()` are normalized: they must start with `/`, repeated slashes collapse, a trailing slash is removed, and `/` means root (or clears `basePath`). Route paths retain their existing exact semantics (including distinct trailing slashes in strict mode). Literal `basePath` values are baked into type-level route-map keys (including chained `basePath()` calls, groups, and mounts) with the same trailing-slash and repeated-slash normalization. When passing an explicit `State` generic to `createApp`, pass the base path as the second type argument (`createApp<State, "/v1">({ basePath: "/v1" })`) or chain `.basePath("/v1")` so it is captured; a widened `string` base path leaves map keys unprefixed. Runtime prefixing always applies to the generated route table.
 
 ## Optional parameters
 
@@ -497,7 +497,7 @@ app.get("/admin", requireAdmin, adminPage)
 app.post("/users", validate(userSchema), createUser)
 ```
 
-Global and path-scoped middleware run first (outermost); route-level middleware run inside them, just before the handler.
+Route methods accept multiple route-level middleware before the handler; state contributions and response-schema inference compose in registration order. Global and path-scoped middleware run first (outermost); route-level middleware run inside them, just before the handler.
 
 Path scopes match the **request pathname**, not the declared route pattern: `app.use("/api", auth)` also protects a `/:tenant/admin` or `/*` route when the request is under `/api`, and does not run for requests outside it. `use("/", mw)` matches every path; `use("/api/", mw)` and `use("/api/*", mw)` both mean the `/api` subtree. A scope must start with `/` — anything else throws at registration instead of silently never matching. Registration order between `use()` and routes does not matter: relationships are resolved when `toBun()` is called, so middleware registered after a route still applies to it.
 
@@ -835,7 +835,7 @@ const user = await client.get("/users/:id", { params: { id: "42" }, parse: "json
 
 `PathParams<"/users/:id">` (alias `ExtractParams`) infers `{ id: string }` from path literals; `PathParams<"/users/:id?">` makes `id` optional, repeated parameters merge, trailing slashes are ignored, static percent-encoded segments stay literal, and wildcards produce `{}`. Request schema inputs use `~standard.types.input` (falling back to the schema output) and responses use `OutputOf<S>` / `ResponseOfSchema<S>`. `ResponseOfRouteMeta<M>` and `ResponseOfValidation<V>` extract response types from route metadata and validation metadata shapes. Type-level params reject missing and extra keys, and runtime substitution performs the same checks. Validation remains Standard Schema V1 only (no Zod/Valibot/TypeBox dependency).
 
-`App<State, Routes>` carries an additive phantom route map, so chained route registration (`get`/`post`/`put`/`patch`/`delete`/`head`/`options`/`all`), `describe`/`routeMeta`, expression-returning `group` callbacks, `mount`/`route`, and `defineRoutes` accumulate paths, methods, path params, handler/response types, metadata, and composed route middleware state at the type level. The client can read that map directly without importing the server runtime:
+`App<State, Routes>` carries an additive phantom route map, so chained route registration (`get`/`post`/`put`/`patch`/`delete`/`head`/`options`/`all`), `describe`/`routeMeta`, expression-returning `group` callbacks, `mount`/`route`, `defineRoutes`, and path-scoped WebSocket routes (`wsRoute`/`ws(path, ...)`/`websocket(path, ...)`) accumulate paths, methods, path params, handler/response types, metadata, and composed route middleware state at the type level. The client can read that map directly without importing the server runtime:
 
 ```ts
 import { createApp, defineRoutes, validate } from "mushiki"
@@ -867,7 +867,7 @@ type AppState = StateOf<typeof app>
 void client2
 ```
 
-`createClient<typeof app>()` and `createTestClient(app)` infer allowed paths, methods, path params, and response types from the app's route map; explicit `createClient<typeof routes>()` maps remain compatible. `describe()` metadata (`responses` 2xx schemas), `validate(..., { responseSchema })`, and `TypedResponse<T>` handler returns feed response inference in that order. Route map paths are relative to any `baseUrl` path prefix (for example an app `basePath("/api")` paired with `baseUrl: "https://api.example.com/api"` keeps `/users/:id` in the map). Block-style `group` callbacks and void-returning plugins cannot be reflected in the phantom map; return the chained app or use `defineRoutes` when you need typed routes from them.
+`createClient<typeof app>()` and `createTestClient(app)` infer allowed paths, methods, path params, and response types from the app's route map; explicit `createClient<typeof routes>()` maps remain compatible. `describe()` metadata (`responses` 2xx schemas), `validate(..., { responseSchema })`, and `TypedResponse<T>` handler returns feed response inference in that order. Route map paths include the app's normalized `basePath`/`group`/`mount` prefixes (for example `createApp({ basePath: "/api" }).get("/users/:id", ...)` maps to `/api/users/:id`), so pair that map with `baseUrl: "https://api.example.com"` rather than repeating the prefix in `baseUrl`. Pass a literal `basePath` (or chain `.basePath("/api")`; with an explicit `State` generic, also pass it as the second type argument or chain the method) to bake it into the type-level keys; a widened `string` base path leaves keys unprefixed. Path-scoped WebSocket routes add a `ws` entry on their path with `pathParams`, composed `state`, `handler`, and `data` metadata without adding a client HTTP method; `ws(handler)`/`websocket(handler)` remain global handlers. Block-style `group` callbacks and void-returning plugins cannot be reflected in the phantom map; return the chained app or use `defineRoutes` when you need typed routes from them.
 
 `mushiki/testing` provides `createTestClient(app, options?)` (alias `testClient`) with the same path-literal API and parsing/error behavior, dispatching in-memory through `app.request()` with no server or socket:
 
@@ -1090,7 +1090,10 @@ await app.start({ port: 3000 })
 
 * `ws.data` is typed from the app state and the route's `data` option. It
   carries the upgrade context (`req`, decoded `params`, middleware `state`,
-  matched `route`, `signal`, `clientIp`, and `server`) plus `data`.
+  matched `route`, `signal`, `clientIp`, and `server`) plus `data`. Path-scoped
+  routes also record a `ws` entry in the app's phantom route map (with
+  `pathParams`, composed `state`, `handler`, and `data` metadata) while keeping
+  the HTTP client method surface unchanged.
 * `data` may be a factory `(ctx) => value` or a plain value. `open`, `message`,
   `close`, `drain`, `ping`, `pong`, and `error` receive a Bun
   `ServerWebSocket` whose `data` is that typed context. Callback throws and

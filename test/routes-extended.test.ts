@@ -139,6 +139,22 @@ describe("route groups", () => {
     expectStatus(await app.request("/health"), 404)
   })
 
+  test("route methods accept more than three route-level middleware in order", async () => {
+    const hits: string[] = []
+    const app = createApp().get(
+      "/six",
+      mark("1", hits),
+      mark("2", hits),
+      mark("3", hits),
+      mark("4", hits),
+      mark("5", hits),
+      mark("6", hits),
+      () => new Response("ok"),
+    )
+    await expectText(await app.request("/six"), "ok")
+    expect(hits).toEqual(["1", "2", "3", "4", "5", "6"])
+  })
+
   test("group validates prefixes and synchronous callbacks", () => {
     expect(() => createApp().group("api", () => {})).toThrow(TypeError)
     expect(() =>
@@ -189,6 +205,18 @@ describe("basePath", () => {
     await expectText(await app.request("/v1/api/items"), "items")
     await expectText(await app.request("/v1/sub/ping"), "pong")
     expectStatus(await app.request("/api/items"), 404)
+  })
+
+  test("basePath and group prefixes apply to path-scoped WebSocket routes", () => {
+    const app = createApp({ basePath: "/v1" })
+    app.group("/api", (group) => {
+      group.wsRoute("/rooms/:room", { message() {} })
+    })
+    app.ws("/feed", { message() {} })
+    expect(Object.keys(app.toBun().routes).sort()).toEqual([
+      "/v1/api/rooms/:room",
+      "/v1/feed",
+    ])
   })
 })
 

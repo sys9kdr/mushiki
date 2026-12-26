@@ -239,48 +239,128 @@ export class App<State = {}> {
   get<S1 extends object>(path: string, mw1: Middleware<S1>, handler: Handler<State & S1> | StaticRouteValue): this
   get<S1 extends object, S2 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, handler: Handler<State & S1 & S2> | StaticRouteValue): this
   get<S1 extends object, S2 extends object, S3 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, handler: Handler<State & S1 & S2 & S3> | StaticRouteValue): this
+  get<S1 extends object, S2 extends object, S3 extends object, S4 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, handler: Handler<State & S1 & S2 & S3 & S4> | StaticRouteValue): this
+  get<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, handler: Handler<State & S1 & S2 & S3 & S4 & S5> | StaticRouteValue): this
+  get<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object, S6 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, mw6: Middleware<S6>, handler: Handler<State & S1 & S2 & S3 & S4 & S5 & S6> | StaticRouteValue): this
+  get<
+    const Ms extends readonly Middleware<any>[],
+    H extends Handler<State & MergeMiddlewareStates<Ms>> | StaticRouteValue,
+  >(
+    path: string,
+    ...args: [...middlewares: Ms, handler: H]
+  ): this
   get(path: string, ...args: any[]): this { return this.add(["GET"], path, args) }
 
   post(path: string, handler: Handler<State> | StaticRouteValue): this
   post<S1 extends object>(path: string, mw1: Middleware<S1>, handler: Handler<State & S1> | StaticRouteValue): this
   post<S1 extends object, S2 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, handler: Handler<State & S1 & S2> | StaticRouteValue): this
   post<S1 extends object, S2 extends object, S3 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, handler: Handler<State & S1 & S2 & S3> | StaticRouteValue): this
+  post<S1 extends object, S2 extends object, S3 extends object, S4 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, handler: Handler<State & S1 & S2 & S3 & S4> | StaticRouteValue): this
+  post<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, handler: Handler<State & S1 & S2 & S3 & S4 & S5> | StaticRouteValue): this
+  post<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object, S6 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, mw6: Middleware<S6>, handler: Handler<State & S1 & S2 & S3 & S4 & S5 & S6> | StaticRouteValue): this
+  post<
+    const Ms extends readonly Middleware<any>[],
+    H extends Handler<State & MergeMiddlewareStates<Ms>> | StaticRouteValue,
+  >(
+    path: string,
+    ...args: [...middlewares: Ms, handler: H]
+  ): this
   post(path: string, ...args: any[]): this { return this.add(["POST"], path, args) }
 
   put(path: string, handler: Handler<State> | StaticRouteValue): this
   put<S1 extends object>(path: string, mw1: Middleware<S1>, handler: Handler<State & S1> | StaticRouteValue): this
   put<S1 extends object, S2 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, handler: Handler<State & S1 & S2> | StaticRouteValue): this
   put<S1 extends object, S2 extends object, S3 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, handler: Handler<State & S1 & S2 & S3> | StaticRouteValue): this
+  put<S1 extends object, S2 extends object, S3 extends object, S4 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, handler: Handler<State & S1 & S2 & S3 & S4> | StaticRouteValue): this
+  put<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, handler: Handler<State & S1 & S2 & S3 & S4 & S5> | StaticRouteValue): this
+  put<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object, S6 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, mw6: Middleware<S6>, handler: Handler<State & S1 & S2 & S3 & S4 & S5 & S6> | StaticRouteValue): this
+  put<
+    const Ms extends readonly Middleware<any>[],
+    H extends Handler<State & MergeMiddlewareStates<Ms>> | StaticRouteValue,
+  >(
+    path: string,
+    ...args: [...middlewares: Ms, handler: H]
+  ): this
   put(path: string, ...args: any[]): this { return this.add(["PUT"], path, args) }
 
   patch(path: string, handler: Handler<State> | StaticRouteValue): this
   patch<S1 extends object>(path: string, mw1: Middleware<S1>, handler: Handler<State & S1> | StaticRouteValue): this
   patch<S1 extends object, S2 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, handler: Handler<State & S1 & S2> | StaticRouteValue): this
   patch<S1 extends object, S2 extends object, S3 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, handler: Handler<State & S1 & S2 & S3> | StaticRouteValue): this
+  patch<S1 extends object, S2 extends object, S3 extends object, S4 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, handler: Handler<State & S1 & S2 & S3 & S4> | StaticRouteValue): this
+  patch<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, handler: Handler<State & S1 & S2 & S3 & S4 & S5> | StaticRouteValue): this
+  patch<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object, S6 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, mw6: Middleware<S6>, handler: Handler<State & S1 & S2 & S3 & S4 & S5 & S6> | StaticRouteValue): this
+  patch<
+    const Ms extends readonly Middleware<any>[],
+    H extends Handler<State & MergeMiddlewareStates<Ms>> | StaticRouteValue,
+  >(
+    path: string,
+    ...args: [...middlewares: Ms, handler: H]
+  ): this
   patch(path: string, ...args: any[]): this { return this.add(["PATCH"], path, args) }
 
   delete(path: string, handler: Handler<State> | StaticRouteValue): this
   delete<S1 extends object>(path: string, mw1: Middleware<S1>, handler: Handler<State & S1> | StaticRouteValue): this
   delete<S1 extends object, S2 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, handler: Handler<State & S1 & S2> | StaticRouteValue): this
   delete<S1 extends object, S2 extends object, S3 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, handler: Handler<State & S1 & S2 & S3> | StaticRouteValue): this
+  delete<S1 extends object, S2 extends object, S3 extends object, S4 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, handler: Handler<State & S1 & S2 & S3 & S4> | StaticRouteValue): this
+  delete<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, handler: Handler<State & S1 & S2 & S3 & S4 & S5> | StaticRouteValue): this
+  delete<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object, S6 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, mw6: Middleware<S6>, handler: Handler<State & S1 & S2 & S3 & S4 & S5 & S6> | StaticRouteValue): this
+  delete<
+    const Ms extends readonly Middleware<any>[],
+    H extends Handler<State & MergeMiddlewareStates<Ms>> | StaticRouteValue,
+  >(
+    path: string,
+    ...args: [...middlewares: Ms, handler: H]
+  ): this
   delete(path: string, ...args: any[]): this { return this.add(["DELETE"], path, args) }
 
   head(path: string, handler: Handler<State> | StaticRouteValue): this
   head<S1 extends object>(path: string, mw1: Middleware<S1>, handler: Handler<State & S1> | StaticRouteValue): this
   head<S1 extends object, S2 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, handler: Handler<State & S1 & S2> | StaticRouteValue): this
   head<S1 extends object, S2 extends object, S3 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, handler: Handler<State & S1 & S2 & S3> | StaticRouteValue): this
+  head<S1 extends object, S2 extends object, S3 extends object, S4 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, handler: Handler<State & S1 & S2 & S3 & S4> | StaticRouteValue): this
+  head<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, handler: Handler<State & S1 & S2 & S3 & S4 & S5> | StaticRouteValue): this
+  head<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object, S6 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, mw6: Middleware<S6>, handler: Handler<State & S1 & S2 & S3 & S4 & S5 & S6> | StaticRouteValue): this
+  head<
+    const Ms extends readonly Middleware<any>[],
+    H extends Handler<State & MergeMiddlewareStates<Ms>> | StaticRouteValue,
+  >(
+    path: string,
+    ...args: [...middlewares: Ms, handler: H]
+  ): this
   head(path: string, ...args: any[]): this { return this.add(["HEAD"], path, args) }
 
   options(path: string, handler: Handler<State> | StaticRouteValue): this
   options<S1 extends object>(path: string, mw1: Middleware<S1>, handler: Handler<State & S1> | StaticRouteValue): this
   options<S1 extends object, S2 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, handler: Handler<State & S1 & S2> | StaticRouteValue): this
   options<S1 extends object, S2 extends object, S3 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, handler: Handler<State & S1 & S2 & S3> | StaticRouteValue): this
+  options<S1 extends object, S2 extends object, S3 extends object, S4 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, handler: Handler<State & S1 & S2 & S3 & S4> | StaticRouteValue): this
+  options<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, handler: Handler<State & S1 & S2 & S3 & S4 & S5> | StaticRouteValue): this
+  options<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object, S6 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, mw6: Middleware<S6>, handler: Handler<State & S1 & S2 & S3 & S4 & S5 & S6> | StaticRouteValue): this
+  options<
+    const Ms extends readonly Middleware<any>[],
+    H extends Handler<State & MergeMiddlewareStates<Ms>> | StaticRouteValue,
+  >(
+    path: string,
+    ...args: [...middlewares: Ms, handler: H]
+  ): this
   options(path: string, ...args: any[]): this { return this.add(["OPTIONS"], path, args) }
 
   all(path: string, handler: Handler<State> | StaticRouteValue): this
   all<S1 extends object>(path: string, mw1: Middleware<S1>, handler: Handler<State & S1> | StaticRouteValue): this
   all<S1 extends object, S2 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, handler: Handler<State & S1 & S2> | StaticRouteValue): this
   all<S1 extends object, S2 extends object, S3 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, handler: Handler<State & S1 & S2 & S3> | StaticRouteValue): this
+  all<S1 extends object, S2 extends object, S3 extends object, S4 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, handler: Handler<State & S1 & S2 & S3 & S4> | StaticRouteValue): this
+  all<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, handler: Handler<State & S1 & S2 & S3 & S4 & S5> | StaticRouteValue): this
+  all<S1 extends object, S2 extends object, S3 extends object, S4 extends object, S5 extends object, S6 extends object>(path: string, mw1: Middleware<S1>, mw2: Middleware<S2>, mw3: Middleware<S3>, mw4: Middleware<S4>, mw5: Middleware<S5>, mw6: Middleware<S6>, handler: Handler<State & S1 & S2 & S3 & S4 & S5 & S6> | StaticRouteValue): this
+  all<
+    const Ms extends readonly Middleware<any>[],
+    H extends Handler<State & MergeMiddlewareStates<Ms>> | StaticRouteValue,
+  >(
+    path: string,
+    ...args: [...middlewares: Ms, handler: H]
+  ): this
   all(path: string, ...args: any[]): this { return this.add([...ALL_METHODS], path, args) }
 
   onError(handler: ErrorHandler<State>): this {

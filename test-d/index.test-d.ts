@@ -252,6 +252,41 @@ const groupedApp = basePathApp.group("/api", (group) => {
 const subApp = createApp().get("/ping", () => new Response("pong"))
 const mountedApp = groupedApp.route("/sub", subApp).mount("/sub2", subApp)
 const diagnostics: DuplicateRouteDiagnostic[] = mountedApp.diagnostics()
+type _MountedBasePathRoutes = Expect<
+  Equal<keyof RoutesOf<typeof mountedApp>, "/v2/sub/ping" | "/v2/sub2/ping">
+>
+const bakedBasePathApp = createApp({ basePath: "/v1/" }).get(
+  "/users/:id",
+  (ctx) => new Response(ctx.params.id ?? "ok"),
+)
+type _BakedBasePathRoutes = Expect<Equal<keyof RoutesOf<typeof bakedBasePathApp>, "/v1/users/:id">>
+const explicitBasePathApp = createApp<{ count: number }, "/v1">({ basePath: "/v1" }).get(
+  "/explicit",
+  (ctx) => new Response(String(ctx.state.count)),
+)
+type _ExplicitBasePathRoutes = Expect<
+  Equal<keyof RoutesOf<typeof explicitBasePathApp>, "/v1/explicit">
+>
+const normalizedBasePathApp = createApp({ basePath: "//v1//" })
+  .get("/a", () => new Response("a"))
+  .basePath("/v2/")
+  .get("/b", () => new Response("b"))
+  .basePath("/")
+  .get("/root", () => new Response("root"))
+type _BasePathReplacedRoutes = Expect<
+  Equal<keyof RoutesOf<typeof normalizedBasePathApp>, "/v1/a" | "/v2/b" | "/root">
+>
+const groupedBasePathApp = createApp({ basePath: "/v1" }).group("/api", (group) =>
+  group.get("/items/:id", () => new Response("item")),
+)
+type _GroupedBasePathRoutes = Expect<
+  Equal<keyof RoutesOf<typeof groupedBasePathApp>, "/v1/api/items/:id">
+>
+const subBasedApp = createApp({ basePath: "/sub" }).get("/ping", () => new Response("pong"))
+const mountedBasedApp = createApp({ basePath: "/v1" }).mount("/m", subBasedApp)
+type _MountedBasedRoutes = Expect<
+  Equal<keyof RoutesOf<typeof mountedBasedApp>, "/v1/m/sub/ping">
+>
 void routesOptionsApp
 void optionsOnlyApp
 void diagnostics
@@ -549,6 +584,108 @@ app.get(
     return new Response(`${count}:${id}`)
   },
 )
+
+// Route methods accept more than three route-level middleware consistently.
+const routeMw1: Middleware<{ one: string }> = (ctx, next) => next(ctx)
+const routeMw2: Middleware<{ two: number }> = (ctx, next) => next(ctx)
+const routeMw3: Middleware<{ three: boolean }> = (ctx, next) => next(ctx)
+const routeMw4: Middleware<{ four: string }> = (ctx, next) => next(ctx)
+const routeMw5: Middleware<{ five: number }> = (ctx, next) => next(ctx)
+const routeMw6: Middleware<{ six: boolean }> = (ctx, next) => next(ctx)
+const sixMwHandler = (ctx: Context<{
+  one: string
+  two: number
+  three: boolean
+  four: string
+  five: number
+  six: boolean
+}>) => {
+  const one: string = ctx.state.one
+  const two: number = ctx.state.two
+  const three: boolean = ctx.state.three
+  const four: string = ctx.state.four
+  const five: number = ctx.state.five
+  const six: boolean = ctx.state.six
+  void one
+  void two
+  void three
+  void four
+  void five
+  void six
+  return new Response("ok")
+}
+const manyMwApp = createApp()
+  .get("/six-get", routeMw1, routeMw2, routeMw3, routeMw4, routeMw5, routeMw6, sixMwHandler)
+  .post("/six-post", routeMw1, routeMw2, routeMw3, routeMw4, routeMw5, routeMw6, sixMwHandler)
+  .put("/six-put", routeMw1, routeMw2, routeMw3, routeMw4, routeMw5, routeMw6, sixMwHandler)
+  .patch("/six-patch", routeMw1, routeMw2, routeMw3, routeMw4, routeMw5, routeMw6, sixMwHandler)
+  .delete("/six-delete", routeMw1, routeMw2, routeMw3, routeMw4, routeMw5, routeMw6, sixMwHandler)
+  .head("/six-head", routeMw1, routeMw2, routeMw3, routeMw4, routeMw5, routeMw6, sixMwHandler)
+  .options("/six-options", routeMw1, routeMw2, routeMw3, routeMw4, routeMw5, routeMw6, sixMwHandler)
+  .all("/six-all", routeMw1, routeMw2, routeMw3, routeMw4, routeMw5, routeMw6, sixMwHandler)
+type _ManyMwGetState = Expect<
+  Equal<
+    RoutesOf<typeof manyMwApp>["/six-get"]["get"]["state"],
+    { one: string } & { two: number } & { three: boolean } & { four: string } & { five: number } & { six: boolean }
+  >
+>
+type _ManyMwAllState = Expect<
+  Equal<
+    RoutesOf<typeof manyMwApp>["/six-all"]["get"]["state"],
+    { one: string } & { two: number } & { three: boolean } & { four: string } & { five: number } & { six: boolean }
+  >
+>
+type _ManyMwRoutes = Expect<
+  Equal<
+    keyof RoutesOf<typeof manyMwApp>,
+    | "/six-get"
+    | "/six-post"
+    | "/six-put"
+    | "/six-patch"
+    | "/six-delete"
+    | "/six-head"
+    | "/six-options"
+    | "/six-all"
+  >
+>
+
+// Response-schema inference stays last-wins with many route middleware.
+const responseSchemaA: StandardSchemaV1<unknown, { a: string }> = null as unknown as StandardSchemaV1<
+  unknown,
+  { a: string }
+>
+const responseSchemaB: StandardSchemaV1<unknown, { b: number }> = null as unknown as StandardSchemaV1<
+  unknown,
+  { b: number }
+>
+const manyValidateSchema: StandardSchemaV1<unknown, { name: string }> = null as unknown as StandardSchemaV1<
+  unknown,
+  { name: string }
+>
+const manySchemaApp = createApp().post(
+  "/many-schema",
+  validate(manyValidateSchema, { source: "body", responseSchema: responseSchemaA }),
+  validate(manyValidateSchema, { source: "query", stateKey: "query" }),
+  validate(manyValidateSchema, { source: "params", stateKey: "params" }),
+  validate(manyValidateSchema, { source: "headers", stateKey: "headers" }),
+  validate(manyValidateSchema, { source: "cookie", stateKey: "cookies", responseSchema: responseSchemaB }),
+  (ctx) => {
+    const bodyName: string | undefined = ctx.state.body?.name
+    const queryName: string | undefined = ctx.state.query?.name
+    const paramsName: string | undefined = ctx.state.params?.name
+    const headersName: string | undefined = ctx.state.headers?.name
+    const cookiesName: string | undefined = ctx.state.cookies?.name
+    void bodyName
+    void queryName
+    void paramsName
+    void headersName
+    void cookiesName
+    return new Response("ok")
+  },
+)
+type _ManySchemaResponse = Expect<
+  Equal<RoutesOf<typeof manySchemaApp>["/many-schema"]["post"]["response"], typeof responseSchemaB>
+>
 
 // body() and session() widen with their own state shapes.
 const withBody = app.use(body())
@@ -1329,8 +1466,99 @@ wsApp.wsRoute("/authed/:id", wsAuth, {
 })
 
 // The existing global Bun.WebSocketHandler overload remains valid.
-wsApp.ws({ message(_ws, message) { void message } })
-wsApp.websocket({ open() {}, message() {} })
+const globalWsReturn: typeof wsApp = wsApp.ws({ message(_ws, message) { void message } })
+const globalWebsocketReturn: typeof wsApp = wsApp.websocket({ open() {}, message() {} })
+void globalWsReturn
+void globalWebsocketReturn
+
+// Path-scoped WebSocket routes populate the phantom route map without
+// becoming HTTP client methods.
+const wsTenant: Middleware<{ tenant: string }> = (ctx, next) => next(ctx)
+const typedWsApp = createApp<{ user: string }>({ user: "alice" })
+  .wsRoute("/rooms/:room", {
+    data: (ctx) => ({
+      room: ctx.params.room ?? "",
+      user: ctx.state.user,
+    }),
+    open(ws) {
+      const room: string = ws.data.data.room
+      void room
+    },
+  })
+  .ws("/a", {
+    data: { tag: "a" },
+    message(ws, message) {
+      const tag: string = ws.data.data.tag
+      void tag
+      ws.send(message)
+    },
+  })
+  .websocket("/b", {
+    message(ws) {
+      const user: string = ws.data.state.user
+      void user
+    },
+  })
+  .wsRoute("/tenant/:id", wsTenant, {
+    data: (ctx) => ({ id: ctx.params.id ?? "", tenant: ctx.state.tenant }),
+    open(ws) {
+      const id: string = ws.data.data.id
+      const tenant: string = ws.data.data.tenant
+      const user: string = ws.data.state.user
+      void id
+      void tenant
+      void user
+    },
+  })
+  .ws("/deep/:id", wsTenant, wsAuth, {
+    message(ws) {
+      const user: string = ws.data.state.user
+      const tenant: string = ws.data.state.tenant
+      void user
+      void tenant
+    },
+  })
+type _TypedWsRoutes = Expect<
+  Equal<
+    keyof RoutesOf<typeof typedWsApp>,
+    "/rooms/:room" | "/a" | "/b" | "/tenant/:id" | "/deep/:id"
+  >
+>
+type _TypedWsParams = Expect<
+  Equal<RoutesOf<typeof typedWsApp>["/rooms/:room"]["ws"]["pathParams"], { room: string }>
+>
+type _TypedWsState = Expect<
+  Equal<RoutesOf<typeof typedWsApp>["/rooms/:room"]["ws"]["state"], { user: string }>
+>
+type _TypedWsComposedState = Expect<
+  Equal<
+    RoutesOf<typeof typedWsApp>["/tenant/:id"]["ws"]["state"],
+    { user: string } & { tenant: string }
+  >
+>
+type _TypedWsData = Expect<
+  Equal<
+    RoutesOf<typeof typedWsApp>["/rooms/:room"]["ws"]["data"],
+    { room: string; user: string }
+  >
+>
+type _TypedWsHandler = Expect<
+  Equal<
+    RoutesOf<typeof typedWsApp>["/a"]["ws"]["handler"],
+    WsHandlers<{ user: string }, { tag: string }>
+  >
+>
+const wsBasedApp = createApp<{ user: string }>({ user: "alice" })
+  .basePath("/v1")
+  .wsRoute("/rooms/:room", {
+    message(ws) {
+      const user: string = ws.data.state.user
+      void user
+    },
+  })
+type _WsBasedRoute = Expect<
+  Equal<keyof RoutesOf<typeof wsBasedApp>, "/v1/rooms/:room">
+>
 
 // Unknown data/state fields are rejected.
 wsApp.wsRoute("/bad", {

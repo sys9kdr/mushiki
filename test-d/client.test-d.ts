@@ -9,6 +9,7 @@ import {
   validate,
   type Client,
   type ClientError,
+  type ClientMethod,
   type ClientOf,
   type ClientRequestOptions,
   type ClientResponse,
@@ -463,6 +464,48 @@ const definedTyped = defineRoutes((app) =>
 type _DefinedRoutes = Expect<Equal<keyof RoutesOf<typeof definedTyped>, "/defined/:id">>
 const definedClient = createClient<typeof definedTyped>({ baseUrl: "https://api.test" })
 void (await definedClient.get("/defined/:id", { params: { id: "1" } }))
+
+// basePath is baked into route-map keys at the type level.
+const basePathTyped = createApp({ basePath: "/api/" })
+  .get("/users/:id", (ctx) => new Response(ctx.params.id ?? "ok"))
+  .basePath("/v2")
+  .post("/users", () => new Response("created"))
+type _BasePathRoutes = Expect<
+  Equal<keyof RoutesOf<typeof basePathTyped>, "/api/users/:id" | "/v2/users">
+>
+const basePathClient = createClient<typeof basePathTyped>({ baseUrl: "https://api.test" })
+void (await basePathClient.get("/api/users/:id", { params: { id: "1" } }))
+void (await basePathClient.post("/v2/users"))
+// @ts-expect-error app basePath is already part of the route-map key
+basePathClient.get("/users/:id", { params: { id: "1" } })
+
+// Path-scoped WebSocket routes are represented under `ws`, not as HTTP methods.
+const wsTypedApp = createApp<{ user: string }>({ user: "alice" })
+  .wsRoute("/rooms/:room", {
+    data: (ctx) => ({ room: ctx.params.room ?? "" }),
+    open(ws) {
+      const room: string = ws.data.data.room
+      const user: string = ws.data.state.user
+      void room
+      void user
+    },
+  })
+  .ws("/feed", { message() {} })
+type _WsTypedRoutes = Expect<
+  Equal<keyof RoutesOf<typeof wsTypedApp>, "/rooms/:room" | "/feed">
+>
+type _WsTypedParams = Expect<
+  Equal<RoutesOf<typeof wsTypedApp>["/rooms/:room"]["ws"]["pathParams"], { room: string }>
+>
+type _WsTypedData = Expect<
+  Equal<RoutesOf<typeof wsTypedApp>["/rooms/:room"]["ws"]["data"], { room: string }>
+>
+type _NoWsClientMethod = Expect<Equal<"ws" extends ClientMethod ? true : false, false>>
+const wsTypedClient = createClient<typeof wsTypedApp>({ baseUrl: "https://api.test" })
+// @ts-expect-error ws routes are not exposed as HTTP client methods
+wsTypedClient.get("/rooms/:room")
+// @ts-expect-error ws routes are not exposed as HTTP client methods
+wsTypedClient.get("/feed")
 
 // createTestClient(app) infers the app's route map without an explicit type arg.
 const inferredTestClient = createTestClient(appWithRoutes)

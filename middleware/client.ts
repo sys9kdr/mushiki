@@ -113,7 +113,8 @@ type MethodName<M extends ClientMethodInput> = Lowercase<M> extends ClientMethod
  * The `pathParams`, `handler`, `responseBody`, `state`, and `params` fields
  * are phantom metadata populated by `App` route registration (and ignored by
  * the client runtime). Explicit `defineClientRoutes()` maps may also provide
- * a `params` Standard Schema to refine path parameter inputs.
+ * a `params` Standard Schema to refine path parameter inputs. Path-scoped
+ * WebSocket routes use the separate `ws` entry ({@link ClientWsRouteSpec}).
  */
 export type ClientRouteSpec = {
   query?: StandardSchemaV1
@@ -132,9 +133,27 @@ export type ClientRouteSpec = {
   state?: unknown
 }
 
+/**
+ * Per-path metadata for a path-scoped WebSocket route (`wsRoute`/`ws`/
+ * `websocket` with a path). WebSocket routes are not HTTP client methods, so
+ * they live under `ws` instead of widening {@link ClientMethod}.
+ */
+export type ClientWsRouteSpec = {
+  /** Path parameter keys/optionality accumulated from the route path. */
+  pathParams?: object
+  /** Route handler state after route-level middleware composition. */
+  state?: unknown
+  /** The registered WebSocket handlers object type. */
+  handler?: unknown
+  /** Per-connection `ws.data.data` type inferred from the route's `data`. */
+  data?: unknown
+  meta?: RouteOperationMeta | RouteMeta
+}
+
 /** Per-path route entry (methods plus optional path-level metadata). */
 export type ClientPathRoutes = Partial<Record<ClientMethod, ClientRouteSpec>> & {
   meta?: RouteOperationMeta | RouteMeta
+  ws?: ClientWsRouteSpec
 }
 
 /** Explicit route map for `createClient<Routes>()` / `createTestClient<Routes>()`. */

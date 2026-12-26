@@ -105,15 +105,15 @@ describe("mushiki/testing", () => {
     })
   })
 
-  test("supports baseUrl path prefixes matching app basePath", async () => {
+  test("bakes app basePath into route-map paths for client calls", async () => {
     const app = createApp()
       .basePath("/api")
       .get("/users/:id", ({ params }) => Response.json({ id: params.id }))
-    const client = createTestClient(app, { baseUrl: "http://localhost/api" })
-    expect(await client.get("/users/:id", { params: { id: "9" }, parse: "json" })).toEqual({
+    const client = createTestClient(app, { baseUrl: "http://localhost" })
+    expect(await client.get("/api/users/:id", { params: { id: "9" }, parse: "json" })).toEqual({
       id: "9",
     })
-    expect(client.get("/users/:id", { params: { id: "9" } })).toBeInstanceOf(Promise)
+    expect(client.get("/api/users/:id", { params: { id: "9" } })).toBeInstanceOf(Promise)
   })
 
   test("supports typed route maps and the testClient alias", async () => {
