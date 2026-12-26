@@ -2212,6 +2212,9 @@ async function runWithTimeout(
 }
 
 const RESOLVED_SIGNAL = Symbol("mushiki.signal")
+const CLIENT_IP_VALUE = Symbol("mushiki.clientIp")
+const PARAMS_VALUE = Symbol("mushiki.params")
+const STATE_VALUE = Symbol("mushiki.state")
 
 // Own enumerable lazy accessors: reading or spreading a context materializes
 // the value, so `{ ...ctx }` keeps `signal` and `clientIp` (unlike prototype
@@ -2229,6 +2232,7 @@ function setContextSignal(this: RequestContext<any>, value: AbortSignal): void {
 }
 
 function getContextClientIp(this: RequestContext<any>): string | undefined {
+  if (CLIENT_IP_VALUE in this) return (this as any)[CLIENT_IP_VALUE] as string | undefined
   let value: string | undefined
   const server = this.server
   if (server !== undefined) {
@@ -2243,32 +2247,18 @@ function getContextClientIp(this: RequestContext<any>): string | undefined {
       // must not break request handling; clientIp stays undefined.
     }
   }
-  Object.defineProperty(this, "clientIp", {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  })
+  ;(this as any)[CLIENT_IP_VALUE] = value
   return value
 }
 
 function setContextClientIp(this: RequestContext<any>, value: string | undefined): void {
-  Object.defineProperty(this, "clientIp", {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  })
+  ;(this as any)[CLIENT_IP_VALUE] = value
 }
 
 function getContextParams(this: RequestContext<any>): Record<string, string> {
+  if (PARAMS_VALUE in this) return (this as any)[PARAMS_VALUE] as Record<string, string>
   const value: Record<string, string> = {}
-  Object.defineProperty(this, "params", {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  })
+  ;(this as any)[PARAMS_VALUE] = value
   return value
 }
 
@@ -2276,32 +2266,18 @@ function setContextParams(
   this: RequestContext<any>,
   value: Record<string, string>,
 ): void {
-  Object.defineProperty(this, "params", {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  })
+  ;(this as any)[PARAMS_VALUE] = value
 }
 
 function getContextState(this: RequestContext<any>): any {
+  if (STATE_VALUE in this) return (this as any)[STATE_VALUE]
   const value = {}
-  Object.defineProperty(this, "state", {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  })
+  ;(this as any)[STATE_VALUE] = value
   return value
 }
 
 function setContextState(this: RequestContext<any>, value: any): void {
-  Object.defineProperty(this, "state", {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  })
+  ;(this as any)[STATE_VALUE] = value
 }
 
 const CONTEXT_ACCESSORS: PropertyDescriptorMap = {
