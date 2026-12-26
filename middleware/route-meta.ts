@@ -233,24 +233,14 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function canonicalizeResponseMap<T>(
-  responses: Readonly<Record<string, T>> | undefined,
-): Record<string, T> | undefined {
-  if (responses === undefined) return undefined
-  const normalized: Record<string, T> = {}
-  for (const [rawKey, value] of Object.entries(responses)) {
-    const key = canonicalResponseStatusKey(rawKey)
-    if (key === "__proto__") {
-      Object.defineProperty(normalized, key, {
-        value,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      })
-    } else {
-      normalized[key] = value
-    }
-  }
-  return normalized
+  responses: Readonly<Record<string, T>>,
+): Record<string, T> {
+  return Object.fromEntries(
+    Object.entries(responses).map(([key, value]) => [
+      canonicalResponseStatusKey(key),
+      value,
+    ]),
+  )
 }
 
 function mergeResponseMaps<T>(
@@ -258,26 +248,7 @@ function mergeResponseMaps<T>(
   patch: Readonly<Record<string, T>> | undefined,
 ): Record<string, T> | undefined {
   if (base === undefined && patch === undefined) return undefined
-  const merged: Record<string, T> = {}
-  for (const source of [base, patch]) {
-    if (source === undefined) continue
-    for (const [rawKey, value] of Object.entries(source)) {
-      const key = canonicalResponseStatusKey(rawKey)
-      if (key === "__proto__") {
-        Object.defineProperty(merged, key, {
-          value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        })
-      } else {
-        // Later entries (and the patch) win deterministically for keys that
-        // differ only by status-class/default case.
-        merged[key] = value
-      }
-    }
-  }
-  return merged
+  return canonicalizeResponseMap({ ...base, ...patch })
 }
 
 function cloneOperationMeta(operation: RouteOperationMeta): RouteOperationMeta {
@@ -358,7 +329,7 @@ export function mergeRouteMeta(
  */
 export function setRouteMeta(app: object, path: string, meta: RouteMeta): void {
   if (typeof path !== "string" || !path.startsWith("/")) {
-    throw new TypeError(`route meta path must start with "/": ${JSON.stringify(path)}`)
+    throw new TypeError(`route meta path must start with "/"`)
   }
   if (!isPlainObject(meta)) {
     throw new TypeError("route meta must be an object")
@@ -386,12 +357,17 @@ export function resolveOperationMeta(
 ): RouteOperationMeta | undefined {
   if (!meta) return undefined
   const { operations, ...base } = meta
-  if (base.responses !== undefined) {
-    base.responses = canonicalizeResponseMap(base.responses)
-  }
   const operation = operations?.[method as Method]
   if (!operation) return base
-  return mergeOperationMeta(base, operation)
+  const merged: RouteOperationMeta = { ...base, ...operation }
+  if (base.responses || operation.responses) {
+    merged.responses = { ...base.responses, ...operation.responses }
+  }
+  if (base.extensions || operation.extensions) {
+    merged.extensions = { ...base.extensions, ...operation.extensions }
+  }
+  if (operation.tags) merged.tags = [...operation.tags]
+  return merged
 }
 
 function routeShape(path: string): string {
@@ -523,7 +499,7 @@ export function inspectRoutes(options: InspectRoutesOptions): RouteInspection[] 
         pushDiagnostic(
           inspection,
           "duplicate_route",
-          `Duplicate route ${duplicates.join(", ")} ${inspection.path}; the later registration wins`,
+          `duplicate route ${duplicates.join(",")} ${inspection.path}`,
           { methods: duplicates },
         )
       }
@@ -536,7 +512,7 @@ export function inspectRoutes(options: InspectRoutesOptions): RouteInspection[] 
         pushDiagnostic(
           inspection,
           "ambiguous_route",
-          `Route ${inspection.path} shares its matching shape with ${relatedPath}`,
+          `ambiguous route ${inspection.path} ~ ${relatedPath}`,
           { relatedPath },
         )
       }
@@ -549,7 +525,7 @@ export function inspectRoutes(options: InspectRoutesOptions): RouteInspection[] 
       pushDiagnostic(
         inspection,
         "duplicate_operation_id",
-        `operationId "${operationId}" is used by multiple operations`,
+        `duplicate operationId "${operationId}"`,
         {
           methods: entries
             .filter((entry) => entry.inspection === inspection)

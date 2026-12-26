@@ -43,17 +43,14 @@ export type McpToolsOptions = {
 }
 
 function sanitizeToolName(value: string): string {
-  let name = value.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "")
-  if (name === "") name = "tool"
-  if (/^[0-9]/.test(name)) name = `_${name}`
-  return name
+  const name = value.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "")
+  return (name || "tool").replace(/^[0-9]/, "_$&")
 }
 
 function normalizeInputSchema(schema: JsonSchema): McpTool["inputSchema"] {
-  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) {
-    return { type: "object" }
-  }
-  return schema as McpTool["inputSchema"]
+  return schema && typeof schema === "object" && !Array.isArray(schema)
+    ? (schema as McpTool["inputSchema"])
+    : { type: "object" }
 }
 
 function uniqueToolName(name: string, seen: Set<string>): string {
@@ -68,6 +65,20 @@ function uniqueToolName(name: string, seen: Set<string>): string {
   return unique
 }
 
+function mergeProperties(
+  target: Record<string, JsonSchema>,
+  required: Set<string>,
+  schema: JsonSchema,
+): number {
+  const extracted = schemaProperties(schema)
+  const names = Object.keys(extracted.properties)
+  for (const name of names) {
+    target[name] = extracted.properties[name]!
+    if (extracted.required.includes(name)) required.add(name)
+  }
+  return names.length
+}
+
 function buildInputSchema(
   inspection: RouteInspection,
   meta: RouteOperationMeta | undefined,
@@ -76,11 +87,10 @@ function buildInputSchema(
   const required = new Set<string>()
   const validations = inspection.validations
 
-  const pathParams = pathParamNames(inspection.path)
   const paramProperties = mergeValidationProperties(
     validations.filter((validation) => validation.source === "params"),
   )
-  for (const name of pathParams) {
+  for (const name of pathParamNames(inspection.path)) {
     properties[name] = paramProperties.properties[name] ?? { type: "string" }
     required.add(name)
   }
@@ -89,41 +99,25 @@ function buildInputSchema(
     for (const validation of validations) {
       if (validation.source !== source) continue
       const schema = validation.jsonSchema ?? FALLBACK_OBJECT_SCHEMA
-      const extracted = schemaProperties(schema)
-      const names = Object.keys(extracted.properties)
-      if (names.length === 0) {
+      if (mergeProperties(properties, required, schema) === 0) {
         properties[source] = schema
-        continue
-      }
-      for (const name of names) {
-        properties[name] = extracted.properties[name]!
-        if (extracted.required.includes(name)) required.add(name)
       }
     }
   }
 
   const body = resolveRequestBody(meta, validations)
-  if (body !== undefined) {
-    const extracted = schemaProperties(body.schema)
-    const names = Object.keys(extracted.properties)
-    if (names.length > 0) {
-      for (const name of names) {
-        properties[name] = extracted.properties[name]!
-        if (extracted.required.includes(name)) required.add(name)
-      }
-    } else {
-      properties.body = body.schema
-      required.add("body")
-    }
+  if (body !== undefined && mergeProperties(properties, required, body.schema) === 0) {
+    properties.body = body.schema
+    required.add("body")
   }
 
   const inputSchema: McpTool["inputSchema"] = { type: "object" }
-  if (Object.keys(properties).length > 0) inputSchema.properties = properties
-  if (required.size > 0) inputSchema.required = [...required]
+  if (Object.keys(properties).length) inputSchema.properties = properties
+  if (required.size) inputSchema.required = [...required]
   return inputSchema
 }
 
-function pickSuccessKeyFromKeys(keys: Iterable<string>): string | undefined {
+function pickSuccessKey(keys: Iterable<string>): string | undefined {
   let cls: string | undefined
   let other: string | undefined
   let def: string | undefined
@@ -136,14 +130,10 @@ function pickSuccessKeyFromKeys(keys: Iterable<string>): string | undefined {
   return cls ?? other ?? def
 }
 
-function pickSuccessKey(responses: Record<string, unknown>): string | undefined {
-  return pickSuccessKeyFromKeys(Object.keys(responses))
-}
-
 function responseSchemaOf(value: unknown): JsonSchema | undefined {
   if (
+    value &&
     typeof value === "object" &&
-    value !== null &&
     ("schema" in value || "description" in value || "headers" in value)
   ) {
     value = (value as { schema?: unknown }).schema
@@ -156,15 +146,13 @@ function resolveOutputSchema(
   meta: RouteOperationMeta | undefined,
 ): JsonSchema | undefined {
   const explicit = meta?.responses
-  if (explicit) {
-    const key = pickSuccessKey(explicit)
-    if (key) {
-      const schema = responseSchemaOf(explicit[key])
-      if (schema !== undefined) return schema
-    }
+  const key = explicit && pickSuccessKey(Object.keys(explicit))
+  if (key) {
+    const schema = responseSchemaOf(explicit![key])
+    if (schema !== undefined) return schema
   }
   const derived = collectResponseValidationSchemas(inspection.responseValidations)
-  const derivedKey = pickSuccessKeyFromKeys(derived.keys())
+  const derivedKey = pickSuccessKey(derived.keys())
   if (derivedKey !== undefined) {
     const entry = derived.get(derivedKey)!
     return entry.jsonSchema ?? toJsonSchema(entry.schema, {})

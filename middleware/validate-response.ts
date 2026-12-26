@@ -78,14 +78,7 @@ const DEFAULT_MAX_SIZE = 1024 * 1024
 const EMPTY_BYTES = new Uint8Array(0)
 const UTF8 = new TextEncoder()
 const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true })
-const STATUS_KEYS = new Set([
-  "1xx",
-  "2xx",
-  "3xx",
-  "4xx",
-  "5xx",
-  "default",
-])
+const STATUS_KEY_RE = /^(?:[1-5]xx|default)$/
 const STALE_BODY_HEADERS = [
   "etag",
   "content-digest",
@@ -120,19 +113,19 @@ export function validateResponse(
   options: ValidateResponseOptions = {},
 ): Middleware {
   if (options === null || typeof options !== "object" || Array.isArray(options)) {
-    throw new TypeError("validateResponse options must be an object")
+    throw new TypeError("options must be an object")
   }
   const maxSize = options.maxSize ?? DEFAULT_MAX_SIZE
   if (typeof maxSize !== "number" || Number.isNaN(maxSize) || maxSize < 0) {
-    throw new TypeError("validateResponse maxSize must be a non-negative number")
+    throw new TypeError("maxSize must be non-negative")
   }
   const parse = options.parse ?? "auto"
   if (parse !== "auto" && parse !== "json" && parse !== "text") {
-    throw new TypeError('validateResponse parse must be "auto", "json", or "text"')
+    throw new TypeError("bad parse mode")
   }
   const onError = options.onError
   if (onError !== undefined && typeof onError !== "function") {
-    throw new TypeError("validateResponse onError must be a function")
+    throw new TypeError("onError must be a function")
   }
 
   const { lookup, responses } = normalizeSchemas(schemaOrMap)
@@ -171,9 +164,7 @@ function normalizeSchemas(
   schemaOrMap: StandardSchemaV1 | ResponseValidationMap,
 ): NormalizedSchemas {
   if (schemaOrMap === null || typeof schemaOrMap !== "object" || Array.isArray(schemaOrMap)) {
-    throw new TypeError(
-      "validateResponse schema must be a Standard Schema V1 schema or a status map",
-    )
+    throw new TypeError("schema must be a Standard Schema or status map")
   }
   if ("~standard" in schemaOrMap) {
     assertStandardSchema(schemaOrMap, "validateResponse schema")
@@ -186,50 +177,31 @@ function normalizeSchemas(
   }
   const entries = Object.entries(schemaOrMap)
   if (entries.length === 0) {
-    throw new TypeError("validateResponse status map must not be empty")
-  }
-  const normalized = new Map<string, StandardSchemaV1>()
-  for (const [rawKey, schema] of entries) {
-    assertStandardSchema(schema, `validateResponse schema for ${JSON.stringify(rawKey)}`)
-    const key = normalizeResponseStatusKey(rawKey, "validateResponse")
-    if (normalized.has(key)) {
-      throw new TypeError(`validateResponse has duplicate status key ${JSON.stringify(rawKey)}`)
-    }
-    normalized.set(key, schema)
+    throw new TypeError("status map must not be empty")
   }
   const responses: Record<string, StandardSchemaV1> = {}
-  for (const [key, schema] of normalized) responses[key] = schema
+  for (const [rawKey, schema] of entries) {
+    assertStandardSchema(schema, "validateResponse schema")
+    const key = normalizeResponseStatusKey(rawKey)
+    if (Object.hasOwn(responses, key)) {
+      throw new TypeError(`validateResponse duplicate status key ${rawKey}`)
+    }
+    responses[key] = schema
+  }
   return {
     lookup: (status) =>
-      normalized.get(String(status)) ??
-      normalized.get(`${Math.floor(status / 100)}xx`) ??
-      normalized.get("default"),
+      responses[String(status)] ??
+      responses[`${Math.floor(status / 100)}xx`] ??
+      responses.default,
     responses,
   }
 }
 
-function normalizeResponseStatusKey(rawKey: string, who: string): string {
+function normalizeResponseStatusKey(rawKey: string): string {
   if (/^[1-5][0-9]{2}$/.test(rawKey)) return rawKey
   const key = rawKey.toLowerCase()
-  if (STATUS_KEYS.has(key)) return key
-  throw new TypeError(
-    `${who} status key must be a 3-digit status code, status class, or "default" (got ${JSON.stringify(rawKey)})`,
-  )
-}
-
-function isResponseStatusKey(rawKey: string): boolean {
-  return /^[1-5][0-9]{2}$/.test(rawKey) || STATUS_KEYS.has(rawKey.toLowerCase())
-}
-
-function looksLikeJsonSchemaStatusMap(value: Record<string, unknown>): boolean {
-  const keys = Object.keys(value)
-  if (keys.length === 0) return false
-  for (const key of keys) {
-    if (isResponseStatusKey(key)) continue
-    if (/^[0-9]{3}$/.test(key) || /^[0-9]xx$/i.test(key)) continue
-    return false
-  }
-  return true
+  if (STATUS_KEY_RE.test(key)) return key
+  throw new TypeError(`invalid status key ${rawKey}`)
 }
 
 function assertJsonSchema(
@@ -238,7 +210,7 @@ function assertJsonSchema(
 ): asserts value is JsonSchema {
   if (typeof value === "boolean") return
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError(`${who} must be a JSON Schema object or boolean`)
+    throw new TypeError(`${who} must be a JSON Schema or boolean`)
   }
 }
 
@@ -246,9 +218,7 @@ function mapAllResponseStatuses(
   responses: Readonly<Record<string, StandardSchemaV1>>,
   schema: JsonSchema,
 ): Record<string, JsonSchema> {
-  const mapped: Record<string, JsonSchema> = {}
-  for (const key of Object.keys(responses)) mapped[key] = schema
-  return mapped
+  return Object.fromEntries(Object.keys(responses).map((key) => [key, schema]))
 }
 
 function normalizeJsonSchemas(
@@ -256,40 +226,27 @@ function normalizeJsonSchemas(
   responses: Readonly<Record<string, StandardSchemaV1>>,
 ): Readonly<Record<string, JsonSchema>> | undefined {
   if (option === undefined) return undefined
-  if (typeof option === "boolean") {
-    return mapAllResponseStatuses(responses, option)
-  }
+  if (typeof option === "boolean") return mapAllResponseStatuses(responses, option)
   if (option === null || typeof option !== "object" || Array.isArray(option)) {
-    throw new TypeError(
-      "validateResponse jsonSchema must be a JSON Schema object/boolean or status map",
-    )
+    throw new TypeError("jsonSchema must be a JSON Schema or status map")
   }
   const record = option as Record<string, unknown>
-  if (!looksLikeJsonSchemaStatusMap(record)) {
-    assertJsonSchema(record, "validateResponse jsonSchema")
+  const entries = Object.entries(record)
+  if (
+    !entries.length ||
+    !entries.every(([key]) => /^(?:[0-9]{3}|[0-9]xx|default)$/i.test(key))
+  ) {
+    assertJsonSchema(record, "jsonSchema")
     return mapAllResponseStatuses(responses, record as JsonSchema)
   }
-  const normalized = new Map<string, JsonSchema>()
-  for (const [rawKey, rawSchema] of Object.entries(record)) {
-    const key = normalizeResponseStatusKey(rawKey, "validateResponse jsonSchema")
-    if (normalized.has(key)) {
-      throw new TypeError(
-        `validateResponse jsonSchema has duplicate status key ${JSON.stringify(rawKey)}`,
-      )
-    }
-    assertJsonSchema(
-      rawSchema,
-      `validateResponse jsonSchema for ${JSON.stringify(rawKey)}`,
-    )
-    if (!Object.hasOwn(responses, key)) {
-      throw new TypeError(
-        `validateResponse jsonSchema status key ${JSON.stringify(rawKey)} does not match a runtime response status`,
-      )
-    }
-    normalized.set(key, rawSchema)
-  }
   const jsonSchema: Record<string, JsonSchema> = {}
-  for (const [key, schema] of normalized) jsonSchema[key] = schema
+  for (const [rawKey, rawSchema] of entries) {
+    const key = normalizeResponseStatusKey(rawKey)
+    if (Object.hasOwn(jsonSchema, key)) throw new TypeError(`duplicate jsonSchema key ${rawKey}`)
+    assertJsonSchema(rawSchema, `jsonSchema for ${rawKey}`)
+    if (!Object.hasOwn(responses, key)) throw new TypeError(`unknown jsonSchema key ${rawKey}`)
+    jsonSchema[key] = rawSchema
+  }
   return jsonSchema
 }
 
@@ -307,7 +264,7 @@ function assertStandardSchema(
     (standard as { version?: unknown }).version !== 1 ||
     typeof (standard as { validate?: unknown }).validate !== "function"
   ) {
-    throw new TypeError(`${who} must be a Standard Schema V1 schema`)
+    throw new TypeError(`${who} must be a Standard Schema`)
   }
 }
 

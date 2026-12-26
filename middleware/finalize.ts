@@ -44,14 +44,14 @@ export function runFinalizers(
               return runFrom(index)
             }
             return finalizeFailure(
-              new TypeError("finalize handler must return a Response or undefined"),
+              new TypeError("finalize handler must return Response"),
             )
           },
           (error) => finalizeFailure(error),
         )
       }
       return finalizeFailure(
-        new TypeError("finalize handler must return a Response or undefined"),
+        new TypeError("finalize handler must return Response"),
       )
     }
     return current

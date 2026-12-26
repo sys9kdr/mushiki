@@ -557,11 +557,11 @@ function staticTerminal<State>(value: StaticRouteValue): Next<State> {
   }
   if (isDirRoute(value)) {
     throw new Error(
-      "Static directory routes with middleware/finalize require the full mushiki entry; use mushiki/static-dir or a function handler with mushiki/tiny",
+      "Static directory routes with middleware/finalize require the full mushiki entry",
     )
   }
   throw new Error(
-    "Static HTMLBundle routes cannot have middleware or finalize; use a function handler instead",
+    "Static HTMLBundle routes cannot have middleware or finalize",
   )
 }
 

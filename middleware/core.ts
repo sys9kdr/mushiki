@@ -153,7 +153,7 @@ export function resolveInitialState<State>(initialState?: InitialState<State>): 
       structuredClone(initialState)
     } catch (error) {
       throw new TypeError(
-        "initialState with nested values must be structured-cloneable; pass a factory instead",
+        "initialState must be structured-cloneable",
         { cause: error },
       )
     }
@@ -556,7 +556,7 @@ export function scopeAlwaysMatchesRoute(scope: string, routePath: string): boole
 
 export function normalizeScope(scope: string): string {
   if (!scope.startsWith("/")) {
-    throw new TypeError(`middleware scope must start with "/": ${JSON.stringify(scope)}`)
+    throw new TypeError(`middleware scope must start with "/"`)
   }
   // "/api/*" and "/api/" both mean the "/api" subtree; "///" means root.
   let normalized = scope.replace(/\/{2,}/g, "/").replace(/\/\*$/, "")
@@ -619,7 +619,7 @@ export function staticResponseBody(snapshot: Response): Uint8Array | Blob {
     const blob = Bun.peek(snapshot.clone().blob())
     if (!(blob instanceof Blob)) {
       throw new Error(
-        "Static Response routes with streaming bodies cannot be wrapped by middleware/finalize; use a function handler instead",
+        "Static Response routes with streaming bodies cannot be wrapped by middleware/finalize",
       )
     }
     const buffer = Bun.peek(blob.arrayBuffer())

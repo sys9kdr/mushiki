@@ -1,4 +1,3 @@
-import { canonicalResponseStatusKey } from "./route-meta.ts"
 import type {
   JsonSchema,
   RouteOperationMeta,
@@ -16,7 +15,6 @@ export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
   return (
     value !== null &&
     typeof value === "object" &&
-    "~standard" in value &&
     typeof (value as StandardSchemaV1)["~standard"]?.validate === "function"
   )
 }
@@ -32,9 +30,9 @@ export function toJsonSchema(
   value: StandardSchemaV1 | JsonSchema | undefined,
   fallback: JsonSchema,
 ): JsonSchema {
-  if (value === undefined) return fallback
-  if (isStandardSchema(value)) return fallback
-  return isJsonSchema(value) ? value : fallback
+  return value === undefined || isStandardSchema(value) || !isJsonSchema(value)
+    ? fallback
+    : value
 }
 
 export type SchemaProperties = {
@@ -43,20 +41,19 @@ export type SchemaProperties = {
 }
 
 export function schemaProperties(schema: JsonSchema): SchemaProperties {
-  if (typeof schema === "boolean" || schema === null || typeof schema !== "object") {
-    return { properties: {}, required: [] }
-  }
   const properties: Record<string, JsonSchema> = {}
-  const rawProperties = schema.properties
-  if (rawProperties !== null && typeof rawProperties === "object" && !Array.isArray(rawProperties)) {
-    for (const [name, value] of Object.entries(rawProperties)) {
-      if (isJsonSchema(value)) properties[name] = value
-    }
-  }
   const required: string[] = []
-  if (Array.isArray(schema.required)) {
-    for (const name of schema.required) {
-      if (typeof name === "string" && !required.includes(name)) required.push(name)
+  if (typeof schema === "object" && schema !== null) {
+    const raw = schema.properties
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [name, value] of Object.entries(raw)) {
+        if (isJsonSchema(value)) properties[name] = value
+      }
+    }
+    if (Array.isArray(schema.required)) {
+      for (const name of schema.required) {
+        if (typeof name === "string" && !required.includes(name)) required.push(name)
+      }
     }
   }
   return { properties, required }
@@ -67,12 +64,10 @@ export function pathParamNames(path: string): string[] {
   const segments = path.split("/")
   for (let i = 0; i < segments.length; i++) {
     const segment = segments[i]!
-    if (segment.startsWith(":") && segment.length > 1) {
-      const name = segment.slice(1)
-      if (!names.includes(name)) names.push(name)
-    } else if (segment === "*" && i === segments.length - 1) {
-      if (!names.includes("wildcard")) names.push("wildcard")
-    }
+    let name: string | undefined
+    if (segment.startsWith(":") && segment.length > 1) name = segment.slice(1)
+    else if (segment === "*" && i === segments.length - 1) name = "wildcard"
+    if (name !== undefined && !names.includes(name)) names.push(name)
   }
   return names
 }
@@ -147,50 +142,40 @@ export function mergeValidationProperties(
   return { properties, required }
 }
 
+const JSON_SCHEMA_KEYWORDS = new Set([
+  "type", "properties", "items", "prefixItems", "anyOf", "oneOf", "allOf",
+  "not", "enum", "const", "$ref", "$defs", "additionalProperties",
+])
+
 function hasJsonSchemaKeyword(value: Record<string, unknown>): boolean {
-  for (const key of [
-    "type",
-    "properties",
-    "items",
-    "prefixItems",
-    "anyOf",
-    "oneOf",
-    "allOf",
-    "not",
-    "enum",
-    "const",
-    "$ref",
-    "$defs",
-    "additionalProperties",
-  ]) {
-    if (key in value) return true
-  }
+  for (const key in value) if (JSON_SCHEMA_KEYWORDS.has(key)) return true
   return false
 }
 
 export function isRequestBodyMeta(value: unknown): value is RouteRequestBodyMeta {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false
-  if (isStandardSchema(value)) return false
+  if (!isJsonSchema(value) || typeof value !== "object" || isStandardSchema(value)) {
+    return false
+  }
   const record = value as Record<string, unknown>
   if ("schema" in record || "contentType" in record) return true
-  if (typeof record.required === "boolean" && !hasJsonSchemaKeyword(record)) return true
-  if (
-    typeof record.description === "string" &&
-    !hasJsonSchemaKeyword(record) &&
-    Object.keys(record).length === 1
-  ) {
-    return true
-  }
-  return false
+  if (hasJsonSchemaKeyword(record)) return false
+  return (
+    typeof record.required === "boolean" ||
+    (typeof record.description === "string" && Object.keys(record).length === 1)
+  )
 }
 
 export function isResponseMeta(value: unknown): value is RouteResponseMeta {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false
-  if (isStandardSchema(value)) return false
+  if (!isJsonSchema(value) || typeof value !== "object" || isStandardSchema(value)) {
+    return false
+  }
   const record = value as Record<string, unknown>
-  if ("schema" in record || "content" in record || "headers" in record) return true
-  if (typeof record.description === "string" && !hasJsonSchemaKeyword(record)) return true
-  return false
+  return (
+    "schema" in record ||
+    "content" in record ||
+    "headers" in record ||
+    (typeof record.description === "string" && !hasJsonSchemaKeyword(record))
+  )
 }
 
 export type ResolvedRequestBody = {
@@ -290,26 +275,14 @@ export function resolveResponseSchema(
 
 /** Canonical OpenAPI response key: exact status, `1XX`-`5XX`, or `default`. */
 export function openApiResponseStatusKey(status: string): string {
-  return canonicalResponseStatusKey(status)
+  const lower = status.toLowerCase()
+  return lower === "default" ? lower : /^[1-5]xx$/.test(lower) ? lower.toUpperCase() : status
 }
 
 export type ResponseValidationSchemaEntry = {
   schema: StandardSchemaV1
   jsonSchema?: JsonSchema
   parse: RouteResponseValidation["parse"]
-}
-
-function responseJsonSchemaFor(
-  map: Readonly<Record<string, JsonSchema>> | undefined,
-  status: string,
-): JsonSchema | undefined {
-  if (map === undefined) return undefined
-  if (Object.hasOwn(map, status)) return map[status]
-  const lower = status.toLowerCase()
-  if (Object.hasOwn(map, lower)) return map[lower]
-  const canonical = openApiResponseStatusKey(status)
-  if (Object.hasOwn(map, canonical)) return map[canonical]
-  return undefined
 }
 
 /**
@@ -322,13 +295,13 @@ export function collectResponseValidationSchemas(
   const derived = new Map<string, ResponseValidationSchemaEntry>()
   for (const validation of validations) {
     for (const [status, schema] of Object.entries(validation.responses)) {
-      const entry: ResponseValidationSchemaEntry = {
-        schema,
-        parse: validation.parse,
-      }
-      const jsonSchema = responseJsonSchemaFor(validation.jsonSchema, status)
-      if (jsonSchema !== undefined) entry.jsonSchema = jsonSchema
-      derived.set(openApiResponseStatusKey(status), entry)
+      const jsonSchema = validation.jsonSchema?.[status]
+      derived.set(
+        openApiResponseStatusKey(status),
+        jsonSchema === undefined
+          ? { schema, parse: validation.parse }
+          : { schema, jsonSchema, parse: validation.parse },
+      )
     }
   }
   return derived

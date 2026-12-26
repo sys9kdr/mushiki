@@ -74,33 +74,23 @@ type PluginMetadata = {
 export function createDefinedPlugin<AppT, Id extends string, R = void>(
   definition: GenericPluginDefinition<AppT, Id, R>,
 ): GenericIdentifiedPlugin<AppT, Id, R> {
-  if (
-    definition === null ||
-    typeof definition !== "object" ||
-    Array.isArray(definition)
-  ) {
-    throw new TypeError("definePlugin requires a plugin definition object")
+  if (!definition || typeof definition !== "object" || Array.isArray(definition)) {
+    throw new TypeError("definePlugin requires a definition object")
   }
   const { id, version, dependsOn, fn } = definition
-  if (typeof id !== "string" || id.length === 0) {
-    throw new TypeError("plugin id must be a non-empty string")
+  if (typeof id !== "string" || !id) {
+    throw new TypeError("id must be a non-empty string")
   }
-  if (version !== undefined && (typeof version !== "string" || version.length === 0)) {
-    throw new TypeError("plugin version must be a non-empty string when provided")
+  if (version !== undefined && (typeof version !== "string" || !version)) {
+    throw new TypeError("version must be a non-empty string")
   }
   if (dependsOn !== undefined) {
-    if (!Array.isArray(dependsOn)) {
-      throw new TypeError("plugin dependsOn must be an array of plugin ids")
-    }
-    for (const dependency of dependsOn) {
-      if (typeof dependency !== "string" || dependency.length === 0) {
-        throw new TypeError("plugin dependsOn entries must be non-empty strings")
-      }
+    if (!Array.isArray(dependsOn)) throw new TypeError("dependsOn must be an array")
+    if (dependsOn.some((dependency) => typeof dependency !== "string" || !dependency)) {
+      throw new TypeError("dependsOn entries must be non-empty strings")
     }
   }
-  if (typeof fn !== "function") {
-    throw new TypeError("plugin fn must be a function")
-  }
+  if (typeof fn !== "function") throw new TypeError("fn must be a function")
 
   const dependencies = Object.freeze(dependsOn ? dependsOn.slice() : [])
   const label = version === undefined ? id : `${id}@${version}`
@@ -150,25 +140,17 @@ export class PluginRegistry {
       duplicatePlugins !== "skip" &&
       duplicatePlugins !== "error"
     ) {
-      throw new TypeError(
-        `duplicatePlugins must be "skip" or "error" (got ${JSON.stringify(duplicatePlugins)})`,
-      )
+      throw new TypeError('duplicatePlugins must be "skip" or "error"')
     }
     const mode = duplicatePlugins ?? "skip"
     const registered = new Map<string, PluginMetadata>()
     const active: string[] = []
     const invoke = (app: unknown, plugin: (app: any) => unknown) => {
       const result = plugin(app)
-      if (isThenable(result)) {
-        throw new TypeError(
-          "plugins must be synchronous (async registrations race toBun())",
-        )
-      }
+      if (isThenable(result)) throw new TypeError("plugins must be synchronous")
     }
     this.run = (app, plugin) => {
-      if (typeof plugin !== "function") {
-        throw new TypeError(`plugin must be a function (got ${typeof plugin})`)
-      }
+      if (typeof plugin !== "function") throw new TypeError("plugin must be a function")
       const meta = getPluginMetadata(plugin)
       if (!meta) {
         invoke(app, plugin)
