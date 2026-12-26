@@ -251,6 +251,50 @@ describe("body sync fast path vs streaming parity", () => {
     const mbAsyncOk = await runBody("async", { limit: 8 }, "text/plain", multibyte)
     expect(mbSyncOk.response.status).toBe(200)
     expect(mbAsyncOk.response.status).toBe(200)
+
+    // A lying small Content-Length must not bypass multibyte UTF-8 byte limits.
+    const lyingMultibyte = "ééé" // 6 bytes, 3 UTF-16 code units
+    for (const [limit, expectedStatus] of [
+      [5, 413],
+      [6, 200],
+      [7, 200],
+    ] as const) {
+      const syncLying = await runBody(
+        "sync",
+        { limit },
+        "text/plain",
+        lyingMultibyte,
+        { "content-length": "4" },
+      )
+      const asyncLying = await runBody("async", { limit }, "text/plain", lyingMultibyte)
+      expect(syncLying.response.status).toBe(expectedStatus)
+      expect(asyncLying.response.status).toBe(expectedStatus)
+      expect(syncLying.nextCalls).toBe(expectedStatus === 200 ? 1 : 0)
+      expect(asyncLying.nextCalls).toBe(expectedStatus === 200 ? 1 : 0)
+      expect(await asyncLying.response.text()).toBe(await syncLying.response.text())
+    }
+
+    // Cache reuse re-enforces the decoded UTF-8 byte size, not UTF-16 units.
+    for (const mode of ["sync", "async"] as const) {
+      const reused = await runApp(
+        mode,
+        [{ limit: 6 }, { limit: 5 }],
+        "text/plain",
+        lyingMultibyte,
+        { "content-length": "4" },
+      )
+      expect(reused.status).toBe(413)
+      expect(reused.hits).toBe(0)
+      const accepted = await runApp(
+        mode,
+        [{ limit: 6 }, { limit: 6 }],
+        "text/plain",
+        lyingMultibyte,
+        { "content-length": "4" },
+      )
+      expect(accepted.status).toBe(200)
+      expect(accepted.hits).toBe(1)
+    }
   })
 
   test("raw and verify results agree across sync and streaming paths", async () => {

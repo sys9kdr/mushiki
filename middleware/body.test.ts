@@ -778,3 +778,137 @@ describe("body known-length fast path", () => {
     expect(ctx.state.body).toEqual({ a: 1 })
   })
 })
+
+describe("body UTF-8 byte-length fast path", () => {
+  function invoke(options: Parameters<typeof body>[0], req: Request) {
+    let calls = 0
+    const state: Record<string, any> = {}
+    const ctx: any = { req, params: {}, state }
+    const result = body(options)(ctx, () => {
+      calls++
+      return new Response("ok")
+    })
+    return { result, state, calls }
+  }
+
+  function makeTextRequest(text: string, contentLength: string) {
+    return new Request("http://localhost/echo", {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        "content-length": contentLength,
+      },
+      body: text,
+    })
+  }
+
+  test("enforces multibyte limits at, below, and above byte length", async () => {
+    const cases = [
+      { text: "ééé", bytes: 6, limit: 5, status: 413 },
+      { text: "ééé", bytes: 6, limit: 6, status: 200 },
+      { text: "ééé", bytes: 6, limit: 7, status: 200 },
+      { text: "😀", bytes: 4, limit: 3, status: 413 },
+      { text: "😀", bytes: 4, limit: 4, status: 200 },
+      { text: "😀", bytes: 4, limit: 5, status: 200 },
+      { text: "aé", bytes: 3, limit: 2, status: 413 },
+      { text: "aé", bytes: 3, limit: 3, status: 200 },
+    ]
+    for (const item of cases) {
+      // A lying small Content-Length keeps the request on the text fast path
+      // while its declared size stays under the limit.
+      const req = makeTextRequest(item.text, "1")
+      expect(new TextEncoder().encode(item.text).byteLength).toBe(item.bytes)
+      const { result, state, calls } = invoke({ limit: item.limit }, req)
+      expect(result instanceof Response).toBe(true)
+      const res = result as Response
+      expect(res.status).toBe(item.status)
+      if (item.status === 200) {
+        expect(calls).toBe(1)
+        expect(state.body).toBe(item.text)
+      } else {
+        expect(calls).toBe(0)
+        expect(state.body).toBeUndefined()
+        expect(await res.json()).toEqual({
+          error: { code: "payload_too_large", message: "Request body too large" },
+        })
+      }
+    }
+  })
+
+  test("rejects a multibyte body with lying Content-Length instead of accepting it", () => {
+    const req = makeTextRequest("ééé", "4")
+    const { result, state, calls } = invoke({ limit: 5 }, req)
+    expect(result instanceof Response).toBe(true)
+    expect((result as Response).status).toBe(413)
+    expect(calls).toBe(0)
+    expect(state.body).toBeUndefined()
+
+    const jsonReq = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": "4",
+      },
+      body: JSON.stringify("ééé"),
+    })
+    const json = invoke({ limit: 7 }, jsonReq)
+    expect(json.result instanceof Response).toBe(true)
+    expect((json.result as Response).status).toBe(413)
+    expect(json.calls).toBe(0)
+    expect(json.state.body).toBeUndefined()
+  })
+
+  test("cached multibyte bodies re-enforce byte limits on reuse", async () => {
+    const text = "ééé" // 6 UTF-8 bytes, 3 UTF-16 code units
+    const req = makeTextRequest(text, "4")
+    const firstCtx: any = { req, params: {}, state: {} }
+    const first = body({ limit: 6 })(firstCtx, () => new Response("ok"))
+    expect(first instanceof Response).toBe(true)
+    expect((first as Response).status).toBe(200)
+    expect(firstCtx.state.body).toBe(text)
+
+    for (const limit of [3, 5]) {
+      const ctx: any = { req, params: {}, state: {} }
+      let calls = 0
+      const res = await body({ limit })(ctx, () => {
+        calls++
+        return new Response("ok")
+      })
+      expect(res.status).toBe(413)
+      expect(calls).toBe(0)
+      expect(ctx.state.body).toBeUndefined()
+    }
+
+    const rawCtx: any = { req, params: {}, state: {} }
+    const raw = await body({ raw: true, limit: 5 })(rawCtx, () => new Response("ok"))
+    expect(raw.status).toBe(413)
+    expect(rawCtx.state.body).toBeUndefined()
+    expect(rawCtx.state.rawBody).toBeUndefined()
+
+    const okCtx: any = { req, params: {}, state: {} }
+    const ok = await body({ limit: 6 })(okCtx, () => new Response("ok"))
+    expect(ok.status).toBe(200)
+    expect(okCtx.state.body).toBe(text)
+  })
+
+  test("ASCII fast path stays synchronous and unchanged", async () => {
+    const text = "abcdefghij" // 10 ASCII bytes, 10 UTF-16 code units
+    const req = makeTextRequest(text, "4")
+    const { result, state, calls } = invoke({ limit: 10 }, req)
+    expect(result instanceof Response).toBe(true)
+    expect((result as Response).status).toBe(200)
+    expect(calls).toBe(1)
+    expect(state.body).toBe(text)
+
+    const overCtx: any = { req: makeTextRequest(text, "4"), params: {}, state: {} }
+    const over = body({ limit: 9 })(overCtx, () => new Response("ok"))
+    expect(over instanceof Response).toBe(true)
+    expect((over as Response).status).toBe(413)
+    expect(overCtx.state.body).toBeUndefined()
+
+    const reuseCtx: any = { req, params: {}, state: {} }
+    const reuse = await body({ limit: 9 })(reuseCtx, () => new Response("ok"))
+    expect(reuse.status).toBe(413)
+    expect(reuseCtx.state.body).toBeUndefined()
+  })
+})

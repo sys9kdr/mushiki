@@ -69,11 +69,6 @@ function cachedRaw(cache: BodyCache): Uint8Array {
   return cache.r ?? (cache.r = ENCODER.encode(cache.t!))
 }
 
-function cacheText(req: Request, text: string, parsed: unknown): unknown {
-  ;(req as CachedRequest)[BODY_CACHE] = { t: text, p: parsed, d: text.length }
-  return parsed
-}
-
 export function body(options: BodyParserOptions & { raw: true }): Middleware<RawBodyState>
 export function body(options?: BodyParserOptions): Middleware<BodyState>
 export function body(options: BodyParserOptions = {}): Middleware<any> {
@@ -144,7 +139,7 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     parser,
     codings,
   ) =>
-    !rawBytes.byteLength
+    !rawBytes.length
       ? complete(ctx, next, req, rawBytes, rawBytes, essence, charset, boundary, parser)
       : decompressLimited(rawBytes, codings, limit).then(
           (decoded) =>
@@ -342,10 +337,15 @@ function finishTextBody<State>(
   limit: number,
   knownLength: number,
 ): Response | Promise<Response> {
+  // UTF-8 is never shorter than UTF-16 code units, so this rejects an
+  // oversized body without scanning it first.
   if (text.length > limit) return tooLarge()
+  const nonAscii = /[^\x00-\x7f]/.test(text)
+  const byteLength = nonAscii ? ENCODER.encode(text).length : text.length
   let parsed: unknown
   if (text.length !== 0) {
-    if (text.includes("\uFFFD")) {
+    if (byteLength > limit) return tooLarge()
+    if (nonAscii && text.includes("\uFFFD")) {
       if (ENCODER.encode(text).byteLength !== knownLength) return invalid()
     }
     try {
@@ -354,7 +354,8 @@ function finishTextBody<State>(
       return invalid()
     }
   }
-  ;(ctx.state as BodyState).body = cacheText(req, text, parsed)
+  ;(req as CachedRequest)[BODY_CACHE] = { t: text, p: parsed, d: byteLength }
+  ;(ctx.state as BodyState).body = parsed
   return next(ctx)
 }
 
@@ -446,7 +447,7 @@ function createComplete(write: WriteParsed, hasParsers: boolean): CompleteBytes 
     charset,
     boundary,
   ) => {
-    if (!buffer.byteLength) {
+    if (!buffer.length) {
       return write(ctx, next, req, rawBytes, undefined, 0)
     }
     let parsed: unknown
@@ -455,14 +456,14 @@ function createComplete(write: WriteParsed, hasParsers: boolean): CompleteBytes 
     } catch {
       return invalid()
     }
-    return write(ctx, next, req, rawBytes, parsed, buffer.byteLength)
+    return write(ctx, next, req, rawBytes, parsed, buffer.length)
   }
   if (!hasParsers) return parseDefault
   return (ctx, next, req, rawBytes, buffer, essence, charset, boundary, parser) => {
     if (parser === undefined) {
       return parseDefault(ctx, next, req, rawBytes, buffer, essence, charset, boundary)
     }
-    if (!buffer.byteLength) {
+    if (!buffer.length) {
       return write(ctx, next, req, rawBytes, undefined, 0)
     }
     let value: unknown
@@ -477,11 +478,11 @@ function createComplete(write: WriteParsed, hasParsers: boolean): CompleteBytes 
       typeof (value as { then?: unknown }).then === "function"
     ) {
       return Promise.resolve(value).then(
-        (resolved) => write(ctx, next, req, rawBytes, resolved, buffer.byteLength),
+        (resolved) => write(ctx, next, req, rawBytes, resolved, buffer.length),
         () => invalid(),
       )
     }
-    return write(ctx, next, req, rawBytes, value, buffer.byteLength)
+    return write(ctx, next, req, rawBytes, value, buffer.length)
   }
 }
 
@@ -492,12 +493,12 @@ function createFinish(
 ): FinishBytes {
   if (verify === undefined) {
     return (ctx, next, req, rawBytes, essence, charset, boundary, parser, codings) => {
-      if (rawBytes.byteLength > limit) return tooLarge()
+      if (rawBytes.length > limit) return tooLarge()
       return decode(ctx, next, req, rawBytes, essence, charset, boundary, parser, codings)
     }
   }
   return (ctx, next, req, rawBytes, essence, charset, boundary, parser, codings) => {
-    if (rawBytes.byteLength > limit) return tooLarge()
+    if (rawBytes.length > limit) return tooLarge()
     return runVerify(verify, rawBytes, ctx, () =>
       decode(ctx, next, req, rawBytes, essence, charset, boundary, parser, codings),
     )
@@ -673,7 +674,9 @@ function createReuse(
           return restore(ctx, next, cache)
         }
   return async (ctx, next, cache) => {
-    if ((cache.t?.length ?? cache.r!.byteLength) > limit) return tooLarge()
+    if ((cache.t != null ? cache.d : cache.r!.length) > limit) {
+      return tooLarge()
+    }
     return apply(ctx, next, cache)
   }
 }
