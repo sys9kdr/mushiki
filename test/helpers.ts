@@ -165,11 +165,23 @@ export type TestContextOptions<State = Record<string, unknown>> = {
 export function testContext<State = Record<string, unknown>>(
   options: TestContextOptions<State> = {},
 ): Context<State> {
+  const req = options.req ?? new Request("http://test.local/")
+  let path = "/"
+  let query = new URLSearchParams()
+  try {
+    const url = new URL(req.url)
+    path = url.pathname
+    query = url.searchParams
+  } catch {
+    path = req.url
+  }
   const ctx: Record<string, unknown> = {
-    req: options.req ?? new Request("http://test.local/"),
+    req,
     params: options.params ?? {},
     state: (options.state ?? {}) as State,
     signal: options.signal ?? new AbortController().signal,
+    path,
+    query,
   }
   if (options.route !== undefined) ctx.route = options.route
   if (options.clientIp !== undefined) ctx.clientIp = options.clientIp

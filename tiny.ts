@@ -175,7 +175,7 @@ export class App<State = {}> {
   ): this {
     const scoped = typeof scope === "string"
     if (scoped && middlewares.length === 0) {
-      throw new TypeError("app.use requires middleware")
+      throw new TypeError("app.use needs middleware")
     }
     const normalized = scoped ? normalizeScope(scope) : undefined
     for (const middleware of scoped ? middlewares : [scope, ...middlewares]) {

@@ -1049,3 +1049,78 @@ describe("start lifecycle", () => {
     expect(await (await fetch(`http://localhost:${server.port}/`)).text()).toBe("hi")
   })
 })
+
+describe("lazy context path/query and mount handlers", () => {
+  test("mounts raw fetch handlers, strips prefix, and streams bodies without buffering", async () => {
+    const seen: string[] = []
+    const handler = async (req: Request) => {
+      seen.push(`${req.method} ${new URL(req.url).pathname}${new URL(req.url).search}`)
+      const text = req.method === "GET" ? "" : await req.text()
+      return Response.json({
+        path: new URL(req.url).pathname,
+        search: new URL(req.url).search,
+        method: req.method,
+        text,
+        header: req.headers.get("x-test"),
+      })
+    }
+    const app = createApp()
+      .basePath("/v1")
+      .mount("/raw", handler)
+      .mount("/obj", { fetch: (req) => new Response("obj:" + new URL(req.url).pathname) })
+    const res = await app.request("/v1/raw/users?x=1", {
+      method: "POST",
+      headers: { "x-test": "yes", "content-type": "text/plain" },
+      body: "hello",
+    })
+    expect(await res.json()).toEqual({
+      path: "/users",
+      search: "?x=1",
+      method: "POST",
+      text: "hello",
+      header: "yes",
+    })
+    const exact = await app.request("/v1/raw?y=2")
+    expect(await exact.json()).toEqual({
+      path: "/",
+      search: "?y=2",
+      method: "GET",
+      text: "",
+      header: null,
+    })
+    const obj = await app.request("/v1/obj/a/b")
+    expect(await obj.text()).toBe("obj:/a/b")
+    expect(seen).toEqual(["POST /users?x=1", "GET /?y=2"])
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("streamed"))
+        controller.close()
+      },
+    })
+    const streamed = await app.request("/v1/raw/stream", {
+      method: "POST",
+      body: stream,
+    })
+    expect((await streamed.json() as any).text).toBe("streamed")
+
+    expect(() => app.mount("/bad", 123 as any)).toThrow(TypeError)
+
+    const rootMounted = createApp().mount("/", (req) => new Response(new URL(req.url).pathname))
+    expect(await (await rootMounted.request("/anything")).text()).toBe("/anything")
+  })
+
+  test("app.on registers multiple methods and normalizes/validates input", async () => {
+    const app = createApp<{ tag: string }>()
+      .on(["GET", "post"], "/multi", (ctx) => new Response(`${ctx.req.method}:${ctx.state.tag ?? ""}`))
+      .on("delete", "/one", () => new Response("deleted"))
+      .on(["get", "GET"], "/dedupe", () => new Response("deduped"))
+    expect(await (await app.request("/multi", { headers: { "x-a": "1" } })).text()).toBe("GET:")
+    expect(await (await app.request("/multi", { method: "POST" })).text()).toBe("POST:")
+    expect(await (await app.request("/one", { method: "DELETE" })).text()).toBe("deleted")
+    expect((await app.request("/one", { method: "GET" })).status).toBe(405)
+    expect(await (await app.request("/dedupe")).text()).toBe("deduped")
+    expect(() => app.on([], "/bad", () => new Response("x"))).toThrow(TypeError)
+    expect(() => app.on("TRACE" as any, "/bad", () => new Response("x"))).toThrow(TypeError)
+  })
+})

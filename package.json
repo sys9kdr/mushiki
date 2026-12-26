@@ -193,6 +193,11 @@
       "bun": "./middleware/rate-limit.ts",
       "default": "./middleware/rate-limit.ts"
     },
+    "./request-id": {
+      "types": "./dist/middleware/request-id.d.ts",
+      "bun": "./middleware/request-id.ts",
+      "default": "./middleware/request-id.ts"
+    },
     "./response": {
       "types": "./dist/middleware/response.d.ts",
       "bun": "./middleware/response.ts",

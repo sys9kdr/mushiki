@@ -5,10 +5,12 @@ type TestCtx = {
   req: Request
   params: Record<string, string>
   state: { signal?: AbortSignal }
+  path: string
+  query: URLSearchParams
 }
 
 function makeCtx(req: Request = new Request("http://x/")): TestCtx {
-  return { req, params: {}, state: {} }
+  return { req, params: {}, state: {}, path: "/", query: new URLSearchParams() }
 }
 
 const never = (): Promise<Response> => new Promise<Response>(() => {})

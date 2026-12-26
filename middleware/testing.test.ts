@@ -187,3 +187,215 @@ describe("mushiki/testing", () => {
     )
   })
 })
+
+describe("mushiki/testing cookies and redirects", () => {
+  function cookieApp() {
+    return createApp()
+      .get("/set", (_ctx) => {
+        const res = new Response("set")
+        res.headers.append("set-cookie", "sid=abc; Path=/; HttpOnly")
+        res.headers.append("set-cookie", "theme=dark; Path=/")
+        return res
+      })
+      .get("/me", ({ req }) => Response.json({ cookie: req.headers.get("cookie") }))
+      .get("/clear", () => {
+        const res = new Response("cleared")
+        res.headers.append("set-cookie", "sid=; Path=/; Max-Age=0")
+        return res
+      })
+      .get("/scoped", () => {
+        const res = new Response("scoped")
+        res.headers.append("set-cookie", "area=yes; Path=/admin")
+        return res
+      })
+      .get("/admin/panel", ({ req }) => Response.json({ cookie: req.headers.get("cookie") }))
+      .get("/other", ({ req }) => Response.json({ cookie: req.headers.get("cookie") }))
+  }
+
+  test("stores Set-Cookie headers and sends matching cookies on later requests", async () => {
+    const client = createTestClient(cookieApp())
+    await client.get("/set", { parse: "text" })
+    expect(await client.get("/me", { parse: "json" })).toEqual({
+      cookie: "sid=abc; theme=dark",
+    })
+    const jar = (client as any).cookies
+    expect(jar).toBeInstanceOf(Object)
+    expect(jar.get("sid")).toBe("abc")
+    expect(jar.size).toBe(2)
+
+    await client.get("/clear", { parse: "text" })
+    expect(await client.get("/me", { parse: "json" })).toEqual({ cookie: "theme=dark" })
+  })
+
+  test("respects path scoping, custom jars, and disabling cookies", async () => {
+    const jar = new (await import("./testing.ts")).CookieJar()
+    const client = createTestClient(cookieApp(), { cookies: jar })
+    await client.get("/scoped", { parse: "text" })
+    expect(await client.get("/admin/panel", { parse: "json" })).toEqual({
+      cookie: "area=yes",
+    })
+    expect(await client.get("/other", { parse: "json" })).toEqual({ cookie: null })
+    jar.clear()
+    expect(await client.get("/admin/panel", { parse: "json" })).toEqual({ cookie: null })
+
+    const disabled = createTestClient(cookieApp(), { cookies: false })
+    await disabled.get("/set", { parse: "text" })
+    expect(await disabled.get("/me", { parse: "json" })).toEqual({ cookie: null })
+  })
+
+  test("follows redirects with browser-like method/body semantics", async () => {
+    const seen: Array<{ method: string; url: string; body: string; cookie: string | null }> = []
+    const app = createApp()
+      .get("/start", () => new Response(null, { status: 302, headers: { location: "/final" } }))
+      .post("/see-other", () => new Response(null, { status: 303, headers: { location: "/final" } }))
+      .post("/temporary", () => new Response(null, { status: 307, headers: { location: "/final" } }))
+      .get("/cookie-redirect", () => {
+        const res = new Response(null, { status: 302, headers: { location: "/final" } })
+        res.headers.append("set-cookie", "hop=1; Path=/")
+        return res
+      })
+      .all("/final", async (ctx) => {
+        seen.push({
+          method: ctx.req.method,
+          url: ctx.req.url,
+          body: await ctx.req.text(),
+          cookie: ctx.req.headers.get("cookie"),
+        })
+        return new Response("done")
+      })
+      .all("/loop", () => new Response(null, { status: 302, headers: { location: "/loop" } }))
+
+    const client = createTestClient(app, { followRedirects: true })
+    expect(await client.get("/start", { parse: "text" })).toBe("done")
+    expect(await client.post("/see-other", { body: "x", parse: "text" })).toBe("done")
+    expect(await client.post("/temporary", { body: "keep", parse: "text" })).toBe("done")
+    expect(await client.get("/cookie-redirect", { parse: "text" })).toBe("done")
+
+    expect(seen[0]!.method).toBe("GET")
+    expect(seen[0]!.url).toContain("/final")
+    expect(seen[1]!.method).toBe("GET")
+    expect(seen[1]!.body).toBe("")
+    expect(seen[2]!.method).toBe("POST")
+    expect(seen[2]!.body).toBe("keep")
+    expect(seen[3]!.cookie).toBe("hop=1")
+
+    await expect(
+      createTestClient(app, { followRedirects: 2 }).post("/loop", { parse: "text" }),
+    ).rejects.toThrow(/redirect hops/)
+    expect(await client.get("/start", { redirect: "manual", parse: "text" })).toBe("")
+
+    const noFollow = createTestClient(app)
+    expect((await noFollow.get("/start")).status).toBe(302)
+    expect(() => createTestClient(app, { followRedirects: -1 })).toThrow(TypeError)
+    expect(() => createTestClient(app, { followRedirects: { maxHops: 1.5 } })).toThrow(TypeError)
+    expect(() => createTestClient(app, { cookies: "yes" as any })).toThrow(TypeError)
+  })
+})
+
+describe("CookieJar unit behavior", () => {
+  test("supports direct set/get/delete/expiry/domain/path/secure options", async () => {
+    const { CookieJar, createCookieJar } = await import("./testing.ts")
+    const jar = createCookieJar()
+    expect(jar).toBeInstanceOf(CookieJar)
+    jar.set("p", "1", { path: "/admin" })
+    expect(jar.get("p")).toBe("1")
+    expect(jar.get("p", "http://localhost/admin/panel")).toBe("1")
+    expect(jar.get("p", "http://localhost/other")).toBeUndefined()
+    jar.set("quoted", '"hi"', { path: "/" })
+    expect(jar.get("quoted")).toBe("hi")
+    jar.set("raw", "a%ZZ", { path: "/" })
+    expect(jar.get("raw")).toBe("a%ZZ")
+    jar.set("enc", "hello%20world", { path: "/" })
+    expect(jar.get("enc")).toBe("hello world")
+    jar.set("temp", "x", { maxAge: 0 })
+    expect(jar.get("temp")).toBeUndefined()
+    jar.set("ttl", "x", { maxAge: 60, httpOnly: true, sameSite: "lax" })
+    expect(jar.size).toBeGreaterThanOrEqual(4)
+    jar.set("ttl", "updated", { maxAge: 60, path: "/" })
+    expect(jar.get("ttl")).toBe("updated")
+    jar.set("old", "x", { expires: new Date(0) })
+    expect(jar.get("old")).toBeUndefined()
+    jar.set("dom", "1", { domain: ".example.com", url: "http://example.com/" })
+    expect(jar.headerFor("http://api.example.com/")).toContain("dom=1")
+    expect(jar.headerFor("http://example.com/")).toContain("dom=1")
+    jar.set("sec", "1", { secure: true, url: "http://example.com/" })
+    expect(jar.headerFor("http://example.com/")).not.toContain("sec=1")
+    expect(jar.headerFor("https://example.com/")).toContain("sec=1")
+    expect(jar.delete("dom")).toBe(true)
+    expect(jar.delete("dom")).toBe(false)
+    expect(jar.delete("p", "http://localhost/admin/panel")).toBe(true)
+    expect(jar.headerFor("http://localhost/")).not.toContain("p=1")
+    jar.clear()
+    expect(jar.size).toBe(0)
+  })
+
+  test("parses Set-Cookie attributes, default paths, expiry, and fallback headers", async () => {
+    const { CookieJar } = await import("./testing.ts")
+    const jar = new CookieJar()
+    jar.addFromResponse(
+      new Response("ok", {
+        headers: {
+          "set-cookie":
+            "a=1; Path=/a; Domain=.example.com; Secure; HttpOnly; SameSite=Lax; Max-Age=60",
+        },
+      }),
+      "http://sub.example.com/a/b",
+    )
+    expect(jar.get("a", "http://sub.example.com/a/x")).toBe("1")
+    jar.addFromResponse(
+      new Response("ok", {
+        headers: { "set-cookie": "e=1; Expires=Wed, 21 Oct 2035 07:28:00 GMT; Path=/" },
+      }),
+      "http://example.com/",
+    )
+    expect(jar.get("e")).toBe("1")
+    jar.addFromResponse(
+      new Response("ok", { headers: { "set-cookie": "e2=1; Expires=bad; Path=/" } }),
+      "http://example.com/",
+    )
+    expect(jar.get("e2")).toBe("1")
+    jar.addFromResponse(
+      new Response("ok", { headers: { "set-cookie": "d=1" } }),
+      "http://example.com/a/b/c",
+    )
+    expect(jar.get("d", "http://example.com/a/b/x")).toBe("1")
+    expect(jar.get("d", "http://example.com/other")).toBeUndefined()
+    jar.addFromResponse(
+      new Response("ok", { headers: { "set-cookie": "nope" } }),
+      "http://example.com/",
+    )
+    jar.addFromResponse(
+      new Response("ok", {
+        headers: { "set-cookie": "a=; Path=/a; Domain=example.com; Max-Age=0" },
+      }),
+      "http://sub.example.com/a/b",
+    )
+    expect(jar.get("a")).toBeUndefined()
+    jar.addFromResponse(
+      new Response("ok", { headers: { "set-cookie": "bad=1; Domain=other.com" } }),
+      "http://example.com/",
+    )
+    expect(jar.get("bad")).toBeUndefined()
+
+    const fake = {
+      headers: {
+        getSetCookie: undefined,
+        get: (name: string) =>
+          name === "set-cookie" ? "f1=1; Path=/, f2=2; Path=/" : null,
+      },
+    }
+    jar.addFromResponse(fake as any, "http://example.com/")
+    expect(jar.get("f1")).toBe("1")
+    expect(jar.get("f2")).toBe("2")
+    const emptyFake = { headers: { getSetCookie: undefined, get: () => null } }
+    jar.addFromResponse(emptyFake as any, "http://example.com/")
+  })
+
+  test("validates followRedirects object forms and no-cookie responses", async () => {
+    const app = createApp().get("/", () => new Response("ok"))
+    expect(await createTestClient(app, { followRedirects: { maxHops: 1 } }).get("/", { parse: "text" })).toBe("ok")
+    expect(() => createTestClient(app, { followRedirects: null as any })).toThrow(TypeError)
+    expect(() => createTestClient(app, { followRedirects: [] as any })).toThrow(TypeError)
+    expect(() => createTestClient(app, { followRedirects: { maxHops: -1 } })).toThrow(TypeError)
+  })
+})

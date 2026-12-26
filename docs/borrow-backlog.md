@@ -12,18 +12,18 @@ is intentionally excluded (overkill for Mushiki's composition model).
 | 3 | `stream()` / `textStream()` async iterable overloads | Hono `stream`/`streamSSE`, Elysia generators | Very high | S-M | **Implemented.** Convert `AsyncIterable<string \| Uint8Array>` to pull-based `ReadableStream`; cancel/return iterator on abort; keep existing `ReadableStream` identity path. |
 | 4 | MCP runtime endpoint (`mcpEndpoint` / `createMcpHandler`) | MCP Streamable HTTP | High | M-L | **Implemented** (`mushiki/mcp-endpoint`). Turn existing `generateMcpTools()` metadata into `initialize` / `tools/list` / `tools/call` over in-process dispatch; new subpath to protect `mcp` size. |
 | 5 | OpenAPI docs UI plugin (`openApiDocs`) | Fastify Swagger UI, Scalar | High | S-M | **Implemented** (`mushiki/openapi-docs`). Serve `generateOpenApi()` JSON plus a tiny self-contained HTML shell (optional CDN UI); hide docs routes from generated specs. |
-| 6 | Mount arbitrary fetch handlers (`mount(prefix, handler)`) | Hono `mount`, Elysia `mount` | High | M | Incremental migration path for Hono apps / raw Bun fetch handlers. Strip prefix without buffering request body; document WebSocket-upgrade limits. |
-| 7 | Lazy `ctx.query` / `ctx.path` helpers | Hono `c.req.query()/path` | High | S | Symbol-backed lazy prototype accessors like `signal`/`clientIp`; return Web `URLSearchParams` / string. Watch tiny gzip budget. |
+| 6 | Mount arbitrary fetch handlers (`mount(prefix, handler)`) | Hono `mount`, Elysia `mount` | High | M | **Implemented.** Incremental migration path for Hono apps / raw Bun fetch handlers (`{ fetch }` objects too). Strips prefix without buffering request body; WebSocket-upgrade limits documented. |
+| 7 | Lazy `ctx.query` / `ctx.path` helpers | Hono `c.req.query()/path` | High | S | **Implemented.** Symbol-backed lazy prototype accessors like `signal`/`clientIp`; return Web `URLSearchParams` / string; tiny budget kept under 5200B gzip. |
 | 8 | `client.sse()` / `client.stream()` async iterators | Browser EventSource, AI SDK clients | Medium-high | S-M | **Implemented.** Standalone `mushiki/client` SSE parser + chunk iterator; cancellation/backpressure; keep client free of server imports. |
 | 9 | Single-file download helper (`file()`) | Express `sendFile`/`download`, Fastify sendFile | Medium-high | M | **Implemented** (`mushiki/file`). Range/ETag/304/206/416, `Content-Disposition`, strict root containment, zero-copy `BunFile.slice()`. New subpath or shared internal with `serveStatic`. |
-| 10 | Test client cookie jar + redirect following | Supertest agents | Medium-high | S-M | Per-client jar in `mushiki/testing`, `followRedirects` with hop cap and 301/302/303 vs 307/308 method semantics. |
-| 11 | Conditional middleware helpers (`except`/`when`/`unless`) | Hono `except`/`some`/`every` | Medium | S | Thin composition helpers reusing scope/pattern matching and `combine()` semantics/finalizers. |
-| 12 | Custom body parser registry (`body({ parsers })`) | Fastify `addContentTypeParser` | Medium | S-M | Map content-type essence to parser after limit/decompression/verify; preserve body cache and 400 envelope. |
+| 10 | Test client cookie jar + redirect following | Supertest agents | Medium-high | S-M | **Implemented.** Per-client `CookieJar` (default on, `cookies: false` to disable, shareable/inspectable), `followRedirects` with hop cap and 301/302/303 vs 307/308 method semantics. |
+| 11 | Conditional middleware helpers (`except`/`when`/`unless`) | Hono `except`/`some`/`every` | Medium | S | **Implemented** in `mushiki/combine`. Thin composition helpers reusing path-pattern matching and `combine()` semantics/finalizers. |
+| 12 | Custom body parser registry (`body({ parsers })`) | Fastify `addContentTypeParser` | Medium | S-M | **Implemented.** Map content-type essence (with `*` fallback) to sync/async parser after limit/decompression/verify; preserves body cache and 400 envelope. |
 
-Small quick wins worth folding in later: `redirect()` response helper,
+Small quick wins: **Implemented** `redirect()` response helper,
 `clearCookie()` / `getCookie()` helpers, standalone `requestId()` middleware,
-multi-method `app.on([...], path, ...)`, trailing-slash redirect mode, and an
-opt-in child logger attached to `ctx`.
+and multi-method `app.on([...], path, ...)`. Remaining: trailing-slash
+redirect mode and an opt-in child logger attached to `ctx`.
 
 ## Do not borrow
 

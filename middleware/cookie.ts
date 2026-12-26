@@ -114,6 +114,22 @@ export function setCookie(
   }
 }
 
+/**
+ * Expire a cookie on the response (`Max-Age=0` and an epoch `Expires`) while
+ * preserving path/domain/security attributes from `options`.
+ */
+export function clearCookie(
+  response: Response,
+  name: string,
+  options: Omit<SetCookieOptions, "maxAge" | "expires"> = {},
+): Response {
+  return setCookie(response, name, "", {
+    ...options,
+    maxAge: 0,
+    expires: new Date(0),
+  })
+}
+
 /** Shared with session(); not part of the public index exports. */
 export function parseCookies(header: string | null): Record<string, string> {
   // Null-prototype map: "__proto__"/"hasOwnProperty" are data, not

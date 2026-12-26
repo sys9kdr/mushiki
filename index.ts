@@ -132,6 +132,22 @@ export type ResponseHeadersPatch<State = {}> =
 
 export type TrailingSlashMode = "strict" | "ignore"
 
+/** Raw Fetch-style handler accepted by `mount(prefix, handler)`. */
+export type FetchHandler = (
+  req: Request,
+) => Response | Promise<Response>
+
+/** Handler or Fetch-like object (`{ fetch(req) }`) accepted by `mount()`. */
+export type MountHandler = FetchHandler | { fetch: FetchHandler }
+
+type RouteMethodInput = Method | Lowercase<Method>
+type ClientMethodFromInput<M> = Lowercase<Extract<M, string>> extends ClientMethod
+  ? Lowercase<Extract<M, string>>
+  : never
+type ClientMethodsFromInput<M> = M extends readonly unknown[]
+  ? ClientMethodFromInput<M[number]>
+  : ClientMethodFromInput<M>
+
 /** A duplicate explicit route detected at registration time. */
 export type DuplicateRouteDiagnostic = {
   type: "duplicate_route"
@@ -937,13 +953,73 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     return this
   }
 
-  /** Alias for `route()`. */
+  /**
+   * Alias for `route()`, or mount an arbitrary Fetch-style handler
+   * (`(req) => Response | Promise<Response>` or `{ fetch(req) }`) under a
+   * prefix. The request URL path has the prefix stripped while query/hash,
+   * method, headers, signal, and streaming body are preserved without
+   * buffering. WebSocket upgrades are not supported through mounted fetch
+   * handlers; register `ws()`/`websocket()` routes directly.
+   */
   mount<const Prefix extends string, SubRoutes extends ClientRoutes>(
     prefix: Prefix,
     subApp: App<any, SubRoutes, any>,
   ): App<State, RouteMap & PrefixRouteMap<JoinRoutePath<Base, Prefix>, SubRoutes>, Base>
-  mount(prefix: string, subApp: App<any>): any {
-    return this.route(prefix, subApp)
+  mount<const Prefix extends string>(
+    prefix: Prefix,
+    handler: MountHandler,
+  ): this
+  mount(prefix: string, subApp: any): any {
+    if (subApp instanceof App) return this.route(prefix, subApp)
+    const handler =
+      typeof subApp === "function"
+        ? subApp
+        : subApp !== null && typeof subApp === "object"
+          ? subApp.fetch
+          : undefined
+    if (typeof handler !== "function") {
+      throw new TypeError(
+        "app.mount() requires an App instance, a fetch handler function, or an object with fetch()",
+      )
+    }
+    const normalized = normalizeRoutePrefix(prefix, "mount prefix")
+    const mountPrefix = combineRoutePrefixes(this.effectivePrefix(), normalized)
+    this.requestPlan = undefined
+    const mounted: Handler<State> = (ctx) => {
+      const req = ctx.req
+      let target: string
+      if (mountPrefix === "") {
+        target = req.url
+      } else {
+        const pathname = rootPathnameOf(ctx)
+        let rest =
+          pathname === mountPrefix
+            ? "/"
+            : pathname.length > mountPrefix.length && pathname.startsWith(mountPrefix)
+              ? pathname.slice(mountPrefix.length)
+              : "/"
+        if (!rest.startsWith("/")) rest = "/" + rest
+        const parsed = new URL(req.url)
+        parsed.pathname = rest
+        target = parsed.href
+      }
+      const init: RequestInit = {
+        method: req.method,
+        headers: req.headers,
+        redirect: req.redirect,
+        signal: req.signal,
+      }
+      if (req.body !== null && req.method !== "GET" && req.method !== "HEAD") {
+        init.body = req.body
+      }
+      const mountedReq = new Request(target, init)
+      return (handler as FetchHandler)(mountedReq)
+    }
+    const exactPath = mountPrefix === "" ? "/" : mountPrefix
+    const wildcardPath = mountPrefix === "" ? "/*" : mountPrefix + "/*"
+    this.registerRoute([...ALL_METHODS], exactPath, mounted, [], [])
+    this.registerRoute([...ALL_METHODS], wildcardPath, mounted, [], [])
+    return this
   }
 
   /** Snapshot of duplicate explicit routes detected during registration. */
@@ -2131,6 +2207,54 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     return this.add([...ALL_METHODS], path, args)
   }
 
+  /** Register one or more HTTP methods on a path (`app.on(["GET", "POST"], ...)`). */
+  on<
+    const P extends string,
+    const M extends RouteMethodInput | readonly RouteMethodInput[],
+    H extends Handler<State> | StaticRouteValue,
+  >(
+    methods: M,
+    path: P,
+    handler: H,
+  ): RouteApp<State, RouteMap, Base, P, ClientMethodsFromInput<M>, H, never, State>
+  on<
+    const P extends string,
+    const M extends RouteMethodInput | readonly RouteMethodInput[],
+    const Ms extends readonly Middleware<any>[],
+    H extends Handler<State & MergeMiddlewareStates<Ms>> | StaticRouteValue,
+  >(
+    methods: M,
+    path: P,
+    ...args: [...middlewares: Ms, handler: H]
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    ClientMethodsFromInput<M>,
+    H,
+    MiddlewaresResponseSchema<Ms>,
+    State & MergeMiddlewareStates<Ms>
+  >
+  on(methods: RouteMethodInput | readonly RouteMethodInput[], path: string, ...args: any[]): any {
+    const list = typeof methods === "string" ? [methods] : methods
+    if (!Array.isArray(list) || list.length === 0) {
+      throw new TypeError("app.on() requires at least one HTTP method")
+    }
+    const normalized: Method[] = []
+    for (const method of list) {
+      if (typeof method !== "string") {
+        throw new TypeError(`app.on() method must be a string (got ${typeof method})`)
+      }
+      const upper = method.toUpperCase() as Method
+      if (!ALL_METHODS.includes(upper)) {
+        throw new TypeError(`app.on() unsupported HTTP method: ${JSON.stringify(method)}`)
+      }
+      if (!normalized.includes(upper)) normalized.push(upper)
+    }
+    return this.add(normalized, path, args)
+  }
+
   onError(handler: ErrorHandler<State>): this {
     assertFunction(handler, "error handler")
     this.errorHandler = handler
@@ -3073,6 +3197,8 @@ function makeWsData<State>(
     signal: ctx.signal,
     clientIp: ctx.clientIp,
     server: ctx.server,
+    path: ctx.path,
+    query: ctx.query,
     data,
   }
   Object.defineProperty(wsData, WS_HANDLERS, {
@@ -3302,6 +3428,8 @@ const restoreReplacedContext: ContextRestorer = (ctx, c) => {
   }
   if (!("params" in (c as any))) (c as any).params = ctx.params
   if (!("state" in (c as any))) (c as any).state = ctx.state
+  if (!("path" in (c as any))) (c as any).path = ctx.path
+  if (!("query" in (c as any))) (c as any).query = ctx.query
 }
 
 const REQUEST_PATHNAME = Symbol("mushiki.requestPathname")
@@ -4518,8 +4646,9 @@ export { helmet } from "./middleware/helmet.ts"
 export type { HelmetOptions } from "./middleware/helmet.ts"
 export { withHeaders } from "./middleware/headers.ts"
 export type { HeaderPatch, HeaderPatchValue } from "./middleware/headers.ts"
-export { html, json, stream, text, textStream } from "./middleware/response.ts"
+export { html, json, redirect, stream, text, textStream } from "./middleware/response.ts"
 export type {
+  RedirectStatus,
   StreamChunk,
   StreamInit,
   StreamSource,
@@ -4529,6 +4658,8 @@ export { health } from "./middleware/health.ts"
 export type { HealthOptions } from "./middleware/health.ts"
 export { body } from "./middleware/body.ts"
 export type {
+  BodyParser,
+  BodyParserInfo,
   BodyParserOptions,
   BodyState,
   BodyVerify,
@@ -4575,8 +4706,11 @@ export { derive } from "./middleware/derive.ts"
 export type { DeriveCallback } from "./middleware/derive.ts"
 export { accepts, parseAccept } from "./middleware/accepts.ts"
 export type { AcceptEntry, AcceptsSource } from "./middleware/accepts.ts"
-export { combine } from "./middleware/combine.ts"
-export type { CombineInput } from "./middleware/combine.ts"
+export { combine, except, unless, when } from "./middleware/combine.ts"
+export type {
+  CombineInput,
+  MiddlewarePredicate,
+} from "./middleware/combine.ts"
 export type {
   Client,
   ClientBody,
@@ -4712,7 +4846,7 @@ export type {
   JwtVerifier,
   JwtVerifyOptions,
 } from "./middleware/jwt.ts"
-export { cookie, setCookie } from "./middleware/cookie.ts"
+export { clearCookie, cookie, getCookie, setCookie } from "./middleware/cookie.ts"
 export type { CookieState, SetCookieOptions } from "./middleware/cookie.ts"
 export { compress } from "./middleware/compress.ts"
 export type { CompressOptions } from "./middleware/compress.ts"
@@ -4797,6 +4931,8 @@ export {
   traceHeaders,
 } from "./middleware/observe.ts"
 export type { ObserveOptions, ObserveState, ParsedTraceparent } from "./middleware/observe.ts"
+export { requestId } from "./middleware/request-id.ts"
+export type { RequestIdOptions, RequestIdState } from "./middleware/request-id.ts"
 export { createMetrics } from "./middleware/metrics.ts"
 export type { Metrics, MetricsEvent, MetricsOptions, MetricsSink } from "./middleware/metrics.ts"
 export { cache, memoryCacheStore } from "./middleware/cache.ts"

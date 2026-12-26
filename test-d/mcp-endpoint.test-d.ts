@@ -80,6 +80,8 @@ const context: Context = {
   params: {},
   state: {},
   signal: new AbortController().signal,
+  path: "/mcp",
+  query: new URLSearchParams(),
 }
 const contextInput: McpRequestContext = context
 const fromContext: Promise<Response> = handler(contextInput)

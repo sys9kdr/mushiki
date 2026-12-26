@@ -19,12 +19,32 @@ export type BodyVerify<State = any> = (
   ctx: Context<State>,
 ) => void | boolean | Promise<void | boolean>
 
+/** Parser invoked for a custom content-type essence after limit/decompression/verify. */
+export type BodyParser<State = any> = (
+  rawBody: Uint8Array,
+  ctx: Context<State>,
+  info: BodyParserInfo,
+) => unknown | Promise<unknown>
+
+export type BodyParserInfo = {
+  essence: string
+  charset?: string
+  boundary?: string
+}
+
 export type BodyParserOptions = {
   limit?: number
   /** Retain the exact received bytes on `ctx.state.rawBody`. */
   raw?: boolean
   /** Run on the exact received bytes before parsing. */
   verify?: BodyVerify<any>
+  /**
+   * Custom parsers keyed by content-type essence (for example
+   * `"application/yaml"`). Use `"*"` as a fallback (a literal wildcard content type also works). Parsers run
+   * after limit enforcement, decompression, and `verify`, receive the
+   * decoded/decompressed bytes, and may return a value or a Promise.
+   */
+  parsers?: Record<string, BodyParser<any>>
 }
 
 const DEFAULT_LIMIT = 1024 * 1024
@@ -70,6 +90,30 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
   if (options.verify !== undefined && typeof options.verify !== "function") {
     throw new TypeError("body verify option must be a function")
   }
+  let parsers: Map<string, BodyParser<any>> | undefined
+  if (options.parsers !== undefined) {
+    if (
+      options.parsers === null ||
+      typeof options.parsers !== "object" ||
+      Array.isArray(options.parsers)
+    ) {
+      throw new TypeError("body parsers option must be an object")
+    }
+    const map = new Map<string, BodyParser<any>>()
+    for (const [rawEssence, parser] of Object.entries(options.parsers)) {
+      const essence = rawEssence.trim().toLowerCase()
+      if (essence === "" || essence.includes(";")) {
+        throw new TypeError(
+          `body parser content-type essence must be non-empty and have no parameters: ${JSON.stringify(rawEssence)}`,
+        )
+      }
+      if (typeof parser !== "function") {
+        throw new TypeError(`body parser for ${JSON.stringify(rawEssence)} must be a function`)
+      }
+      map.set(essence, parser)
+    }
+    if (map.size > 0) parsers = map
+  }
   const raw = options.raw === true
   const verify = options.verify
 
@@ -106,8 +150,14 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     const contentType = headers.get("content-type") ?? ""
     const rawEncoding = headers.get("content-encoding")
     const { essence, charset, boundary } = parseContentType(contentType)
+    const customParser =
+      parsers?.get(essence) ?? parsers?.get("*/*") ?? parsers?.get("*")
 
-    if (essence === "multipart/form-data" && (boundary === undefined || boundary === "")) {
+    if (
+      customParser === undefined &&
+      essence === "multipart/form-data" &&
+      (boundary === undefined || boundary === "")
+    ) {
       return invalid()
     }
 
@@ -129,6 +179,7 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
       raw,
       verify,
       knownLength,
+      customParser,
     )
   })
 }
@@ -265,6 +316,7 @@ function readBody<State>(
   raw: boolean,
   verify: BodyVerify<any> | undefined,
   knownLength: number | undefined,
+  parser: BodyParser<any> | undefined,
 ): Response | Promise<Response> {
   // Known-length non-multipart bodies with no transforms can use Bun's
   // native text reader instead of a JS ReadableStream reader loop.
@@ -273,6 +325,7 @@ function readBody<State>(
     codings.length === 0 &&
     !raw &&
     verify === undefined &&
+    parser === undefined &&
     essence !== "multipart/form-data" &&
     (essenceIsJson(essence) ||
       essence === "application/x-www-form-urlencoded" ||
@@ -297,6 +350,7 @@ function readBody<State>(
           limit,
           raw,
           verify,
+          parser,
         )
   if (knownLength !== undefined) {
     let pending: Promise<Uint8Array>
@@ -326,6 +380,7 @@ function finishBytes<State>(
   limit: number,
   raw: boolean,
   verify: BodyVerify<any> | undefined,
+  parser: BodyParser<any> | undefined,
 ): Response | Promise<Response> {
   if (rawBytes.byteLength > limit) return tooLarge()
   if (verify !== undefined) {
@@ -341,6 +396,7 @@ function finishBytes<State>(
         codings,
         limit,
         raw,
+        parser,
       ),
     )
   }
@@ -355,6 +411,7 @@ function finishBytes<State>(
     codings,
     limit,
     raw,
+    parser,
   )
 }
 
@@ -369,6 +426,7 @@ function finishVerifiedBytes<State>(
   codings: RequestEncoding[],
   limit: number,
   raw: boolean,
+  parser: BodyParser<any> | undefined,
 ): Response | Promise<Response> {
   if (codings.length === 0 || rawBytes.byteLength === 0) {
     return finishParsedBytes(
@@ -381,6 +439,7 @@ function finishVerifiedBytes<State>(
       charset,
       boundary,
       raw,
+      parser,
     )
   }
   return decompressLimited(rawBytes, codings, limit).then(
@@ -397,6 +456,7 @@ function finishVerifiedBytes<State>(
             charset,
             boundary,
             raw,
+            parser,
           ),
     () => invalid(),
   )
@@ -412,16 +472,50 @@ function finishParsedBytes<State>(
   charset: string | undefined,
   boundary: string | undefined,
   raw: boolean,
+  parser: BodyParser<any> | undefined,
 ): Response | Promise<Response> {
-  let parsed: unknown
-  if (buffer.byteLength > 0) {
+  if (buffer.byteLength === 0) {
+    return finishWithParsed(ctx, next, req, rawBytes, undefined, 0, raw)
+  }
+  if (parser !== undefined) {
+    let value: unknown
     try {
-      parsed = parse(buffer, essence, charset, boundary)
+      value = parser(buffer, ctx, { essence, charset, boundary })
     } catch {
       return invalid()
     }
+    if (
+      value !== null &&
+      (typeof value === "object" || typeof value === "function") &&
+      typeof (value as { then?: unknown }).then === "function"
+    ) {
+      return Promise.resolve(value).then(
+        (resolved) =>
+          finishWithParsed(ctx, next, req, rawBytes, resolved, buffer.byteLength, raw),
+        () => invalid(),
+      )
+    }
+    return finishWithParsed(ctx, next, req, rawBytes, value, buffer.byteLength, raw)
   }
-  BODY_CACHE.set(req, { r: rawBytes, p: parsed, d: buffer.byteLength })
+  let parsed: unknown
+  try {
+    parsed = parse(buffer, essence, charset, boundary)
+  } catch {
+    return invalid()
+  }
+  return finishWithParsed(ctx, next, req, rawBytes, parsed, buffer.byteLength, raw)
+}
+
+function finishWithParsed<State>(
+  ctx: Context<State>,
+  next: Next<State>,
+  req: Request,
+  rawBytes: Uint8Array,
+  parsed: unknown,
+  decodedSize: number,
+  raw: boolean,
+): Response | Promise<Response> {
+  BODY_CACHE.set(req, { r: rawBytes, p: parsed, d: decodedSize })
   ;(ctx.state as BodyState).body = parsed
   if (raw) (ctx.state as RawBodyState).rawBody = rawBytes
   return next(ctx)

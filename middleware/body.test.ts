@@ -517,3 +517,197 @@ describe("body request-scoped cache", () => {
     expect(seen).toEqual(['{"a":1}'])
   })
 })
+
+describe("body custom parsers", () => {
+  test("parses custom content types, async parsers, and wildcard fallback", async () => {
+    const app = createApp<{ body?: unknown }>()
+      .use(
+        body({
+          parsers: {
+            "application/x-custom": (raw) => {
+              const text = new TextDecoder().decode(raw)
+              return { custom: text.toUpperCase() }
+            },
+            "application/x-async": async (raw) => ({ async: raw.byteLength }),
+            "*": (raw) => ({ fallback: raw.byteLength }),
+          },
+        }),
+      )
+      .post("/echo", ({ state }) => Response.json(state.body ?? null))
+    await withApp(app, async (base) => {
+      const custom = await fetch(base + "/echo", {
+        method: "POST",
+        headers: { "content-type": "application/x-custom; charset=utf-8" },
+        body: "hello",
+      })
+      expect(await custom.json()).toEqual({ custom: "HELLO" })
+
+      const asyncRes = await fetch(base + "/echo", {
+        method: "POST",
+        headers: { "content-type": "application/x-async" },
+        body: "abc",
+      })
+      expect(await asyncRes.json()).toEqual({ async: 3 })
+
+      const fallback = await fetch(base + "/echo", {
+        method: "POST",
+        headers: { "content-type": "application/unknown" },
+        body: "abcd",
+      })
+      expect(await fallback.json()).toEqual({ fallback: 4 })
+    })
+  })
+
+  test("custom parser overrides default json, sees decompressed bytes, and maps throws to 400", async () => {
+    const seen: Array<{ essence: string; charset?: string }> = []
+    const app = createApp<{ body?: unknown }>()
+      .use(
+        body({
+          raw: true,
+          verify: (raw) => raw.byteLength > 0,
+          parsers: {
+            "application/json": (raw, _ctx, info) => {
+              seen.push({ essence: info.essence, charset: info.charset })
+              const text = new TextDecoder().decode(raw)
+              if (text === "boom") throw new Error("bad custom body")
+              return { customJson: text }
+            },
+          },
+        }),
+      )
+      .post("/echo", ({ state }) => Response.json({ body: state.body, raw: state.rawBody!.byteLength }))
+    await withApp(app, async (base) => {
+      const plain = await fetch(base + "/echo", {
+        method: "POST",
+        headers: { "content-type": "application/json; charset=utf-8" },
+        body: '{"a":1}',
+      })
+      expect(await plain.json()).toEqual({ body: { customJson: '{"a":1}' }, raw: 7 })
+      expect(seen[0]).toEqual({ essence: "application/json", charset: "utf-8" })
+
+      const gzipBytes = Bun.gzipSync(new TextEncoder().encode('{"g":1}'))
+      const compressed = await fetch(base + "/echo", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-encoding": "gzip",
+        },
+        body: gzipBytes,
+      })
+      expect(await compressed.json()).toEqual({
+        body: { customJson: '{"g":1}' },
+        raw: gzipBytes.byteLength,
+      })
+
+      const bad = await fetch(base + "/echo", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "boom",
+      })
+      expect(bad.status).toBe(400)
+      expect((await bad.json()) as any).toMatchObject({
+        error: { code: "bad_request", message: "Invalid request body" },
+      })
+    })
+  })
+
+  test("custom parser result is reused from the body cache and options validate eagerly", async () => {
+    let calls = 0
+    const middleware = body({
+      parsers: {
+        "text/x-count": (raw) => {
+          calls++
+          return { count: raw.byteLength }
+        },
+      },
+    })
+    const req = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: { "content-type": "text/x-count" },
+      body: "hello",
+    })
+    const firstCtx: any = { req, params: {}, state: {} }
+    const first = await middleware(firstCtx, () => new Response("ok"))
+    expect(first.status).toBe(200)
+    expect(firstCtx.state.body).toEqual({ count: 5 })
+    const secondCtx: any = { req, params: {}, state: {} }
+    await middleware(secondCtx, () => new Response("ok"))
+    expect(secondCtx.state.body).toEqual({ count: 5 })
+    expect(calls).toBe(1)
+
+    expect(() => body({ parsers: null as any })).toThrow(TypeError)
+    expect(() => body({ parsers: [] as any })).toThrow(TypeError)
+    expect(() => body({ parsers: { "": () => null } })).toThrow(TypeError)
+    expect(() => body({ parsers: { "a/b;c=d": () => null } })).toThrow(TypeError)
+    expect(() => body({ parsers: { "a/b": null as any } })).toThrow(TypeError)
+  })
+})
+
+describe("body parser and verify error paths", () => {
+  test("async parser rejection and async verify rejection return 400", async () => {
+    const app = createApp<{ body?: unknown }>()
+      .use(
+        body({
+          parsers: {
+            "application/x-reject": async () => {
+              throw new Error("parser failed")
+            },
+            "application/x-thenable": () => ({
+              then(_resolve: any, reject: any) {
+                reject(new Error("thenable failed"))
+              },
+            }) as any,
+          },
+        }),
+      )
+      .post("/echo", ({ state }) => Response.json(state.body))
+    const res = await app.request("/echo", {
+      method: "POST",
+      headers: { "content-type": "application/x-reject" },
+      body: "x",
+    })
+    expect(res.status).toBe(400)
+    const thenableRes = await app.request("/echo", {
+      method: "POST",
+      headers: { "content-type": "application/x-thenable" },
+      body: "x",
+    })
+    expect(thenableRes.status).toBe(400)
+
+    const verifyApp = createApp<{ body?: unknown }>()
+      .use(
+        body({
+          verify: async () => {
+            throw new Error("verify failed")
+          },
+        }),
+      )
+      .post("/echo", ({ state }) => Response.json(state.body))
+    const verifyRes = await verifyApp.request("/echo", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    })
+    expect(verifyRes.status).toBe(400)
+  })
+
+  test("cached body reuse re-runs async verify and maps rejection to 400", async () => {
+    const req = new Request("http://localhost/echo", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: '{"ok":true}',
+    })
+    const firstCtx: any = { req, params: {}, state: {} }
+    await body()(firstCtx, () => new Response("ok"))
+    const secondCtx: any = { req, params: {}, state: {} }
+    const res = await body({
+      verify: async () => {
+        throw new Error("cached verify failed")
+      },
+    })(secondCtx, () => new Response("ok"))
+    expect(res.status).toBe(400)
+    const thirdCtx: any = { req, params: {}, state: {} }
+    const falseRes = await body({ verify: async () => false })(thirdCtx, () => new Response("ok"))
+    expect(falseRes.status).toBe(400)
+  })
+})

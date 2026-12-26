@@ -30,6 +30,16 @@ export type Context<State = {}> = {
   clientIp?: string
   /** The Bun server handling this request (e.g. for `server.upgrade(req)`). */
   server?: Bun.Server<any>
+  /**
+   * Request pathname, computed lazily from `req.url` (repeated leading
+   * slashes collapsed like Bun's router). Cached per request.
+   */
+  path: string
+  /**
+   * Parsed query string, computed lazily from `req.url`. Cached per request
+   * as a Web `URLSearchParams`.
+   */
+  query: URLSearchParams
 }
 
 export type Handler<State = {}> = (ctx: Context<State>) => Response | Promise<Response>
@@ -227,10 +237,11 @@ export function runPlugin(plugin: unknown, app: unknown): void {
 
 // --- Shared request context -------------------------------------------------
 
-export const RESOLVED_SIGNAL = Symbol("mushiki.signal")
-const CLIENT_IP_VALUE = Symbol("mushiki.clientIp")
-const PARAMS_VALUE = Symbol("mushiki.params")
-const STATE_VALUE = Symbol("mushiki.state")
+export const RESOLVED_SIGNAL = Symbol()
+export const PATHNAME = Symbol()
+const CLIENT_IP_VALUE = Symbol()
+const PARAMS_VALUE = Symbol()
+const STATE_VALUE = Symbol()
 
 // Own enumerable lazy accessors: reading or spreading a context materializes
 // the value, so `{ ...ctx }` keeps `signal` and `clientIp` (unlike prototype
@@ -238,15 +249,12 @@ const STATE_VALUE = Symbol("mushiki.state")
 function lazyAccessor(
   slot: symbol,
   init: (ctx: any) => any,
-  allowUndefined = false,
 ): PropertyDescriptor {
   return {
     enumerable: true,
     configurable: true,
     get(this: any) {
-      const value = this[slot]
-      if (value !== undefined) return value
-      if (allowUndefined && slot in this) return undefined
+      if (slot in this) return this[slot]
       return (this[slot] = init(this))
     },
     set(this: any, value: any) {
@@ -270,10 +278,11 @@ const CONTEXT_ACCESSORS: PropertyDescriptorMap = {
       }
       return value
     },
-    true,
   ),
   params: lazyAccessor(PARAMS_VALUE, EMPTY_INITIAL_STATE),
   state: lazyAccessor(STATE_VALUE, EMPTY_INITIAL_STATE),
+  path: lazyAccessor(PATHNAME, pathnameOf),
+  query: lazyAccessor(Symbol(), (ctx) => new URL(ctx.req.url).searchParams),
 }
 
 export class RequestContext<State> {
@@ -284,6 +293,8 @@ export class RequestContext<State> {
   declare server: Bun.Server<any> | undefined
   declare signal: AbortSignal
   declare clientIp: string | undefined
+  declare path: string
+  declare query: URLSearchParams
 
   constructor(
     req: Request,
@@ -468,7 +479,7 @@ export function parseRouteArgs<State>(
     throw new TypeError(`route path must start with "/": ${JSON.stringify(path)}`)
   }
   if (args.length === 0) {
-    throw new TypeError(`route ${path} requires a handler`)
+    throw new TypeError(`${path} needs handler`)
   }
   for (let i = 0; i < args.length - 1; i++) {
     assertFunction(args[i], `middleware for route ${path}`)
@@ -480,10 +491,10 @@ export function parseRouteArgs<State>(
     !(handler instanceof Blob) &&
     (typeof handler !== "object" || handler === null)
   ) {
-    throw new TypeError(`route ${path} handler must be a function or static route value`)
+    throw new TypeError(`${path}: handler must be a function or static route value`)
   }
   if (isDirRoute(handler) && !path.endsWith("/*")) {
-    throw new TypeError(`static directory route ${path} must end with "/*"`)
+    throw new TypeError(`static dir route ${path} must end with "/*"`)
   }
   const middlewares = args.slice(0, -1) as Middleware<State>[]
   const finalizers: FinalizeHandler<State>[] = []
@@ -493,8 +504,6 @@ export function parseRouteArgs<State>(
   }
   return { h: handler, m: middlewares, f: finalizers }
 }
-
-export const PATHNAME = Symbol("mushiki.pathname")
 
 export type PathnameResolver = (ctx: Context<any>) => string
 

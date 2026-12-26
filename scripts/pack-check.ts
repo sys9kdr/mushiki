@@ -98,6 +98,7 @@ const SUBPATHS: Record<string, string> = {
   overload: "createOverloadGuard",
   proxy: "proxy",
   "rate-limit": "rateLimit",
+  "request-id": "requestId",
   response: "json",
   "route-meta": "setRouteMeta",
   "server-timing": "serverTiming",

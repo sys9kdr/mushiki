@@ -99,6 +99,39 @@ export function html(value: string, init?: ResponseInit): TypedResponse<string> 
   }) as TypedResponse<string>
 }
 
+/** Redirect status codes accepted by {@link redirect}. */
+export type RedirectStatus = 301 | 302 | 303 | 307 | 308
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+
+/**
+ * Build a redirect response with a `Location` header (default `302`).
+ * Null-body statuses are preserved; optional headers/statusText are applied.
+ */
+export function redirect(
+  location: string,
+  status: RedirectStatus = 302,
+  init?: ResponseInit,
+): TypedResponse<null> {
+  if (typeof location !== "string" || location.length === 0) {
+    throw new TypeError("redirect location must be a non-empty string")
+  }
+  if (!REDIRECT_STATUSES.has(status)) {
+    throw new TypeError(
+      `redirect status must be one of 301, 302, 303, 307, 308 (got ${status})`,
+    )
+  }
+  const headers = new Headers(
+    init?.headers as ConstructorParameters<typeof Headers>[0],
+  )
+  headers.set("location", location)
+  return new Response(null, {
+    ...init,
+    status,
+    headers,
+  }) as TypedResponse<null>
+}
+
 function isStreamSource(value: any): value is StreamSource {
   return (
     value instanceof ReadableStream ||

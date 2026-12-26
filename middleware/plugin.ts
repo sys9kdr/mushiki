@@ -75,7 +75,7 @@ export function createDefinedPlugin<AppT, Id extends string, R = void>(
   definition: GenericPluginDefinition<AppT, Id, R>,
 ): GenericIdentifiedPlugin<AppT, Id, R> {
   if (!definition || typeof definition !== "object" || Array.isArray(definition)) {
-    throw new TypeError("definePlugin requires a definition object")
+    throw new TypeError("definePlugin needs a definition object")
   }
   const { id, version, dependsOn, fn } = definition
   if (typeof id !== "string" || !id) {
@@ -87,7 +87,7 @@ export function createDefinedPlugin<AppT, Id extends string, R = void>(
   if (dependsOn !== undefined) {
     if (!Array.isArray(dependsOn)) throw new TypeError("dependsOn must be an array")
     if (dependsOn.some((dependency) => typeof dependency !== "string" || !dependency)) {
-      throw new TypeError("dependsOn entries must be non-empty strings")
+      throw new TypeError("dependsOn entries must be non-empty")
     }
   }
   if (typeof fn !== "function") throw new TypeError("fn must be a function")

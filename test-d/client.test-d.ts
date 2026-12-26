@@ -694,3 +694,33 @@ void inferredTestUser
 inferredTestClient.get("/users/:id")
 // @ts-expect-error unknown route in inferred app route map
 inferredTestClient.get("/missing")
+
+// --- Test client cookie jar and redirect options ---
+import {
+  CookieJar,
+  createCookieJar,
+  createTestClient as createTestClientWithOptions,
+  type FollowRedirectsOptions,
+  type TestClientOptions,
+} from "../middleware/testing.ts"
+
+const jar: CookieJar = createCookieJar()
+jar.set("sid", "abc", { path: "/", httpOnly: true })
+const jarValue: string | undefined = jar.get("sid")
+const jarHeader: string = jar.headerFor("http://localhost/")
+jar.addFromResponse(new Response("ok", { headers: { "set-cookie": "a=1; Path=/" } }), "http://localhost/")
+const deleted: boolean = jar.delete("a")
+jar.clear()
+const jarSize: number = jar.size
+void jarValue
+void jarHeader
+void deleted
+void jarSize
+
+const redirectOptions: FollowRedirectsOptions = { maxHops: 5 }
+const testOptions: TestClientOptions = {
+  cookies: jar,
+  followRedirects: redirectOptions,
+}
+const jarClient = createTestClientWithOptions(createApp(), testOptions)
+void jarClient

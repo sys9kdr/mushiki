@@ -474,3 +474,29 @@ describe("stream async iterables and textStream", () => {
     expect(returned).toBe(1)
   })
 })
+
+describe("redirect helper", () => {
+  test("builds redirects with default 302 and custom status/headers", async () => {
+    const { redirect } = await import("../index.ts")
+    const res = redirect("/next")
+    expect(res.status).toBe(302)
+    expect(res.headers.get("location")).toBe("/next")
+    expect(res.body).toBeNull()
+
+    const custom = redirect("https://example.com/a", 308, {
+      statusText: "Permanent Redirect",
+      headers: { "x-keep": "1", location: "/ignored" },
+    })
+    expect(custom.status).toBe(308)
+    expect(custom.statusText).toBe("Permanent Redirect")
+    expect(custom.headers.get("location")).toBe("https://example.com/a")
+    expect(custom.headers.get("x-keep")).toBe("1")
+    expect(custom.body).toBeNull()
+  })
+
+  test("validates location and redirect status", async () => {
+    const { redirect } = await import("../index.ts")
+    expect(() => redirect("")).toThrow(TypeError)
+    expect(() => redirect("/x", 200 as any)).toThrow(TypeError)
+  })
+})

@@ -2008,3 +2008,103 @@ void wsHandlers
 // @ts-expect-error data factory must return the declared Data shape
 const badWsHandlers: WsHandlers<{}, { room: string }> = { data: () => ({ room: 1 }) }
 void badWsHandlers
+
+// --- Lazy context, conditional helpers, redirects, cookies, mount, on ---
+import {
+  clearCookie,
+  except,
+  getCookie,
+  redirect,
+  requestId,
+  unless,
+  when,
+  type BodyParser,
+  type CookieState,
+  type FetchHandler,
+  type MiddlewarePredicate,
+  type MountHandler,
+  type RedirectStatus,
+  type RequestIdOptions,
+  type RequestIdState,
+  type SetCookieOptions,
+  type TypedResponse,
+} from "../index.ts"
+
+const lazyContextApp = createApp().get("/lazy", (ctx) => {
+  const path: string = ctx.path
+  const query: URLSearchParams = ctx.query
+  void path
+  void query
+  return new Response("ok")
+})
+void lazyContextApp
+
+const redirectResponse: TypedResponse<null> = redirect("/next")
+const redirectStatus: RedirectStatus = 307
+void redirectResponse
+void redirectStatus
+
+const cookieResponse: Response = clearCookie(new Response("ok"), "sid", {
+  path: "/",
+  httpOnly: true,
+} satisfies Omit<SetCookieOptions, "maxAge" | "expires">)
+const cookieValue: string | undefined = getCookie("a=1", "a")
+void cookieResponse
+void cookieValue
+
+const reqIdOptions: RequestIdOptions = { header: "x-id", responseHeader: false }
+const reqIdState: RequestIdState = { requestId: "id" }
+const reqIdMiddleware: Middleware<RequestIdState> = requestId(reqIdOptions)
+void reqIdState
+void reqIdMiddleware
+
+const predicate: MiddlewarePredicate<{ user?: string }> = (ctx) => ctx.state.user === "a"
+const conditional1: Middleware<{ user?: string }> = when(predicate, (ctx, next) => next(ctx))
+const conditional2: Middleware<{ user?: string }> = unless(predicate, (ctx, next) => next(ctx))
+const conditional3: Middleware<{ user?: string }> = except(
+  (ctx, next) => next(ctx),
+  "/health",
+  "/api/*",
+)
+const conditional4: Middleware<{ user?: string }> = except(["/a", "/b"], (ctx, next) => next(ctx))
+void conditional1
+void conditional2
+void conditional3
+void conditional4
+
+const customParser: BodyParser<{ body?: unknown }> = (raw, ctx, info) => ({
+  size: raw.byteLength,
+  essence: info.essence,
+  hasState: ctx.state !== undefined,
+})
+const customParsedApp = createApp<{ body?: unknown }>()
+  .use(body({ parsers: { "application/x-custom": customParser } }))
+  .post("/parse", ({ state }) => Response.json(state.body))
+void customParsedApp
+
+const fetchHandler: FetchHandler = async (req) => new Response(new URL(req.url).pathname)
+const mountHandler: MountHandler = { fetch: fetchHandler }
+const rawMountedApp = createApp()
+  .mount("/raw", fetchHandler)
+  .mount("/obj", mountHandler)
+  .mount("/app", createApp().get("/x", () => new Response("x")))
+void rawMountedApp
+
+const multiApp = createApp()
+  .on(["GET", "POST"], "/multi", () => new Response("ok"))
+  .on("delete", "/one", () => new Response("ok"))
+type _OnRouteMap = Expect<
+  Equal<
+    keyof RoutesOf<typeof multiApp>,
+    "/multi" | "/one"
+  >
+>
+type _OnMethods = Expect<
+  Equal<
+    Extract<keyofRoutes<typeof multiApp, "/multi">, "get" | "post" | "delete">,
+    "get" | "post"
+  >
+>
+type keyofRoutes<A, P extends string> = P extends keyof RoutesOf<A>
+  ? keyof RoutesOf<A>[P]
+  : never

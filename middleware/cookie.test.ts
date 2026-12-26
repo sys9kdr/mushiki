@@ -129,3 +129,30 @@ describe("cookie", () => {
     })
   })
 })
+
+describe("cookie helpers", () => {
+  test("getCookie returns decoded value and rejects duplicates", async () => {
+    const { getCookie } = await import("../index.ts")
+    expect(getCookie("a=hello%20world; b=2", "a")).toBe("hello world")
+    expect(getCookie("a=1; a=2", "a")).toBeUndefined()
+    expect(getCookie(null, "a")).toBeUndefined()
+  })
+
+  test("clearCookie expires a cookie while preserving attributes", async () => {
+    const { clearCookie } = await import("../index.ts")
+    const res = clearCookie(new Response("ok"), "sid", {
+      path: "/",
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+    })
+    const header = res.headers.get("set-cookie") ?? ""
+    expect(header).toContain("sid=")
+    expect(header).toContain("Max-Age=0")
+    expect(header).toContain("Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+    expect(header).toContain("Path=/")
+    expect(header).toContain("HttpOnly")
+    expect(header).toContain("Secure")
+    expect(header).toContain("SameSite=Lax")
+  })
+})

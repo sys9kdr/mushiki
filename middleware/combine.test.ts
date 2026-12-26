@@ -247,3 +247,110 @@ describe("combine", () => {
     expect(() => (middlewareOnly as any)(testContext())).toThrow(/terminal handler/)
   })
 })
+
+describe("conditional middleware helpers", () => {
+  test("when/unless run based on a per-request predicate", async () => {
+    const { when, unless } = await import("../index.ts")
+    const app = createApp<{ ran?: string; ran2?: string }>()
+      .use(when((ctx) => ctx.req.headers.get("x-flag") === "1", (ctx, next) => {
+        ctx.state.ran = "when"
+        return next(ctx)
+      }))
+      .use(unless((ctx) => ctx.req.headers.get("x-skip") === "1", (ctx, next) => {
+        ctx.state.ran2 = "unless"
+        return next(ctx)
+      }))
+      .get("/", (ctx) => Response.json(ctx.state))
+    expect(await (await app.request("/", { headers: { "x-flag": "1" } })).json()).toEqual({
+      ran: "when",
+      ran2: "unless",
+    })
+    expect(await (await app.request("/", { headers: { "x-skip": "1" } })).json()).toEqual({})
+  })
+
+  test("except skips matching paths and accepts both argument orders", async () => {
+    const { except, when, unless } = await import("../index.ts")
+    const calls: string[] = []
+    const mw = (name: string): Middleware => (ctx, next) => {
+      calls.push(name)
+      return next(ctx)
+    }
+    const app = createApp()
+      .use(except("/health", mw("first")))
+      .use(except(mw("second"), "/api/*", "/users/:id"))
+      .use(except(["/array"], mw("third")))
+      .get("/health", () => new Response("ok"))
+      .get("/api/things", () => new Response("ok"))
+      .get("/users/42", () => new Response("ok"))
+      .get("/array", () => new Response("ok"))
+      .get("/other", () => new Response("ok"))
+
+    await app.request("/health")
+    expect(calls).toEqual(["second", "third"])
+    calls.length = 0
+    await app.request("/api/things")
+    expect(calls).toEqual(["first", "third"])
+    calls.length = 0
+    await app.request("/users/42")
+    expect(calls).toEqual(["first", "third"])
+    calls.length = 0
+    await app.request("/array")
+    expect(calls).toEqual(["first", "second"])
+    calls.length = 0
+    await app.request("/other")
+    expect(calls).toEqual(["first", "second", "third"])
+
+    expect(() => (except as any)()).toThrow(TypeError)
+    expect(() => (except as any)(mw("x"))).toThrow(TypeError)
+    expect(() => except("bad", mw("x"))).toThrow(TypeError)
+    expect(() => except(123 as any, mw("x"))).toThrow(TypeError)
+    expect(() => (when as any)(() => true)).toThrow(TypeError)
+    expect(() => when(123 as any, mw("x"))).toThrow(TypeError)
+    expect(() => unless(() => true, 123 as any)).toThrow(TypeError)
+  })
+
+  test("conditional finalizer hooks follow the same condition", async () => {
+    const { except, when } = await import("../index.ts")
+    const app = createApp()
+      .use(except(helmet(), "/open"))
+      .use(when((ctx) => ctx.req.headers.get("x-harden") === "1", helmet()))
+      .get("/open", () => new Response("ok"))
+      .get("/closed", () => new Response("ok"))
+    expect((await app.request("/open")).headers.get("x-content-type-options")).toBeNull()
+    expect((await app.request("/closed")).headers.get("x-content-type-options")).toBe("nosniff")
+    expect(
+      (await app.request("/open", { headers: { "x-harden": "1" } })).headers.get(
+        "x-content-type-options",
+      ),
+    ).toBe("nosniff")
+    const missing = await app.request("/missing")
+    expect(missing.status).toBe(404)
+    expect(missing.headers.get("x-content-type-options")).toBe("nosniff")
+  })
+})
+
+describe("conditional helper edge cases", () => {
+  test("wildcard segments in the middle and multiple middlewares in when/unless", async () => {
+    const { except, when, unless } = await import("../index.ts")
+    const calls: string[] = []
+    const mw = (name: string): Middleware => (ctx, next) => {
+      calls.push(name)
+      return next(ctx)
+    }
+    const app = createApp()
+      .use(except("/a/*/c", mw("skip-middle")))
+      .use(when(() => true, mw("w1"), mw("w2")))
+      .use(unless(() => false, mw("u1"), mw("u2")))
+      .get("/a/b/c", () => new Response("ok"))
+      .get("/a/b/d", () => new Response("ok"))
+    await app.request("/a/b/c")
+    expect(calls).toEqual(["w1", "w2", "u1", "u2"])
+    calls.length = 0
+    await app.request("/a/b/d")
+    expect(calls).toEqual(["skip-middle", "w1", "w2", "u1", "u2"])
+
+    expect(() => when(() => true, 123 as any)).toThrow(TypeError)
+    expect(() => (unless as any)(() => true)).toThrow(TypeError)
+    expect(() => unless(() => true, 123 as any)).toThrow(TypeError)
+  })
+})
