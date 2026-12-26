@@ -22,19 +22,19 @@
 - [x] **Timeout / Request size limit** (`timeout()` exposes 408 + AbortSignal; body size limits, multipart, and decompression limits are built into `body()`)
 - [x] **Lifecycle hooks** (startup/shutdown. `onStart`/`onShutdown`/`app.start()`. Needed for DB, Redis, queues, telemetry, etc.)
 - [x] **Plugin composition** (mechanism to package features and register them wholesale. `app.plugin()`)
-- [ ] **Streaming** (treat ReadableStream/AsyncIterable as first-class. Explicitly noted as "fits very well with deeHono's philosophy")
-- [ ] **Importing Fastify-style plugin encapsulation philosophy** (isolated by default, sharing is explicit)
+- [x] **Streaming** (Web Streams and SSE with backpressure, JSX `<Suspense>` streaming; async-iterable response helper is a backlog candidate)
+- [ ] **Importing Fastify-style plugin encapsulation philosophy** (intentionally not planned: considered overkill for Mushiki's composition model)
 - [x] **Guard input Standard Schema compliance** (design that doesn't force a Zod dependency. `validate()` conforms to Standard Schema V1)
 
 ## WANT (nice to have; explicitly noted as clearly lower priority)
 
-- [ ] Method override (explicitly noted as not mandatory)
-- [ ] Content negotiation (lower importance for a JSON-API-centric setup)
-- [ ] Static file serving (not mandatory for an API framework)
-- [ ] WebSocket (conditionally important for a Bun-based setup)
-- [ ] SSE (conditionally more important in the LLM era)
-- [ ] Automatic OpenAPI generation (explicitly noted as "there are cases where it isn't required")
-- [ ] Hono RPC-like type-safe client generation (explicitly noted as "not required, but attractive")
+- [ ] Method override (explicitly noted as not mandatory; still not included)
+- [x] Content negotiation (`accepts()` / `parseAccept()` helpers)
+- [x] Static file serving (`serveStatic()` and Bun-native `staticDir()`)
+- [x] WebSocket (global `websocket()`/`ws()` plus typed `wsRoute()` endpoints)
+- [x] SSE (`sse()` with async backpressure and cleanup)
+- [x] Automatic OpenAPI generation (`generateOpenApi()` + route/validation metadata)
+- [x] Hono RPC-like type-safe client generation (`mushiki/client` and `mushiki/testing`)
 
 ## (+α) Things that must explicitly NOT be included.
 
@@ -42,6 +42,7 @@ These don't fit into MUST/SHOULD/WANT, but are important negative claims in the 
 
 - DI containers
 - Full port of all Fastify lifecycle hooks (onRequest–onResponse)
+- Fastify-style plugin encapsulation / avvio scopes / decorators
 - Middleware priority system
 - Magic middleware registration via automatic directory scanning
 - Coupling ORM/DI/Validation into the framework core

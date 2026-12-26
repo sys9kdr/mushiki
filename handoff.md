@@ -14,8 +14,11 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
   matcher in `app.request()` (precomputed per-method exact/dynamic tables,
   in-place segment matching), `Bun.peek` synchronous buffered-body fast paths
   in `body()`, direct middleware-chain/finalizer wrapper fast paths, helmet/
-  auth/logger/cors/headers hot-path trims.
-- Features: `mushiki/tiny` (~14.1KB min / ~5.1KB gzip), expanded `validate`
+  auth/logger/cors/headers hot-path trims. Follow-up pass: skipped body-cache
+  lookup on first parse, synchronous streamed-body reads via `Bun.peek`,
+  single trailing `:param` matcher fast path, sync response completion paths,
+  and cached request lookups in auth/logger/cors.
+- Features: `mushiki/tiny` (~13.5KB min / ~5.1KB gzip), expanded `validate`
   (params/headers/cookie/stateKey), `validateResponse` (runtime + metadata),
   `derive`, route groups/mount/basePath/optional params/trailing-slash/
   diagnostics, typed WebSocket endpoints, route metadata/OpenAPI 3.1/MCP/
@@ -34,8 +37,10 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
   typed group builder.
 - Tooling: fair cross-framework benchmarks + updated baseline/gates,
   `scripts/size.ts` budget gate, parallel tests/coverage (`bunfig.toml`
-  minimal defaults), coverage gate pass (98.2% lines / 98.4% funcs),
-  46 subpaths, soak pass, aot:explain 0 warnings / aot:contract pass.
+  minimal defaults), coverage gate pass (98.3% lines / 98.3% funcs),
+  46 subpaths, parity/oracle regression tests for fast paths and new helpers,
+  soak pass, aot:explain 0 warnings / aot:contract pass. Borrowing research is
+  recorded in `docs/borrow-backlog.md` (Express/Hono/Fastify ROI ranking).
 - Still open:
   - **route-map limits**: TypeScript cannot observe mutations from
     void-returning block-style `group` callbacks or void plugins, so they
@@ -51,9 +56,11 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
     to tiny/shared core. Several metadata/validate subpaths are also close to
     their budgets.
   - **benchmark**: in-process direct/routed gaps vs Elysia codegen are much
-    smaller after the #41 pass (routed ~-27–38%, post-json direct ~-42%,
-    middleware-3 ~-50%), while real HTTP is ahead/tied; baseline is
-    machine-specific, refresh only after standalone runs. Tracked by #41.
+    smaller after the #41 passes (routed ~-27–38%, post-json direct ~-42%,
+    middleware-3 ~-50% across the two passes), while real HTTP is ahead/tied;
+    remaining post-json direct gap is mostly body parsing + `Response.json`
+    vs Elysia's native serializer. Baseline is machine-specific, refresh only
+    after standalone runs. Tracked by #41.
   - **regex params**: still intentionally rejected in favor of Bun's native
     router (documented tradeoff in README).
 
@@ -66,11 +73,11 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
   - `bun run verify` (lint + typecheck + type tests + tests + smoke + `pack:check`)
   - `bun scripts/coverage-gate.ts`
   - `bun run aot:contract` (passes; `aot:explain` has 0 warnings / 0 type errors)
-  - `bun scripts/mutation.ts --list` (77 anchors)
+  - `bun scripts/mutation.ts --list` (102 anchors)
   - `bun run soak`
   - `bun run bench` (baseline current; run alone, machine-specific)
   - `bun run bench:compare -- --gate` (and `--gate-frameworks` alone)
-  - `bun run size --gate` (46 entries within budget; tiny ~5139B gzip)
+  - `bun run size --gate` (46 entries within budget; tiny ~13.5KB min / ~5139B gzip)
 - `pack-check` currently covers 46 subpaths + root.
 
 ## Non-negotiable rules
@@ -150,7 +157,7 @@ docs, and route-map/validation/client APIs.
   (no concurrent tests/agents). Baseline is machine-specific; refresh only
   after confirming no real regression.
 
-### 2. Remaining polish
+### 2. Remaining polish and borrow candidates
 
 - Void-returning block-style `group` callbacks and plugins remain outside the
   phantom route map by TypeScript design (discarded method return types cannot
@@ -160,6 +167,11 @@ docs, and route-map/validation/client APIs.
 - `validateResponse` runtime stays Standard Schema V1 only; `jsonSchema` is
   metadata for OpenAPI/MCP.
 - Keep `mushiki/tiny` and shared metadata modules within their size budgets.
+- See `docs/borrow-backlog.md` for ranked Express/Hono/Fastify borrow ideas;
+  top candidates are `withJsonSchema`, `validateRequest`, async-iterable
+  streaming helpers, MCP runtime endpoint, OpenAPI docs UI, `ctx.query`/`ctx.path`,
+  and `client.sse()`/`client.stream()`. Fastify-style plugin encapsulation is
+  intentionally excluded.
 
 
 
