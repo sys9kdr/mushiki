@@ -104,11 +104,13 @@ import {
   type ResponseHeadersPatch,
   type ResponseStatusClass,
   type ResponseValidationMap,
+  type RoutesOf,
   type ResponseValidationSelector,
   type ServeConfig,
   type ServerTimingOptions,
   type StandardSchemaV1,
   type StaticDirOptions,
+  type StateOf,
   type StaticRouteValue,
   type TimingData,
   type TimingMetric,
@@ -193,9 +195,10 @@ scopedApp.get("/public", (ctx) => {
   return new Response()
 })
 
-// Route methods chain and return the same App type.
+// Route methods chain, preserve the app state, and accumulate the route map.
 const chained = app.get("/chain-a", () => new Response()).post("/chain-b", () => new Response())
-type _ChainReturnsApp = Expect<Equal<typeof chained, typeof app>>
+type _ChainReturnsApp = Expect<Equal<StateOf<typeof chained>, StateOf<typeof app>>>
+type _ChainRoutes = Expect<Equal<keyof RoutesOf<typeof chained>, "/chain-a" | "/chain-b">>
 
 // createApp accepts an initial state factory.
 const factoryApp = createApp<{ count: number }>(() => ({ count: 0 }))

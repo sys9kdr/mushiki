@@ -833,7 +833,41 @@ const user = await client.get("/users/:id", { params: { id: "42" }, parse: "json
 // user is typed from userSchema's Standard Schema output
 ```
 
-`PathParams<"/users/:id">` (alias `ExtractParams`) infers `{ id: string }` from path literals; `PathParams<"/users/:id?">` makes `id` optional and wildcards produce `{}`. Request schema inputs use `~standard.types.input` (falling back to the schema output) and responses use `OutputOf<S>` / `ResponseOfSchema<S>`. `ResponseOfRouteMeta<M>` and `ResponseOfValidation<V>` extract response types from route metadata and validation metadata shapes. Type-level params reject missing and extra keys, and runtime substitution performs the same checks. Existing `App<State>` types are unchanged; future phantom route maps can plug into the same `ClientRoutes` contract. Validation remains Standard Schema V1 only (no Zod/Valibot/TypeBox dependency).
+`PathParams<"/users/:id">` (alias `ExtractParams`) infers `{ id: string }` from path literals; `PathParams<"/users/:id?">` makes `id` optional, repeated parameters merge, trailing slashes are ignored, static percent-encoded segments stay literal, and wildcards produce `{}`. Request schema inputs use `~standard.types.input` (falling back to the schema output) and responses use `OutputOf<S>` / `ResponseOfSchema<S>`. `ResponseOfRouteMeta<M>` and `ResponseOfValidation<V>` extract response types from route metadata and validation metadata shapes. Type-level params reject missing and extra keys, and runtime substitution performs the same checks. Validation remains Standard Schema V1 only (no Zod/Valibot/TypeBox dependency).
+
+`App<State, Routes>` carries an additive phantom route map, so chained route registration (`get`/`post`/`put`/`patch`/`delete`/`head`/`options`/`all`), `describe`/`routeMeta`, expression-returning `group` callbacks, `mount`/`route`, and `defineRoutes` accumulate paths, methods, path params, handler/response types, metadata, and composed route middleware state at the type level. The client can read that map directly without importing the server runtime:
+
+```ts
+import { createApp, defineRoutes, validate } from "mushiki"
+import { createClient } from "mushiki/client"
+import type { ClientOf, RoutesOf, StateOf, TypedResponse } from "mushiki"
+
+const app = createApp<{ userId?: string }>()
+  .describe("/users/:id", {
+    responses: { "200": { schema: userSchema } },
+  })
+  .get("/users/:id", (ctx) => Response.json({ id: ctx.params.id }))
+  .post(
+    "/users",
+    validate(bodySchema, { responseSchema: userSchema }),
+    (ctx) => Response.json({ ok: true }, { status: 201 }),
+  )
+  .get("/typed", () => Response.json({ ok: true }) as TypedResponse<{ ok: boolean }>)
+
+const client = createClient<typeof app>({ baseUrl: "https://api.example.com" })
+const user = await client.get("/users/:id", { params: { id: "42" }, parse: "json" })
+// user is inferred from the route metadata/response schema
+
+const app2 = defineRoutes((route) =>
+  route.get("/health", () => new Response("ok")),
+)
+const client2: ClientOf<typeof app2> = createClient<typeof app2>({})
+type AppRoutes = RoutesOf<typeof app>
+type AppState = StateOf<typeof app>
+void client2
+```
+
+`createClient<typeof app>()` and `createTestClient(app)` infer allowed paths, methods, path params, and response types from the app's route map; explicit `createClient<typeof routes>()` maps remain compatible. `describe()` metadata (`responses` 2xx schemas), `validate(..., { responseSchema })`, and `TypedResponse<T>` handler returns feed response inference in that order. Route map paths are relative to any `baseUrl` path prefix (for example an app `basePath("/api")` paired with `baseUrl: "https://api.example.com/api"` keeps `/users/:id` in the map). Block-style `group` callbacks and void-returning plugins cannot be reflected in the phantom map; return the chained app or use `defineRoutes` when you need typed routes from them.
 
 `mushiki/testing` provides `createTestClient(app, options?)` (alias `testClient`) with the same path-literal API and parsing/error behavior, dispatching in-memory through `app.request()` with no server or socket:
 
@@ -841,11 +875,11 @@ const user = await client.get("/users/:id", { params: { id: "42" }, parse: "json
 import { createTestClient } from "mushiki/testing"
 
 const app = createApp().get("/users/:id", ({ params }) => Response.json({ id: params.id }))
-const client = createTestClient<typeof routes>(app)
+const client = createTestClient(app)
 const user = await client.get("/users/:id", { params: { id: "1" }, parse: "json" })
 ```
 
-It accepts the same `baseUrl`, `headers`, `throwOnError`, `routes`, and type-map options, plus an optional `fetch` override (defaults to `app.request`). `app.inspect()` remains available for asserting the registered route table alongside client calls.
+`createTestClient(app)` infers the app's phantom route map automatically; explicit `createTestClient<typeof routes>(app)` and `{ routes }` options remain supported. It accepts the same `baseUrl`, `headers`, `throwOnError`, `routes`, and type-map options, plus an optional `fetch` override (defaults to `app.request`). `app.inspect()` remains available for asserting the registered route table alongside client calls.
 
 ---
 

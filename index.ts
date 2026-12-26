@@ -35,6 +35,7 @@ import {
   type Method,
   type Middleware,
   type MiddlewareEntry,
+  type MiddlewareState,
   type MergeMiddlewareStates,
   type Next,
   type RouteHandler,
@@ -113,6 +114,12 @@ import {
   type DuplicatePluginOption,
   type Plugin,
 } from "./middleware/plugin.ts"
+import type {
+  ClientMethod,
+  ClientRoutes,
+  HandlerResponseBody,
+  PathParams,
+} from "./middleware/client.ts"
 
 export type ResponseHeadersPatch<State = {}> =
   | HeaderPatch
@@ -296,7 +303,186 @@ const defaultErrorHandler: ErrorHandler<any> = (error, _ctx) => {
   return errorResponse(500, message, { stack })
 }
 
-export class App<State = {}> {
+type NormalizeBasePath<P extends string> = P extends "/"
+  ? ""
+  : P extends `${infer Rest}/`
+    ? NormalizeBasePath<Rest>
+    : P
+
+type JoinRoutePath<Base extends string, P extends string> = NormalizeBasePath<Base> extends ""
+  ? P extends `/${string}`
+    ? P
+    : `/${P}`
+  : NormalizeBasePath<Base> extends infer Normalized extends string
+    ? P extends "/"
+      ? Normalized
+      : P extends `/${string}`
+        ? `${Normalized}${P}`
+        : `${Normalized}/${P}`
+    : never
+
+type RoutePathEntry<RouteMap extends ClientRoutes, P extends string> = P extends keyof RouteMap
+  ? RouteMap[P]
+  : {}
+
+type RoutePathMeta<RouteMap extends ClientRoutes, P extends string> = "meta" extends keyof RoutePathEntry<
+  RouteMap,
+  P
+>
+  ? NonNullable<RoutePathEntry<RouteMap, P>["meta"]>
+  : never
+
+type MergeRouteMetaTypes<A, B> = [A] extends [never]
+  ? B
+  : A extends object
+    ? B extends object
+      ? Omit<A, keyof B> &
+          B &
+          ("responses" extends keyof A
+            ? "responses" extends keyof B
+              ? {
+                  responses: NonNullable<A["responses"]> & NonNullable<B["responses"]>
+                }
+              : {}
+            : {})
+      : B
+    : B
+
+type MiddlewareResponseSchema<M> = M extends {
+  readonly __mushikiResponseSchema?: infer R
+}
+  ? [NonNullable<R>] extends [never]
+    ? never
+    : NonNullable<R>
+  : never
+
+type LastResponseSchema<A, B> = [B] extends [never] ? A : B
+
+type MiddlewaresResponseSchema<M1 = never, M2 = never, M3 = never> = LastResponseSchema<
+  LastResponseSchema<MiddlewareResponseSchema<M1>, MiddlewareResponseSchema<M2>>,
+  MiddlewareResponseSchema<M3>
+>
+
+type HandlerReturn<H> = H extends (...args: any[]) => infer R ? Awaited<R> : H
+
+type ResponseBodyField<H> = [HandlerResponseBody<H>] extends [never]
+  ? {}
+  : [unknown] extends [HandlerResponseBody<H>]
+    ? {}
+    : { responseBody: HandlerResponseBody<H> }
+
+type RouteSpecEntry<
+  FullPath extends string,
+  H,
+  ResponseSchema,
+  RouteState,
+  ExistingMeta,
+> = {
+  pathParams: PathParams<FullPath>
+  handler: HandlerReturn<H>
+  state: RouteState
+} & ([ResponseSchema] extends [never] ? {} : { response: ResponseSchema }) &
+  ResponseBodyField<H> &
+  ([ExistingMeta] extends [never] ? {} : { meta: ExistingMeta })
+
+type AddRouteAt<
+  RouteMap extends ClientRoutes,
+  FullPath extends string,
+  MethodKey extends ClientMethod,
+  H,
+  ResponseSchema,
+  RouteState,
+> = RouteMap & {
+  [K in FullPath]: {
+    [MK in MethodKey]: RouteSpecEntry<
+      K,
+      H,
+      ResponseSchema,
+      RouteState,
+      RoutePathMeta<RouteMap, FullPath>
+    >
+  }
+}
+
+type AddRoute<
+  RouteMap extends ClientRoutes,
+  Base extends string,
+  P extends string,
+  MethodKey extends ClientMethod,
+  H,
+  ResponseSchema,
+  RouteState,
+> = string extends P
+  ? RouteMap
+  : string extends Base
+    ? RouteMap
+    : AddRouteAt<
+        RouteMap,
+        JoinRoutePath<Base, P>,
+        MethodKey,
+        H,
+        ResponseSchema,
+        RouteState
+      >
+
+type ExistingRouteMethods<RouteMap extends ClientRoutes, P extends string> = Extract<
+  keyof RoutePathEntry<RouteMap, P>,
+  ClientMethod
+>
+
+type MergeRouteSpecMeta<Spec, NewMeta> = "meta" extends keyof Spec
+  ? Spec & { meta: MergeRouteMetaTypes<NonNullable<Spec["meta"]>, NewMeta> }
+  : Spec & { meta: NewMeta }
+
+type AddPathMeta<
+  RouteMap extends ClientRoutes,
+  P extends string,
+  M extends RouteMeta,
+> = string extends P
+  ? RouteMap
+  : RouteMap & {
+      [K in P]: {
+        meta: MergeRouteMetaTypes<RoutePathMeta<RouteMap, P>, M>
+      } & {
+        [MK in ExistingRouteMethods<RouteMap, P>]: MergeRouteSpecMeta<
+          NonNullable<RoutePathEntry<RouteMap, P>[MK]>,
+          M
+        >
+      }
+    }
+
+type PrefixRouteMap<Prefix extends string, RouteMap extends ClientRoutes> = string extends Prefix
+  ? RouteMap
+  : {
+      [K in keyof RouteMap as K extends string ? JoinRoutePath<Prefix, K> : K]: RouteMap[K]
+    }
+
+type RouteApp<
+  State,
+  RouteMap extends ClientRoutes,
+  Base extends string,
+  P extends string,
+  MethodKey extends ClientMethod,
+  H,
+  ResponseSchema,
+  RouteState,
+> = App<
+  State,
+  AddRoute<RouteMap, Base, P, MethodKey, H, ResponseSchema, RouteState>,
+  Base
+>
+
+/** Extracts the application state type from an `App` type. */
+export type StateOf<T> = T extends { readonly __mushikiState?: infer S } ? S : never
+
+type RouteMapBivariant<RouteMap extends ClientRoutes> = {
+  bivarianceHack(route: RouteMap): void
+}["bivarianceHack"]
+
+export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends string = ""> {
+  declare readonly __mushikiState?: State
+  declare readonly __mushikiRoutes?: RouteMapBivariant<RouteMap>
+
   private routes: Route<State>[] = []
   private middlewares: MiddlewareEntry<State>[] = []
   private responseFinalizers: FinalizerEntry<State>[] = []
@@ -472,7 +658,7 @@ export class App<State = {}> {
   use(...middlewares: [Middleware<State>, ...Middleware<State>[]]): this
   use<Ms extends readonly [Middleware<any>, ...Middleware<any>[]]>(
     ...middlewares: Ms
-  ): App<State & MergeMiddlewareStates<Ms>>
+  ): App<State & MergeMiddlewareStates<Ms>, RouteMap, Base>
   use(
     scope: string,
     ...middlewares: [Middleware<any>, ...Middleware<any>[]]
@@ -480,7 +666,7 @@ export class App<State = {}> {
   use(
     scope: string | Middleware<any>,
     ...middlewares: Middleware<any>[]
-  ): this {
+  ): any {
     this.requestPlan = undefined
     if (typeof scope === "string") {
       if (middlewares.length === 0) {
@@ -532,7 +718,13 @@ export class App<State = {}> {
    * path prefix. Registrations are flattened into full paths at definition
    * time; the callback runs synchronously with the prefix active.
    */
-  group(prefix: string, register: (group: App<State>) => void): this {
+  group<const Prefix extends string, const R>(
+    prefix: Prefix,
+    register: (group: App<State, {}, JoinRoutePath<Base, Prefix>>) => R,
+  ): [R] extends [App<any, infer GroupRoutes extends ClientRoutes, any>]
+    ? App<State, RouteMap & GroupRoutes, Base>
+    : this
+  group(prefix: string, register: (group: any) => any): any {
     assertFunction(register, "group callback")
     const normalized = normalizeRoutePrefix(prefix, "group prefix")
     const previous = this.groupPrefix
@@ -556,7 +748,11 @@ export class App<State = {}> {
    * under a mount prefix. Parent-level global middleware, notFound, onError,
    * and trailing-slash mode apply to the mounted routes.
    */
-  route(prefix: string, subApp: App<any>): this {
+  route<const Prefix extends string, SubRoutes extends ClientRoutes>(
+    prefix: Prefix,
+    subApp: App<any, SubRoutes, any>,
+  ): App<State, RouteMap & PrefixRouteMap<JoinRoutePath<Base, Prefix>, SubRoutes>, Base>
+  route(prefix: string, subApp: App<any>): any {
     if (!(subApp instanceof App)) {
       throw new TypeError("app.route()/mount() requires an App instance")
     }
@@ -593,7 +789,11 @@ export class App<State = {}> {
   }
 
   /** Alias for `route()`. */
-  mount(prefix: string, subApp: App<any>): this {
+  mount<const Prefix extends string, SubRoutes extends ClientRoutes>(
+    prefix: Prefix,
+    subApp: App<any, SubRoutes, any>,
+  ): App<State, RouteMap & PrefixRouteMap<JoinRoutePath<Base, Prefix>, SubRoutes>, Base>
+  mount(prefix: string, subApp: App<any>): any {
     return this.route(prefix, subApp)
   }
 
@@ -682,13 +882,21 @@ export class App<State = {}> {
    * responses, ...) to a route path. May be called before or after route
    * registration and merges with earlier metadata for the same path.
    */
-  describe(path: string, meta: RouteMeta): this {
+  describe<const P extends string, const M extends RouteMeta>(
+    path: P,
+    meta: M,
+  ): App<State, AddPathMeta<RouteMap, P, M>, Base>
+  describe(path: string, meta: RouteMeta): any {
     setRouteMeta(this, path, meta)
     return this
   }
 
   /** Alias for `describe()`. */
-  routeMeta(path: string, meta: RouteMeta): this {
+  routeMeta<const P extends string, const M extends RouteMeta>(
+    path: P,
+    meta: M,
+  ): App<State, AddPathMeta<RouteMap, P, M>, Base>
+  routeMeta(path: string, meta: RouteMeta): any {
     return this.describe(path, meta)
   }
 
@@ -710,187 +918,563 @@ export class App<State = {}> {
     return this.inspect()
   }
 
-  get(path: string, handler: Handler<State> | StaticRouteValue): this
-  get<S1 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    handler: Handler<State & S1> | StaticRouteValue,
-  ): this
-  get<S1 extends object, S2 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    handler: Handler<State & S1 & S2> | StaticRouteValue,
-  ): this
-  get<S1 extends object, S2 extends object, S3 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    mw3: Middleware<S3>,
-    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
-  ): this
-  get(path: string, ...args: any[]): this {
+  get<const P extends string, H extends Handler<State> | StaticRouteValue>(
+    path: P,
+    handler: H,
+  ): RouteApp<State, RouteMap, Base, P, "get", H, never, State>
+  get<
+    const P extends string,
+    M1 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "get",
+    H,
+    MiddlewaresResponseSchema<M1>,
+    State & MiddlewareState<M1>
+  >
+  get<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1> & MiddlewareState<M2>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "get",
+    H,
+    MiddlewaresResponseSchema<M1, M2>,
+    State & MiddlewareState<M1> & MiddlewareState<M2>
+  >
+  get<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    M3 extends Middleware<any>,
+    H extends
+      | Handler<State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>>
+      | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    mw3: M3,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "get",
+    H,
+    MiddlewaresResponseSchema<M1, M2, M3>,
+    State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>
+  >
+  get(path: string, ...args: any[]): any {
     return this.add(["GET"], path, args)
   }
 
-  post(path: string, handler: Handler<State> | StaticRouteValue): this
-  post<S1 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    handler: Handler<State & S1> | StaticRouteValue,
-  ): this
-  post<S1 extends object, S2 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    handler: Handler<State & S1 & S2> | StaticRouteValue,
-  ): this
-  post<S1 extends object, S2 extends object, S3 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    mw3: Middleware<S3>,
-    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
-  ): this
-  post(path: string, ...args: any[]): this {
+  post<const P extends string, H extends Handler<State> | StaticRouteValue>(
+    path: P,
+    handler: H,
+  ): RouteApp<State, RouteMap, Base, P, "post", H, never, State>
+  post<
+    const P extends string,
+    M1 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "post",
+    H,
+    MiddlewaresResponseSchema<M1>,
+    State & MiddlewareState<M1>
+  >
+  post<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1> & MiddlewareState<M2>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "post",
+    H,
+    MiddlewaresResponseSchema<M1, M2>,
+    State & MiddlewareState<M1> & MiddlewareState<M2>
+  >
+  post<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    M3 extends Middleware<any>,
+    H extends
+      | Handler<State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>>
+      | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    mw3: M3,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "post",
+    H,
+    MiddlewaresResponseSchema<M1, M2, M3>,
+    State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>
+  >
+  post(path: string, ...args: any[]): any {
     return this.add(["POST"], path, args)
   }
 
-  put(path: string, handler: Handler<State> | StaticRouteValue): this
-  put<S1 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    handler: Handler<State & S1> | StaticRouteValue,
-  ): this
-  put<S1 extends object, S2 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    handler: Handler<State & S1 & S2> | StaticRouteValue,
-  ): this
-  put<S1 extends object, S2 extends object, S3 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    mw3: Middleware<S3>,
-    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
-  ): this
-  put(path: string, ...args: any[]): this {
+  put<const P extends string, H extends Handler<State> | StaticRouteValue>(
+    path: P,
+    handler: H,
+  ): RouteApp<State, RouteMap, Base, P, "put", H, never, State>
+  put<
+    const P extends string,
+    M1 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "put",
+    H,
+    MiddlewaresResponseSchema<M1>,
+    State & MiddlewareState<M1>
+  >
+  put<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1> & MiddlewareState<M2>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "put",
+    H,
+    MiddlewaresResponseSchema<M1, M2>,
+    State & MiddlewareState<M1> & MiddlewareState<M2>
+  >
+  put<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    M3 extends Middleware<any>,
+    H extends
+      | Handler<State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>>
+      | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    mw3: M3,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "put",
+    H,
+    MiddlewaresResponseSchema<M1, M2, M3>,
+    State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>
+  >
+  put(path: string, ...args: any[]): any {
     return this.add(["PUT"], path, args)
   }
 
-  patch(path: string, handler: Handler<State> | StaticRouteValue): this
-  patch<S1 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    handler: Handler<State & S1> | StaticRouteValue,
-  ): this
-  patch<S1 extends object, S2 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    handler: Handler<State & S1 & S2> | StaticRouteValue,
-  ): this
-  patch<S1 extends object, S2 extends object, S3 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    mw3: Middleware<S3>,
-    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
-  ): this
-  patch(path: string, ...args: any[]): this {
+  patch<const P extends string, H extends Handler<State> | StaticRouteValue>(
+    path: P,
+    handler: H,
+  ): RouteApp<State, RouteMap, Base, P, "patch", H, never, State>
+  patch<
+    const P extends string,
+    M1 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "patch",
+    H,
+    MiddlewaresResponseSchema<M1>,
+    State & MiddlewareState<M1>
+  >
+  patch<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1> & MiddlewareState<M2>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "patch",
+    H,
+    MiddlewaresResponseSchema<M1, M2>,
+    State & MiddlewareState<M1> & MiddlewareState<M2>
+  >
+  patch<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    M3 extends Middleware<any>,
+    H extends
+      | Handler<State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>>
+      | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    mw3: M3,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "patch",
+    H,
+    MiddlewaresResponseSchema<M1, M2, M3>,
+    State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>
+  >
+  patch(path: string, ...args: any[]): any {
     return this.add(["PATCH"], path, args)
   }
 
-  delete(path: string, handler: Handler<State> | StaticRouteValue): this
-  delete<S1 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    handler: Handler<State & S1> | StaticRouteValue,
-  ): this
-  delete<S1 extends object, S2 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    handler: Handler<State & S1 & S2> | StaticRouteValue,
-  ): this
-  delete<S1 extends object, S2 extends object, S3 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    mw3: Middleware<S3>,
-    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
-  ): this
-  delete(path: string, ...args: any[]): this {
+  delete<const P extends string, H extends Handler<State> | StaticRouteValue>(
+    path: P,
+    handler: H,
+  ): RouteApp<State, RouteMap, Base, P, "delete", H, never, State>
+  delete<
+    const P extends string,
+    M1 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "delete",
+    H,
+    MiddlewaresResponseSchema<M1>,
+    State & MiddlewareState<M1>
+  >
+  delete<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1> & MiddlewareState<M2>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "delete",
+    H,
+    MiddlewaresResponseSchema<M1, M2>,
+    State & MiddlewareState<M1> & MiddlewareState<M2>
+  >
+  delete<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    M3 extends Middleware<any>,
+    H extends
+      | Handler<State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>>
+      | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    mw3: M3,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "delete",
+    H,
+    MiddlewaresResponseSchema<M1, M2, M3>,
+    State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>
+  >
+  delete(path: string, ...args: any[]): any {
     return this.add(["DELETE"], path, args)
   }
 
-  head(path: string, handler: Handler<State> | StaticRouteValue): this
-  head<S1 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    handler: Handler<State & S1> | StaticRouteValue,
-  ): this
-  head<S1 extends object, S2 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    handler: Handler<State & S1 & S2> | StaticRouteValue,
-  ): this
-  head<S1 extends object, S2 extends object, S3 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    mw3: Middleware<S3>,
-    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
-  ): this
-  head(path: string, ...args: any[]): this {
+  head<const P extends string, H extends Handler<State> | StaticRouteValue>(
+    path: P,
+    handler: H,
+  ): RouteApp<State, RouteMap, Base, P, "head", H, never, State>
+  head<
+    const P extends string,
+    M1 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "head",
+    H,
+    MiddlewaresResponseSchema<M1>,
+    State & MiddlewareState<M1>
+  >
+  head<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1> & MiddlewareState<M2>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "head",
+    H,
+    MiddlewaresResponseSchema<M1, M2>,
+    State & MiddlewareState<M1> & MiddlewareState<M2>
+  >
+  head<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    M3 extends Middleware<any>,
+    H extends
+      | Handler<State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>>
+      | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    mw3: M3,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "head",
+    H,
+    MiddlewaresResponseSchema<M1, M2, M3>,
+    State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>
+  >
+  head(path: string, ...args: any[]): any {
     return this.add(["HEAD"], path, args)
   }
 
-  options(path: string, handler: Handler<State> | StaticRouteValue): this
-  options<S1 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    handler: Handler<State & S1> | StaticRouteValue,
-  ): this
-  options<S1 extends object, S2 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    handler: Handler<State & S1 & S2> | StaticRouteValue,
-  ): this
-  options<S1 extends object, S2 extends object, S3 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    mw3: Middleware<S3>,
-    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
-  ): this
-  options(path: string, ...args: any[]): this {
+  options<const P extends string, H extends Handler<State> | StaticRouteValue>(
+    path: P,
+    handler: H,
+  ): RouteApp<State, RouteMap, Base, P, "options", H, never, State>
+  options<
+    const P extends string,
+    M1 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "options",
+    H,
+    MiddlewaresResponseSchema<M1>,
+    State & MiddlewareState<M1>
+  >
+  options<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1> & MiddlewareState<M2>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "options",
+    H,
+    MiddlewaresResponseSchema<M1, M2>,
+    State & MiddlewareState<M1> & MiddlewareState<M2>
+  >
+  options<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    M3 extends Middleware<any>,
+    H extends
+      | Handler<State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>>
+      | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    mw3: M3,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    "options",
+    H,
+    MiddlewaresResponseSchema<M1, M2, M3>,
+    State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>
+  >
+  options(path: string, ...args: any[]): any {
     return this.add(["OPTIONS"], path, args)
   }
 
-  all(path: string, handler: Handler<State> | StaticRouteValue): this
-  all<S1 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    handler: Handler<State & S1> | StaticRouteValue,
-  ): this
-  all<S1 extends object, S2 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    handler: Handler<State & S1 & S2> | StaticRouteValue,
-  ): this
-  all<S1 extends object, S2 extends object, S3 extends object>(
-    path: string,
-    mw1: Middleware<S1>,
-    mw2: Middleware<S2>,
-    mw3: Middleware<S3>,
-    handler: Handler<State & S1 & S2 & S3> | StaticRouteValue,
-  ): this
-  all(path: string, ...args: any[]): this {
+  all<const P extends string, H extends Handler<State> | StaticRouteValue>(
+    path: P,
+    handler: H,
+  ): RouteApp<State, RouteMap, Base, P, ClientMethod, H, never, State>
+  all<
+    const P extends string,
+    M1 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    ClientMethod,
+    H,
+    MiddlewaresResponseSchema<M1>,
+    State & MiddlewareState<M1>
+  >
+  all<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    H extends Handler<State & MiddlewareState<M1> & MiddlewareState<M2>> | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    ClientMethod,
+    H,
+    MiddlewaresResponseSchema<M1, M2>,
+    State & MiddlewareState<M1> & MiddlewareState<M2>
+  >
+  all<
+    const P extends string,
+    M1 extends Middleware<any>,
+    M2 extends Middleware<any>,
+    M3 extends Middleware<any>,
+    H extends
+      | Handler<State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>>
+      | StaticRouteValue,
+  >(
+    path: P,
+    mw1: M1,
+    mw2: M2,
+    mw3: M3,
+    handler: H,
+  ): RouteApp<
+    State,
+    RouteMap,
+    Base,
+    P,
+    ClientMethod,
+    H,
+    MiddlewaresResponseSchema<M1, M2, M3>,
+    State & MiddlewareState<M1> & MiddlewareState<M2> & MiddlewareState<M3>
+  >
+  all(path: string, ...args: any[]): any {
     return this.add([...ALL_METHODS], path, args)
   }
 
@@ -1072,7 +1656,13 @@ export class App<State = {}> {
     return this
   }
 
-  plugin(plugin: Plugin<State>): this {
+  plugin<const R>(
+    plugin: (app: App<State, {}, Base>) => R,
+  ): [R] extends [App<any, infer PluginRoutes extends ClientRoutes, any>]
+    ? App<State, RouteMap & PluginRoutes, Base>
+    : this
+  plugin(plugin: Plugin<State>): this
+  plugin(plugin: (app: any) => any): any {
     this.pluginRegistry.run(this, plugin)
     return this
   }
@@ -1683,7 +2273,7 @@ export function createApp<State extends object = {}>(
 export function createApp<State extends object = {}>(
   initialStateOrOptions?: InitialState<State> | AppOptions<State>,
   options?: AppOptions<State>,
-): App<State> {
+): App<State, any, any> {
   if (isAppOptions(initialStateOrOptions)) {
     return new App<State>(initialStateOrOptions.initialState, initialStateOrOptions)
   }
@@ -1691,6 +2281,29 @@ export function createApp<State extends object = {}>(
     initialStateOrOptions as InitialState<State> | undefined,
     options,
   )
+}
+
+/**
+ * Create an app through a route-definition callback. Return the chained app
+ * from the callback to preserve its typed route map; returning void keeps the
+ * app with an empty route map (runtime registrations still apply).
+ */
+export function defineRoutes<State extends object = {}, const R = unknown>(
+  register: (app: App<State, {}, "">) => R,
+): [R] extends [App<any, infer Routes extends ClientRoutes, any>]
+  ? App<State, Routes, "">
+  : App<State, {}, "">
+export function defineRoutes<State extends object = {}>(
+  register: (app: App<State, {}, "">) => unknown,
+): App<State, any, any> {
+  const app = createApp<State>()
+  const result = register(app)
+  if (isThenable(result)) {
+    throw new TypeError(
+      "defineRoutes callbacks must be synchronous; an async callback's registrations would race toBun()/start()",
+    )
+  }
+  return (result instanceof App ? result : app) as App<State, any, any>
 }
 
 const WS_HANDLERS = Symbol("mushiki.wsHandlers")
@@ -2840,23 +3453,30 @@ export type {
   ClientErrorInit,
   ClientMethod,
   ClientMethodInput,
+  ClientOf,
   ClientOptions,
+  ClientPathRoutes,
   ClientRequestOptions,
   ClientRequestOptionsFor,
   ClientResponse,
+  ClientRouteSource,
   ClientRouteSpec,
   ClientRoutes,
   ExtractParams,
   FetchLike,
+  HandlerResponseBody,
   InputOf,
   ParseMode,
   ParseResult,
+  PathParamValue,
   PathParams,
   QueryInput,
   QueryValue,
   ResponseOfRouteMeta,
   ResponseOfSchema,
   ResponseOfValidation,
+  RoutesOf,
+  TypedResponse,
 } from "./middleware/client.ts"
 export {
   getMiddlewareMeta,

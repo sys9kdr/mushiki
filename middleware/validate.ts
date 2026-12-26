@@ -98,7 +98,11 @@ export function validate<S extends StandardSchemaV1>(
 export function validate<S extends StandardSchemaV1, const O extends ValidateOptions>(
   schema: S,
   options: O,
-): Middleware<ValidationState<S, OptionStateKey<O>>>
+): O extends { responseSchema: infer R }
+  ? Middleware<ValidationState<S, OptionStateKey<O>>> & {
+      readonly __mushikiResponseSchema?: R
+    }
+  : Middleware<ValidationState<S, OptionStateKey<O>>>
 export function validate(
   schema: StandardSchemaV1,
   options: ValidateOptions = {},
