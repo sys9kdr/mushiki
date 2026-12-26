@@ -226,6 +226,8 @@ type MergeMiddlewareStates<Ms extends readonly unknown[]> = Ms extends readonly 
   ? MiddlewareState<Head> & MergeMiddlewareStates<Tail>
   : unknown
 
+const EMPTY_INITIAL_STATE = () => ({})
+
 const defaultErrorHandler: ErrorHandler<any> = (error, _ctx) => {
   if (error instanceof HttpError) {
     return httpErrorResponse(error)
@@ -413,7 +415,7 @@ export class App<State = {}> {
         this.initialState = () => ({ ...initialState })
       }
     } else {
-      this.initialState = () => ({}) as State
+      this.initialState = EMPTY_INITIAL_STATE as () => State
     }
   }
 
@@ -1057,27 +1059,54 @@ export class App<State = {}> {
     for (let i = 0; i < this.middlewares.length; i++) {
       fetchChain.push(scoped(this.middlewares[i]!))
     }
-    const fetch = wrapRoute(
-      compose(
-        (ctx: Context<State>) => {
-          const notAllowed = methodNotAllowedForPath(routeAllows, pathnameOf(ctx))
-          if (notAllowed) return notAllowed
-          return fallback
-            ? fallback(ctx.req, ctx)
-            : new Response("Not Found", { status: 404 })
-        },
-        fetchChain,
-        handleError,
-        this.initialState,
-        true,
+    const fetchTerminal: Handler<State> = (ctx) => {
+      const notAllowed = methodNotAllowedForPath(routeAllows, pathnameOf(ctx))
+      if (notAllowed) return notAllowed
+      return fallback
+        ? fallback(ctx.req, ctx)
+        : new Response("Not Found", { status: 404 })
+    }
+    const hasAppFinalizers = appFinalizers !== undefined && appFinalizers.length > 0
+    let fetch: RouteHandler
+    if (!hasAppFinalizers) {
+      fetch =
+        fetchChain.length === 0
+          ? wrapBareHandler(
+              fetchTerminal,
+              undefined,
+              lifecycle,
+              false,
+              handleError,
+              this.initialState,
+              true,
+            )
+          : wrapMiddlewareHandler(
+              fetchTerminal,
+              fetchChain,
+              handleError,
+              this.initialState,
+              true,
+              undefined,
+              lifecycle,
+              false,
+            )
+    } else {
+      fetch = wrapRoute(
+        compose(
+          fetchTerminal,
+          fetchChain,
+          handleError,
+          this.initialState,
+          true,
+          undefined,
+        ),
         undefined,
-      ),
-      undefined,
-      lifecycle,
-      false,
-      appFinalizers,
-      this.initialState,
-    )
+        lifecycle,
+        false,
+        appFinalizers,
+        this.initialState,
+      )
+    }
 
     const base: ServeConfigWithoutWebSocket = {
       routes,
@@ -1346,6 +1375,8 @@ function compose<State>(
             const ip = ctx!.clientIp
             if (ip !== undefined) (c as Context<State>).clientIp = ip
           }
+          if (!("params" in (c as any))) (c as any).params = ctx!.params
+          if (!("state" in (c as any))) (c as any).state = ctx!.state
         }
         return inner(c ?? ctx)
       })
@@ -1513,6 +1544,49 @@ function setContextClientIp(this: RequestContext<any>, value: string | undefined
   })
 }
 
+function getContextParams(this: RequestContext<any>): Record<string, string> {
+  const value: Record<string, string> = {}
+  Object.defineProperty(this, "params", {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+  return value
+}
+
+function setContextParams(
+  this: RequestContext<any>,
+  value: Record<string, string>,
+): void {
+  Object.defineProperty(this, "params", {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+}
+
+function getContextState(this: RequestContext<any>): any {
+  const value = {}
+  Object.defineProperty(this, "state", {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+  return value
+}
+
+function setContextState(this: RequestContext<any>, value: any): void {
+  Object.defineProperty(this, "state", {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+}
+
 const CONTEXT_ACCESSORS: PropertyDescriptorMap = {
   signal: {
     enumerable: true,
@@ -1526,12 +1600,24 @@ const CONTEXT_ACCESSORS: PropertyDescriptorMap = {
     get: getContextClientIp,
     set: setContextClientIp,
   },
+  params: {
+    enumerable: true,
+    configurable: true,
+    get: getContextParams,
+    set: setContextParams,
+  },
+  state: {
+    enumerable: true,
+    configurable: true,
+    get: getContextState,
+    set: setContextState,
+  },
 }
 
 class RequestContext<State> {
   req: Request
-  params: Record<string, string>
-  state: State
+  declare params: Record<string, string>
+  declare state: State
   route: string | undefined
   server: Bun.Server<any> | undefined
   declare signal: AbortSignal
@@ -1539,16 +1625,16 @@ class RequestContext<State> {
 
   constructor(
     req: Request,
-    params: Record<string, string>,
-    state: State,
+    params: Record<string, string> | null,
+    state: State | null,
     server: Bun.Server<any> | undefined,
     runtime: LifecycleRuntime | undefined,
     epoch: number,
     route: string | undefined,
   ) {
     this.req = req
-    this.params = params
-    this.state = state
+    if (params !== null) this.params = params
+    if (state !== null) this.state = state
     this.route = route
     this.server = server
     ;(this as any)[LIFECYCLE_RUNTIME] = runtime
@@ -1572,11 +1658,13 @@ function makeContext<State>(
   const params = cloneParams
     ? (req as Request & { params?: Record<string, string> }).params
     : undefined
+  const lazyState = initialState === (EMPTY_INITIAL_STATE as unknown as () => State)
   return new RequestContext(
     req,
-    // Clone so mutating ctx.params cannot rewrite req.params.
-    params ? { ...params } : {},
-    initialState(),
+    // Clone so mutating ctx.params cannot rewrite req.params. Empty params
+    // and the default empty state are created lazily on first access.
+    params ? { ...params } : null,
+    lazyState ? null : initialState(),
     server,
     runtime,
     epoch,
@@ -1777,6 +1865,8 @@ function wrapMiddlewareHandler<State>(
             const ip = ctx!.clientIp
             if (ip !== undefined) (c as Context<State>).clientIp = ip
           }
+          if (!("params" in (c as any))) (c as any).params = ctx!.params
+          if (!("state" in (c as any))) (c as any).state = ctx!.state
         }
         return inner(c ?? ctx)
       })
