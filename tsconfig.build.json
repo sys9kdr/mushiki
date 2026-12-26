@@ -8,6 +8,16 @@
     "outDir": "dist",
     "rootDir": "."
   },
-  "include": ["index.ts", "tiny.ts", "jsx/index.ts", "jsx/jsx-runtime.ts", "jsx/jsx-dev-runtime.ts"],
+  "include": [
+    "index.ts",
+    "tiny.ts",
+    "middleware/route-meta.ts",
+    "middleware/openapi.ts",
+    "middleware/llms.ts",
+    "middleware/mcp.ts",
+    "jsx/index.ts",
+    "jsx/jsx-runtime.ts",
+    "jsx/jsx-dev-runtime.ts"
+  ],
   "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.test.tsx"]
 }

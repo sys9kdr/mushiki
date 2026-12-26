@@ -1,0 +1,247 @@
+import { describe, expect, test } from "bun:test"
+import { createApp, validate, type StandardSchemaV1 } from "../index.ts"
+import { createApp as createTinyApp } from "../tiny.ts"
+import { generateMcpTools } from "./mcp.ts"
+
+const schema: StandardSchemaV1<unknown, unknown> = {
+  "~standard": {
+    version: 1,
+    vendor: "test",
+    validate: (value) => ({ value }),
+  },
+}
+
+describe("generateMcpTools", () => {
+  test("generates tools from route metadata and validation schemas", () => {
+    const app = createApp()
+      .describe("/users/:id", {
+        summary: "Get user",
+        description: "Fetch one user",
+        operationId: "getUser",
+        tags: ["users"],
+      })
+      .get(
+        "/users/:id",
+        validate(schema, {
+          source: "params",
+          jsonSchema: {
+            type: "object",
+            properties: { id: { type: "string" } },
+            required: ["id"],
+          },
+        }),
+        validate(schema, {
+          source: "query",
+          stateKey: "query",
+          jsonSchema: {
+            type: "object",
+            properties: { expand: { type: "boolean" } },
+            required: ["expand"],
+          },
+        }),
+        () => new Response("ok"),
+      )
+      .describe("/users", {
+        summary: "Create user",
+        operationId: "create-user",
+      })
+      .post(
+        "/users",
+        validate(schema, {
+          source: "body",
+          jsonSchema: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              age: { type: "integer" },
+            },
+            required: ["name"],
+          },
+        }),
+        validate(schema, {
+          source: "headers",
+          jsonSchema: {
+            type: "object",
+            properties: { "x-api-key": { type: "string" } },
+            required: ["x-api-key"],
+          },
+        }),
+        validate(schema, {
+          source: "cookie",
+          jsonSchema: {
+            type: "object",
+            properties: { session: { type: "string" } },
+          },
+        }),
+        () => new Response("created"),
+      )
+
+    const tools = generateMcpTools(app)
+    expect(tools).toHaveLength(2)
+    expect(tools[0]).toEqual({
+      name: "getUser",
+      description: "Fetch one user",
+      inputSchema: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          expand: { type: "boolean" },
+        },
+        required: ["id", "expand"],
+      },
+    })
+    expect(tools[1]).toEqual({
+      name: "create-user",
+      description: "Create user",
+      inputSchema: {
+        type: "object",
+        properties: {
+          "x-api-key": { type: "string" },
+          session: { type: "string" },
+          name: { type: "string" },
+          age: { type: "integer" },
+        },
+        required: ["x-api-key", "name"],
+      },
+    })
+  })
+
+  test("falls back for non-object bodies and missing schemas, and supports overrides", () => {
+    const app = createApp()
+      .describe("/raw", {
+        summary: "Raw body",
+        requestBody: { type: "string" },
+        mcp: {
+          name: "custom_tool",
+          description: "Custom description",
+          inputSchema: {
+            type: "object",
+            properties: { value: { type: "string" } },
+            required: ["value"],
+          },
+        },
+      })
+      .post("/raw", validate(schema, { source: "body" }), () => new Response("ok"))
+      .describe("/fallback", {
+        mcp: { enabled: false },
+      })
+      .get("/fallback", () => new Response("ok"))
+      .describe("/hidden", { hidden: true })
+      .get("/hidden", () => new Response("ok"))
+      .get(
+        "/query-fallback",
+        validate(schema, { source: "query" }),
+        validate(schema, { source: "body" }),
+        () => new Response("ok"),
+      )
+      .get("/wildcard/*", () => new Response("ok"))
+      .get("/plain", () => new Response("ok"))
+
+    const tools = generateMcpTools(app)
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "custom_tool",
+      "getQueryFallback",
+      "getWildcardWildcard",
+      "getPlain",
+    ])
+    expect(tools[0]).toEqual({
+      name: "custom_tool",
+      description: "Custom description",
+      inputSchema: {
+        type: "object",
+        properties: { value: { type: "string" } },
+        required: ["value"],
+      },
+    })
+    expect(tools[1]!.inputSchema).toEqual({
+      type: "object",
+      properties: {
+        query: { type: "object" },
+        body: { type: "object" },
+      },
+      required: ["body"],
+    })
+    expect(tools[2]!.inputSchema).toEqual({
+      type: "object",
+      properties: { wildcard: { type: "string" } },
+      required: ["wildcard"],
+    })
+    expect(tools[3]!.description).toBe("GET /plain")
+    expect(tools[3]!.inputSchema).toEqual({ type: "object" })
+
+    const included = generateMcpTools(app, { includeHidden: true })
+    expect(included.map((tool) => tool.name)).toContain("getHidden")
+  })
+
+  test("applies prefixes, sanitizes names, deduplicates, and filters tools", () => {
+    const app = createApp()
+      .describe("/a", { operationId: "same name!" })
+      .get("/a", () => new Response("a"))
+      .describe("/b", { operationId: "same name!" })
+      .get("/b", () => new Response("b"))
+      .describe("/c", { operationId: "1starts-with-digit" })
+      .get("/c", () => new Response("c"))
+      .describe("/d", { operationId: "!!!", mcp: { name: "" } })
+      .get("/d", () => new Response("d"))
+      .get("/e", () => new Response("e"))
+
+    const tools = generateMcpTools(app, { namePrefix: "api_" })
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "api_same_name",
+      "api_same_name_2",
+      "api__1starts-with-digit",
+      "api_tool",
+      "api_getE",
+    ])
+
+    const filtered = generateMcpTools(app, {
+      filter: (inspection, method) => method === "GET" && inspection.path !== "/b",
+    })
+    expect(filtered.some((tool) => tool.name.startsWith("same_name"))).toBe(true)
+    expect(filtered).toHaveLength(4)
+  })
+
+  test("normalizes boolean input schemas and works with tiny apps", () => {
+    const app = createTinyApp()
+      .describe("/bool", { mcp: { inputSchema: true } })
+      .get("/bool", () => new Response("ok"))
+      .describe("/bool-body", { requestBody: true })
+      .post("/bool-body", () => new Response("ok"))
+    expect(generateMcpTools(app)[0]!.inputSchema).toEqual({ type: "object" })
+    expect(generateMcpTools(app)[1]!.inputSchema).toEqual({
+      type: "object",
+      properties: { body: true },
+      required: ["body"],
+    })
+  })
+
+  test("request body metadata overrides inferred body schema", () => {
+    const app = createApp()
+      .describe("/body-meta", {
+        requestBody: {
+          required: false,
+          schema: {
+            type: "object",
+            properties: { custom: { type: "number" } },
+            required: ["custom"],
+          },
+        },
+      })
+      .post(
+        "/body-meta",
+        validate(schema, {
+          source: "body",
+          jsonSchema: {
+            type: "object",
+            properties: { inferred: { type: "string" } },
+          },
+        }),
+        () => new Response("ok"),
+      )
+    expect(generateMcpTools(app)[0]!.inputSchema).toEqual({
+      type: "object",
+      properties: { custom: { type: "number" } },
+      required: ["custom"],
+    })
+  })
+})

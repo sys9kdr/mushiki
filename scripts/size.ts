@@ -57,6 +57,10 @@ const MIDDLEWARE = [
   "cron",
   "http-error",
   "static-dir",
+  "route-meta",
+  "openapi",
+  "mcp",
+  "llms",
 ] as const
 
 const ENTRIES: Entry[] = [
@@ -72,12 +76,12 @@ const ENTRIES: Entry[] = [
 // gzip, below Hono's minimal app (~19.8 KiB min / ~8.1 KiB gzip).
 const BUDGETS: Record<string, Budget> = {
   tiny: { min: 15 * 1024, gzip: 5 * 1024 },
-  "root-minimal": { min: 44 * 1024, gzip: 15 * 1024 },
-  "root-all": { min: 185 * 1024, gzip: 55 * 1024 },
+  "root-minimal": { min: 49 * 1024, gzip: 16 * 1024 },
+  "root-all": { min: 200 * 1024, gzip: 60 * 1024 },
   cors: { min: 3500, gzip: 1600 },
   helmet: { min: 7000, gzip: 2600 },
   body: { min: 13500, gzip: 5000 },
-  validate: { min: 7200, gzip: 2900 },
+  validate: { min: 8400, gzip: 3200 },
   logger: { min: 5600, gzip: 2400 },
   compress: { min: 4500, gzip: 2000 },
   cookie: { min: 3400, gzip: 1500 },
@@ -105,6 +109,10 @@ const BUDGETS: Record<string, Budget> = {
   cron: { min: 3400, gzip: 1400 },
   "http-error": { min: 5000, gzip: 2200 },
   "static-dir": { min: 6600, gzip: 2700 },
+  "route-meta": { min: 5200, gzip: 2000 },
+  openapi: { min: 8500, gzip: 3200 },
+  mcp: { min: 5000, gzip: 2100 },
+  llms: { min: 1500, gzip: 800 },
 }
 
 type Measurement = {

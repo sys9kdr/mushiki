@@ -17,6 +17,12 @@ import {
   markSingleNext,
   normalizeRoutePrefix,
 } from "./middleware/internal.ts"
+import {
+  inspectRoutes,
+  setRouteMeta,
+  type RouteInspection,
+  type RouteMeta,
+} from "./middleware/route-meta.ts"
 import type {
   AppOptions,
   Context,
@@ -64,6 +70,7 @@ export type {
   StaticRouteValue,
   TrailingSlashMode,
 }
+export type { RouteInspection, RouteMeta } from "./middleware/route-meta.ts"
 
 export type Plugin<State = {}> = (app: App<State>) => void
 
@@ -308,6 +315,31 @@ export class App<State = {}> {
     assertFunction(handler, "finalize handler")
     this.responseFinalizers.push({ handler })
     return this
+  }
+
+  /** Attach OpenAPI/MCP metadata to a route path (see root `App.describe`). */
+  describe(path: string, meta: RouteMeta): this {
+    setRouteMeta(this, path, meta)
+    return this
+  }
+
+  /** Alias for `describe()`. */
+  routeMeta(path: string, meta: RouteMeta): this {
+    return this.describe(path, meta)
+  }
+
+  /** Inspect registered routes with validation metadata and diagnostics. */
+  inspect(): RouteInspection[] {
+    return inspectRoutes({
+      app: this,
+      routes: this.routes,
+      middlewares: this.middlewares,
+    })
+  }
+
+  /** Alias for `inspect()`. */
+  routesMeta(): RouteInspection[] {
+    return this.inspect()
   }
 
   get(path: string, handler: Handler<State> | StaticRouteValue): this

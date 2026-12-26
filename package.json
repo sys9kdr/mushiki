@@ -123,6 +123,16 @@
       "bun": "./middleware/logger.ts",
       "default": "./middleware/logger.ts"
     },
+    "./llms": {
+      "types": "./dist/middleware/llms.d.ts",
+      "bun": "./middleware/llms.ts",
+      "default": "./middleware/llms.ts"
+    },
+    "./mcp": {
+      "types": "./dist/middleware/mcp.d.ts",
+      "bun": "./middleware/mcp.ts",
+      "default": "./middleware/mcp.ts"
+    },
     "./metrics": {
       "types": "./dist/middleware/metrics.d.ts",
       "bun": "./middleware/metrics.ts",
@@ -132,6 +142,11 @@
       "types": "./dist/middleware/observe.d.ts",
       "bun": "./middleware/observe.ts",
       "default": "./middleware/observe.ts"
+    },
+    "./openapi": {
+      "types": "./dist/middleware/openapi.d.ts",
+      "bun": "./middleware/openapi.ts",
+      "default": "./middleware/openapi.ts"
     },
     "./overload": {
       "types": "./dist/middleware/overload.d.ts",
@@ -147,6 +162,11 @@
       "types": "./dist/middleware/rate-limit.d.ts",
       "bun": "./middleware/rate-limit.ts",
       "default": "./middleware/rate-limit.ts"
+    },
+    "./route-meta": {
+      "types": "./dist/middleware/route-meta.d.ts",
+      "bun": "./middleware/route-meta.ts",
+      "default": "./middleware/route-meta.ts"
     },
     "./server-timing": {
       "types": "./dist/middleware/server-timing.d.ts",

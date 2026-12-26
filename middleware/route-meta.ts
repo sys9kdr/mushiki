@@ -1,0 +1,453 @@
+import type { Middleware, Method } from "../index.ts"
+import type { StandardSchemaV1, ValidationSource } from "./validate.ts"
+
+/**
+ * A JSON Schema value accepted by OpenAPI/MCP metadata. OpenAPI 3.1 uses
+ * JSON Schema 2020-12, which allows both object schemas and boolean schemas.
+ */
+export type JsonSchema = Record<string, unknown> | boolean
+
+export type RouteResponseHeaderMeta = {
+  description?: string
+  schema?: JsonSchema
+}
+
+export type RouteResponseMeta = {
+  description?: string
+  schema?: StandardSchemaV1 | JsonSchema
+  contentType?: string
+  headers?: Record<string, RouteResponseHeaderMeta>
+}
+
+export type RouteRequestBodyMeta = {
+  description?: string
+  required?: boolean
+  contentType?: string
+  schema?: StandardSchemaV1 | JsonSchema
+}
+
+export type RouteMcpMeta = {
+  name?: string
+  description?: string
+  inputSchema?: JsonSchema
+  /** Set to false to omit this operation from generated MCP tools. */
+  enabled?: boolean
+}
+
+export type RouteOperationMeta = {
+  summary?: string
+  description?: string
+  tags?: readonly string[]
+  operationId?: string
+  deprecated?: boolean
+  /** Omit the operation from OpenAPI/MCP/llms output unless explicitly included. */
+  hidden?: boolean
+  responses?: Record<string, RouteResponseMeta | JsonSchema>
+  requestBody?: RouteRequestBodyMeta | JsonSchema
+  security?: ReadonlyArray<Record<string, readonly string[]>>
+  externalDocs?: { url: string; description?: string }
+  mcp?: RouteMcpMeta
+  /** Vendor extensions emitted on the operation (keys should start with `x-`). */
+  extensions?: Record<string, unknown>
+}
+
+export type RouteMeta = RouteOperationMeta & {
+  /** Per-method overrides merged over the path-level metadata. */
+  operations?: Partial<Record<Method, RouteOperationMeta>>
+}
+
+export type ValidationMetadata = {
+  source: ValidationSource
+  stateKey: string
+  schema: StandardSchemaV1
+  jsonSchema?: JsonSchema
+  responseSchema?: StandardSchemaV1 | JsonSchema
+}
+
+export type MiddlewareMetadata = {
+  kind?: string
+  validation?: ValidationMetadata
+}
+
+export type RouteValidation = ValidationMetadata & {
+  /** Where the middleware was attached: global, scoped, or route-level. */
+  origin: "global" | "scoped" | "route"
+  scope?: string
+}
+
+export type RouteMiddlewareInfo = {
+  name: string
+  origin: "global" | "scoped" | "route"
+  scope?: string
+  validation?: ValidationMetadata
+}
+
+export type RouteDiagnosticCode =
+  | "duplicate_route"
+  | "ambiguous_route"
+  | "duplicate_operation_id"
+
+export type RouteDiagnostic = {
+  code: RouteDiagnosticCode
+  severity: "warning"
+  path: string
+  message: string
+  methods?: Method[]
+  relatedPath?: string
+}
+
+export type RouteInspection = {
+  path: string
+  methods: Method[]
+  middlewares: RouteMiddlewareInfo[]
+  validations: RouteValidation[]
+  meta: RouteMeta
+  diagnostics: RouteDiagnostic[]
+}
+
+export type InspectableRoute = {
+  path: string
+  methods: readonly Method[]
+  middlewares: readonly Middleware<any>[]
+}
+
+export type InspectableMiddleware = {
+  scope?: string
+  fn: Middleware<any>
+}
+
+export type InspectRoutesOptions = {
+  app: object
+  routes: readonly InspectableRoute[]
+  middlewares: readonly InspectableMiddleware[]
+}
+
+const MIDDLEWARE_META = Symbol.for("mushiki.middlewareMeta")
+const APP_ROUTE_META = new WeakMap<object, Map<string, RouteMeta>>()
+
+export function setMiddlewareMeta<T extends Middleware<any>>(
+  middleware: T,
+  meta: MiddlewareMetadata,
+): T {
+  Object.defineProperty(middleware, MIDDLEWARE_META, {
+    value: meta,
+    configurable: true,
+  })
+  return middleware
+}
+
+export function getMiddlewareMeta(middleware: unknown): MiddlewareMetadata | undefined {
+  if (typeof middleware !== "function") return undefined
+  const meta = (middleware as unknown as Record<PropertyKey, unknown>)[MIDDLEWARE_META]
+  return meta !== null && typeof meta === "object"
+    ? (meta as MiddlewareMetadata)
+    : undefined
+}
+
+export function markValidationMeta<T extends Middleware<any>>(
+  middleware: T,
+  meta: ValidationMetadata,
+): T {
+  const existing = getMiddlewareMeta(middleware)
+  return setMiddlewareMeta(middleware, {
+    ...existing,
+    kind: "validate",
+    validation: meta,
+  })
+}
+
+export function getValidationMeta(middleware: unknown): ValidationMetadata | undefined {
+  const meta = getMiddlewareMeta(middleware)
+  return meta?.validation
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function cloneMeta(meta: RouteMeta): RouteMeta {
+  const copy: RouteMeta = { ...meta }
+  if (meta.tags !== undefined) copy.tags = [...meta.tags]
+  if (meta.responses !== undefined) copy.responses = { ...meta.responses }
+  if (meta.extensions !== undefined) copy.extensions = { ...meta.extensions }
+  if (meta.operations !== undefined) {
+    const operations: Partial<Record<Method, RouteOperationMeta>> = {}
+    for (const [method, operation] of Object.entries(meta.operations)) {
+      if (operation !== undefined) {
+        operations[method as Method] = { ...operation }
+      }
+    }
+    copy.operations = operations
+  }
+  return copy
+}
+
+export function mergeOperationMeta(
+  base: RouteOperationMeta | undefined,
+  patch: RouteOperationMeta,
+): RouteOperationMeta {
+  if (!base) return { ...patch }
+  const merged: RouteOperationMeta = { ...base, ...patch }
+  if (base.responses !== undefined || patch.responses !== undefined) {
+    merged.responses = { ...base.responses, ...patch.responses }
+  }
+  if (base.extensions !== undefined || patch.extensions !== undefined) {
+    merged.extensions = { ...base.extensions, ...patch.extensions }
+  }
+  if (patch.tags !== undefined) merged.tags = [...patch.tags]
+  return merged
+}
+
+export function mergeRouteMeta(
+  base: RouteMeta | undefined,
+  patch: RouteMeta,
+): RouteMeta {
+  if (!base) return cloneMeta(patch)
+  const merged: RouteMeta = { ...base, ...patch }
+  if (base.responses !== undefined || patch.responses !== undefined) {
+    merged.responses = { ...base.responses, ...patch.responses }
+  }
+  if (base.extensions !== undefined || patch.extensions !== undefined) {
+    merged.extensions = { ...base.extensions, ...patch.extensions }
+  }
+  if (base.operations !== undefined || patch.operations !== undefined) {
+    const operations: Partial<Record<Method, RouteOperationMeta>> = {}
+    for (const [method, operation] of Object.entries(base.operations ?? {})) {
+      if (operation !== undefined) operations[method as Method] = { ...operation }
+    }
+    for (const [method, operation] of Object.entries(patch.operations ?? {})) {
+      if (operation !== undefined) {
+        const previous = operations[method as Method]
+        operations[method as Method] = previous
+          ? mergeOperationMeta(previous, operation)
+          : { ...operation }
+      }
+    }
+    merged.operations = operations
+  }
+  if (patch.tags !== undefined) merged.tags = [...patch.tags]
+  return merged
+}
+
+/**
+ * Attach metadata to a route path for an app instance. Called by
+ * `app.describe()`/`app.routeMeta()`; also usable directly from plugins.
+ */
+export function setRouteMeta(app: object, path: string, meta: RouteMeta): void {
+  if (typeof path !== "string" || !path.startsWith("/")) {
+    throw new TypeError(`route meta path must start with "/": ${JSON.stringify(path)}`)
+  }
+  if (!isPlainObject(meta)) {
+    throw new TypeError("route meta must be an object")
+  }
+  let map = APP_ROUTE_META.get(app)
+  if (!map) {
+    map = new Map()
+    APP_ROUTE_META.set(app, map)
+  }
+  map.set(path, mergeRouteMeta(map.get(path), meta))
+}
+
+export function getRouteMeta(app: object, path: string): RouteMeta | undefined {
+  const meta = APP_ROUTE_META.get(app)?.get(path)
+  return meta ? cloneMeta(meta) : undefined
+}
+
+export function getRouteMetaMap(app: object): ReadonlyMap<string, RouteMeta> | undefined {
+  return APP_ROUTE_META.get(app)
+}
+
+export function resolveOperationMeta(
+  meta: RouteMeta | undefined,
+  method: Method | string,
+): RouteOperationMeta | undefined {
+  if (!meta) return undefined
+  const { operations, ...base } = meta
+  const operation = operations?.[method as Method]
+  if (!operation) return base
+  return mergeOperationMeta(base, operation)
+}
+
+function middlewareName(middleware: Middleware<any>): string {
+  return middleware.name || "anonymous"
+}
+
+function scopeMayMatchRoute(scope: string, routePath: string): boolean {
+  if (scope === "/") return true
+  const scopeSegments = scope.split("/").filter(Boolean)
+  const routeSegments = routePath.split("/").filter(Boolean)
+  for (let i = 0; i < scopeSegments.length; i++) {
+    const segment = routeSegments[i]
+    if (segment === undefined) return false
+    if (segment === "*") return true
+    if (segment.startsWith(":")) continue
+    if (segment !== scopeSegments[i]) return false
+  }
+  return true
+}
+
+function routeShape(path: string): string {
+  return path
+    .split("/")
+    .map((segment) => (segment.startsWith(":") ? ":" : segment))
+    .join("/")
+}
+
+/**
+ * Build route introspection from an app's route and middleware registrations.
+ * Preserves route registration order and collects validation metadata from
+ * global, scoped (when potentially matching the route pattern), and
+ * route-level middleware. Diagnostics are advisory warnings; runtime behavior
+ * is unchanged.
+ */
+export function inspectRoutes(options: InspectRoutesOptions): RouteInspection[] {
+  const { app, routes, middlewares } = options
+  const metaMap = APP_ROUTE_META.get(app)
+  const inspections: RouteInspection[] = []
+  const methodCounts = new Map<string, Map<string, number>>()
+  const shapes = new Map<string, Set<string>>()
+  const operationIds = new Map<
+    string,
+    Array<{ inspection: RouteInspection; method: Method }>
+  >()
+
+  for (const route of routes) {
+    const chain: Array<{
+      fn: Middleware<any>
+      origin: "global" | "scoped" | "route"
+      scope?: string
+    }> = []
+    for (const entry of middlewares) {
+      if (entry.scope === undefined) {
+        chain.push({ fn: entry.fn, origin: "global" })
+      } else if (scopeMayMatchRoute(entry.scope, route.path)) {
+        chain.push({ fn: entry.fn, origin: "scoped", scope: entry.scope })
+      }
+    }
+    for (const fn of route.middlewares) {
+      chain.push({ fn, origin: "route" })
+    }
+
+    const middlewareInfos: RouteMiddlewareInfo[] = []
+    const validations: RouteValidation[] = []
+    for (const entry of chain) {
+      const middlewareMeta = getMiddlewareMeta(entry.fn)
+      const validationMeta = middlewareMeta?.validation
+      const info: RouteMiddlewareInfo = {
+        name: middlewareName(entry.fn),
+        origin: entry.origin,
+      }
+      if (entry.scope !== undefined) info.scope = entry.scope
+      if (validationMeta) {
+        info.validation = validationMeta
+        const validation: RouteValidation = {
+          source: validationMeta.source,
+          stateKey: validationMeta.stateKey,
+          schema: validationMeta.schema,
+          origin: entry.origin,
+        }
+        if (entry.scope !== undefined) validation.scope = entry.scope
+        if (validationMeta.jsonSchema !== undefined) {
+          validation.jsonSchema = validationMeta.jsonSchema
+        }
+        if (validationMeta.responseSchema !== undefined) {
+          validation.responseSchema = validationMeta.responseSchema
+        }
+        validations.push(validation)
+      }
+      middlewareInfos.push(info)
+    }
+
+    const meta = metaMap?.get(route.path)
+    const inspection: RouteInspection = {
+      path: route.path,
+      methods: [...route.methods],
+      middlewares: middlewareInfos,
+      validations,
+      meta: meta ? cloneMeta(meta) : {},
+      diagnostics: [],
+    }
+    inspections.push(inspection)
+
+    let counts = methodCounts.get(route.path)
+    if (!counts) {
+      counts = new Map()
+      methodCounts.set(route.path, counts)
+    }
+    for (const method of route.methods) {
+      counts.set(method, (counts.get(method) ?? 0) + 1)
+    }
+    const shape = routeShape(route.path)
+    let pathSet = shapes.get(shape)
+    if (!pathSet) {
+      pathSet = new Set()
+      shapes.set(shape, pathSet)
+    }
+    pathSet.add(route.path)
+
+    for (const method of route.methods) {
+      const operationMeta = resolveOperationMeta(inspection.meta, method)
+      const operationId = operationMeta?.operationId
+      if (operationId) {
+        let list = operationIds.get(operationId)
+        if (!list) {
+          list = []
+          operationIds.set(operationId, list)
+        }
+        list.push({ inspection, method })
+      }
+    }
+  }
+
+  for (const inspection of inspections) {
+    const counts = methodCounts.get(inspection.path)
+    if (counts) {
+      const duplicates = inspection.methods.filter(
+        (method) => (counts.get(method) ?? 0) > 1,
+      )
+      if (duplicates.length > 0) {
+        inspection.diagnostics.push({
+          code: "duplicate_route",
+          severity: "warning",
+          path: inspection.path,
+          methods: duplicates,
+          message: `Duplicate route ${duplicates.join(", ")} ${inspection.path}; the later registration wins`,
+        })
+      }
+    }
+
+    const pathSet = shapes.get(routeShape(inspection.path))
+    if (pathSet && pathSet.size > 1) {
+      for (const relatedPath of pathSet) {
+        if (relatedPath === inspection.path) continue
+        inspection.diagnostics.push({
+          code: "ambiguous_route",
+          severity: "warning",
+          path: inspection.path,
+          relatedPath,
+          message: `Route ${inspection.path} shares its matching shape with ${relatedPath}`,
+        })
+      }
+    }
+  }
+
+  for (const [operationId, entries] of operationIds) {
+    if (entries.length < 2) continue
+    const seen = new Set<RouteInspection>()
+    for (const entry of entries) {
+      if (seen.has(entry.inspection)) continue
+      seen.add(entry.inspection)
+      entry.inspection.diagnostics.push({
+        code: "duplicate_operation_id",
+        severity: "warning",
+        path: entry.inspection.path,
+        methods: entries
+          .filter((other) => other.inspection === entry.inspection)
+          .map((other) => other.method),
+        message: `operationId "${operationId}" is used by multiple operations`,
+      })
+    }
+  }
+
+  return inspections
+}
