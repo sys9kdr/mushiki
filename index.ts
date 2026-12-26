@@ -1929,7 +1929,8 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       }
     }
 
-    for (const [path, pathInfo] of info) {
+    for (const path of info.keys()) {
+      const pathInfo = info.get(path)!
       const entry = (routes[path] ??= {})
 
       // Auto HEAD mirrors the GET route, including its route-level middleware.

@@ -117,6 +117,23 @@ function isOptionalSegment(segment: string): boolean {
   return segment.startsWith(":") && segment.endsWith("?")
 }
 
+function buildOptionalPath(rawSegments: string[], mask: number): string {
+  const parts: string[] = []
+  let optionalIndex = 0
+  for (let i = 0; i < rawSegments.length; i++) {
+    const segment = rawSegments[i]!
+    if (isOptionalSegment(segment)) {
+      if ((mask & (1 << optionalIndex)) !== 0) {
+        parts.push(segment.slice(0, -1))
+      }
+      optionalIndex++
+    } else {
+      parts.push(segment)
+    }
+  }
+  return parts.join("/")
+}
+
 /**
  * Expand a route path at definition time:
  * - rejects regex params (`:id{[0-9]+}`) unsupported by Bun's native router
@@ -174,21 +191,7 @@ export function expandRoutePaths(
     const seen = new Set<string>()
     const total = 1 << optionalCount
     for (let mask = total - 1; mask >= 0; mask--) {
-      let candidate = ""
-      let optionalIndex = 0
-      for (let i = 0; i < rawSegments.length; i++) {
-        const segment = rawSegments[i]!
-        if (isOptionalSegment(segment)) {
-          if ((mask & (1 << optionalIndex)) !== 0) {
-            if (i > 0) candidate += "/"
-            candidate += segment.substring(0, segment.length - 1)
-          }
-          optionalIndex++
-        } else {
-          if (i > 0) candidate += "/"
-          candidate += segment
-        }
-      }
+      let candidate = buildOptionalPath(rawSegments, mask)
       if (candidate === "") candidate = "/"
       if (!seen.has(candidate)) {
         seen.add(candidate)
