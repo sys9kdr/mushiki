@@ -119,6 +119,7 @@ const JSX_SUBPATHS: Record<string, { file: string; symbols: string[] }> = {
     file: "jsx/index.ts",
     symbols: [
       "Fragment",
+      "Suspense",
       "html",
       "htmlResponse",
       "jsx",
@@ -131,7 +132,7 @@ const JSX_SUBPATHS: Record<string, { file: string; symbols: string[] }> = {
   },
   "jsx/jsx-runtime": {
     file: "jsx/jsx-runtime.ts",
-    symbols: ["Fragment", "jsx", "jsxs"],
+    symbols: ["Fragment", "Suspense", "jsx", "jsxs"],
   },
   "jsx/jsx-dev-runtime": {
     file: "jsx/jsx-dev-runtime.ts",

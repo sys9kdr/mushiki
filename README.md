@@ -1023,9 +1023,10 @@ const body = renderToString(<Page name="sync" />)
 
 API:
 
-* `jsx` / `jsxs` / `Fragment` — automatic JSX runtime entry points (`mushiki/jsx/jsx-runtime`; `mushiki/jsx/jsx-dev-runtime` also exports `jsxDEV`).
+* `jsx` / `jsxs` / `Fragment` / `Suspense` — automatic JSX runtime entry points (`mushiki/jsx/jsx-runtime`; `mushiki/jsx/jsx-dev-runtime` also exports `jsxDEV`).
+* `Suspense` — streaming boundary component with `fallback` and `children` props. In `renderToReadableStream()`, `fallback` renders immediately when `children` contain an unresolved Promise/async component, and resolved content streams out-of-order through a hidden `<template>` and a small inline `<script>` that swaps the boundary placeholder. Nested and parallel boundaries are supported; boundary IDs are generated internally, content keeps normal HTML escaping, and boundary render errors/aborts error the stream. `renderToString()` renders synchronous `children` inline (ignoring `fallback`) and throws on async children like other sync rendering.
 * `renderToString(node)` — synchronous SSR. Throws on async components/Promise children.
-* `renderToReadableStream(node, { signal? })` — streaming SSR with a Web `ReadableStream<Uint8Array>`. Async components/Promise children are awaited, prefix output is flushed before async boundaries, and cancelling the stream or aborting `signal` stops rendering without creating timers.
+* `renderToReadableStream(node, { signal? })` — streaming SSR with a Web `ReadableStream<Uint8Array>`. Async components/Promise children are awaited, prefix output is flushed before async boundaries, and cancelling the stream or aborting `signal` stops rendering without creating timers. `<Suspense>` streaming injects a small inline `<script>` per resolved boundary: a CSP that blocks inline scripts (without `'unsafe-inline'`) will prevent the swap, leaving the fallback visible and the resolved HTML inert inside the `<template>`.
 * `html` — tagged template helper with automatic escaping. It returns a `RawHtml` value that nests safely in JSX/other templates.
 * `raw(value)` — explicit opt-in for trusted raw HTML. Never pass untrusted input to `raw()`.
 * `htmlResponse(node, init?)` — returns a `Response` with `text/html; charset=utf-8`. `204`/`205`/`304` (and `101`) drop the body; pass `method: "HEAD"` to omit the body while setting `content-length`.

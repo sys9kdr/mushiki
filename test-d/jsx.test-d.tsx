@@ -4,6 +4,7 @@
  */
 import {
   Fragment,
+  Suspense,
   html,
   htmlResponse,
   jsx,
@@ -18,10 +19,12 @@ import {
   type RawHtml,
   type Renderable,
   type RenderStreamOptions,
+  type SuspenseProps,
   type SyncNode,
 } from "../jsx/index.ts"
 import {
   Fragment as RuntimeFragment,
+  Suspense as RuntimeSuspense,
   jsx as runtimeJsx,
   jsxs as runtimeJsxs,
   type JSX as RuntimeJSX,
@@ -41,6 +44,11 @@ const runtimeElementCheck: Expect<
 > = true
 const runtimeJsxsCheck: Expect<Equal<typeof runtimeJsxs, typeof jsxs>> = true
 const fragmentCheck: Expect<Equal<typeof RuntimeFragment, typeof Fragment>> = true
+const suspenseCheck: Expect<Equal<typeof RuntimeSuspense, typeof Suspense>> = true
+const suspenseProps: SuspenseProps = {
+  fallback: <p>loading</p>,
+  children: <span>content</span>,
+}
 const runtimeJsxElement: RuntimeJSX.Element = element2
 const syncNode: SyncNode = element
 const renderable: Renderable = element3
@@ -49,6 +57,8 @@ void elementCheck
 void runtimeElementCheck
 void runtimeJsxsCheck
 void fragmentCheck
+void suspenseCheck
+void suspenseProps
 void runtimeJsxElement
 void syncNode
 void renderable
@@ -94,7 +104,9 @@ const jsxView = (
     <Greeting name="x">
       <span style={{ color: "red" }}>child</span>
     </Greeting>
-    <asyncGreeting name="y" />
+    <Suspense fallback={<p>loading</p>}>
+      <asyncGreeting name="y" />
+    </Suspense>
     <input disabled value="v" />
   </>
 )

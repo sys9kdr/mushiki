@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   Fragment,
+  Suspense,
   html,
   htmlResponse,
   jsx,
@@ -10,6 +11,7 @@ import {
   renderToReadableStream,
   renderToString,
   type JsxElement,
+  type SuspenseProps,
   type SyncNode,
 } from "./index.ts"
 
@@ -594,5 +596,364 @@ describe("renderToReadableStream", () => {
       await readAll(renderToReadableStream("ok", { signal: completed.signal })),
     ).toBe("ok")
     completed.abort()
+  })
+})
+
+describe("Suspense", () => {
+  test("renders synchronous children inline and rejects async children in renderToString", async () => {
+    const props: SuspenseProps = {
+      fallback: jsx("p", { children: "loading" }),
+      children: jsx("span", { children: "ready" }),
+    }
+    expect(Suspense(props)).toBe(props.children)
+    expect(renderToString(jsx(Suspense, props))).toBe("<span>ready</span>")
+    expect(await readAll(renderToReadableStream(jsx(Suspense, props)))).toBe(
+      "<span>ready</span>",
+    )
+    expect(renderToString(jsx(Suspense, { fallback: "loading" }))).toBe("")
+    expect(() =>
+      renderToString(
+        jsx(Suspense, {
+          fallback: "loading",
+          children: Promise.resolve("x") as any,
+        }),
+      ),
+    ).toThrow("Async JSX nodes are not supported")
+    expect(() =>
+      renderToString(
+        jsx(Suspense, {
+          fallback: "loading",
+          children: jsx((async () => "x") as any, {}),
+        }),
+      ),
+    ).toThrow("Async JSX nodes are not supported")
+  })
+
+  test("flushes fallback and later sync output before an earlier boundary resolves", async () => {
+    let resolve!: (node: SyncNode) => void
+    const gate = new Promise<SyncNode>((r) => {
+      resolve = r
+    })
+    async function Slow() {
+      return gate
+    }
+    const stream = renderToReadableStream(
+      jsx("div", {
+        children: [
+          "before",
+          jsx(Suspense, {
+            fallback: jsx("p", { children: "loading" }),
+            children: jsx(Slow, null),
+          }),
+          "after",
+        ],
+      }),
+    )
+    const reader = stream.getReader()
+    const first = decoder.decode((await reader.read()).value)
+    expect(first).toBe(
+      '<div>before<template id="mushiki-t-1"></template>' +
+        '<span id="mushiki-b-1"><p>loading</p></span>after</div>',
+    )
+    resolve(jsx("b", { children: "done" }))
+    let rest = ""
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      rest += decoder.decode(chunk.value, { stream: true })
+    }
+    rest += decoder.decode()
+    expect(rest).toContain('<template id="mushiki-t-1"><b>done</b></template>')
+    expect(rest).toContain('document.getElementById("mushiki-t-1")')
+    expect(rest).toContain('document.getElementById("mushiki-b-1")')
+    expect(rest).toContain("p.replaceWith(t.content)")
+  })
+
+  test("streams parallel boundaries out of order with unique ids", async () => {
+    let resolveFirst!: (node: SyncNode) => void
+    let resolveSecond!: (node: SyncNode) => void
+    const firstGate = new Promise<SyncNode>((r) => {
+      resolveFirst = r
+    })
+    const secondGate = new Promise<SyncNode>((r) => {
+      resolveSecond = r
+    })
+    async function SlowFirst() {
+      return firstGate
+    }
+    async function SlowSecond() {
+      return secondGate
+    }
+    const stream = renderToReadableStream(
+      jsx("div", {
+        children: [
+          jsx(Suspense, { fallback: "one", children: jsx(SlowFirst, null) }),
+          jsx(Suspense, { fallback: "two", children: jsx(SlowSecond, null) }),
+        ],
+      }),
+    )
+    const reader = stream.getReader()
+    const first = decoder.decode((await reader.read()).value)
+    expect(first).toBe(
+      '<div><template id="mushiki-t-1"></template><span id="mushiki-b-1">one</span>' +
+        '<template id="mushiki-t-2"></template><span id="mushiki-b-2">two</span></div>',
+    )
+    resolveSecond(jsx("b", { children: "second" }))
+    const second = decoder.decode((await reader.read()).value)
+    expect(second).toContain('<template id="mushiki-t-2"><b>second</b></template>')
+    expect(second).not.toContain("mushiki-t-1")
+    resolveFirst(jsx("i", { children: "first" }))
+    let rest = ""
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      rest += decoder.decode(chunk.value, { stream: true })
+    }
+    rest += decoder.decode()
+    expect(rest).toContain('<template id="mushiki-t-1"><i>first</i></template>')
+    expect(rest).not.toContain("mushiki-t-2")
+  })
+
+  test("streams nested boundaries after parent content is emitted", async () => {
+    let resolveOuter!: (node: SyncNode) => void
+    let resolveInner!: (node: SyncNode) => void
+    const outerGate = new Promise<SyncNode>((r) => {
+      resolveOuter = r
+    })
+    const innerGate = new Promise<SyncNode>((r) => {
+      resolveInner = r
+    })
+    async function Outer() {
+      return outerGate
+    }
+    async function Inner() {
+      return innerGate
+    }
+    const stream = renderToReadableStream(
+      jsx(Suspense, {
+        fallback: "outer-fallback",
+        children: jsx(Outer, null),
+      }),
+    )
+    const reader = stream.getReader()
+    expect(decoder.decode((await reader.read()).value)).toBe(
+      '<template id="mushiki-t-1"></template><span id="mushiki-b-1">outer-fallback</span>',
+    )
+    resolveOuter(
+      jsx("section", {
+        children: [
+          "outer",
+          jsx(Suspense, {
+            fallback: "inner-fallback",
+            children: jsx(Inner, null),
+          }),
+        ],
+      }),
+    )
+    const outerChunk = decoder.decode((await reader.read()).value)
+    expect(outerChunk).toContain(
+      '<template id="mushiki-t-1"><section>outer' +
+        '<template id="mushiki-t-2"></template>' +
+        '<span id="mushiki-b-2">inner-fallback</span></section></template>',
+    )
+    expect(outerChunk).toContain('document.getElementById("mushiki-t-1")')
+    expect(outerChunk).not.toContain('document.getElementById("mushiki-t-2")')
+    resolveInner(jsx("b", { children: "inner" }))
+    const innerChunk = decoder.decode((await reader.read()).value)
+    expect(innerChunk).toContain('<template id="mushiki-t-2"><b>inner</b></template>')
+    expect(innerChunk).toContain('document.getElementById("mushiki-t-2")')
+    expect((await reader.read()).done).toBe(true)
+  })
+
+  test("nested boundary inside a synchronous parent streams independently", async () => {
+    let resolveInner!: (node: SyncNode) => void
+    const innerGate = new Promise<SyncNode>((r) => {
+      resolveInner = r
+    })
+    async function Inner() {
+      return innerGate
+    }
+    const stream = renderToReadableStream(
+      jsx("div", {
+        children: [
+          "a",
+          jsx(Suspense, {
+            fallback: "loading",
+            children: jsx(Inner, null),
+          }),
+          "b",
+        ],
+      }),
+    )
+    const reader = stream.getReader()
+    expect(decoder.decode((await reader.read()).value)).toBe(
+      '<div>a<template id="mushiki-t-1"></template>' +
+        '<span id="mushiki-b-1">loading</span>b</div>',
+    )
+    resolveInner(jsx("em", { children: "ok" }))
+    const rest = decoder.decode((await reader.read()).value)
+    expect(rest).toContain('<template id="mushiki-t-1"><em>ok</em></template>')
+    expect((await reader.read()).done).toBe(true)
+  })
+
+  test("escapes fallback and resolved content without breaking the boundary markup", async () => {
+    const payload = '</template><script>alert("x")</script>&"'
+    let resolve!: (node: SyncNode) => void
+    const gate = new Promise<SyncNode>((r) => {
+      resolve = r
+    })
+    async function Slow() {
+      return gate
+    }
+    const stream = renderToReadableStream(
+      jsx(Suspense, {
+        fallback: payload,
+        children: jsx(Slow, null),
+      }),
+    )
+    const reader = stream.getReader()
+    const first = decoder.decode((await reader.read()).value)
+    expect(first).toBe(
+      '<template id="mushiki-t-1"></template>' +
+        `<span id="mushiki-b-1">${Bun.escapeHTML(payload)}</span>`,
+    )
+    resolve(jsx("p", { title: payload, children: payload }))
+    let rest = ""
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      rest += decoder.decode(chunk.value, { stream: true })
+    }
+    rest += decoder.decode()
+    const full = first + rest
+    expect(full).not.toContain('<script>alert("x")</script>')
+    expect(full).not.toContain("<script>alert")
+    expect(full.match(/<\/template>/g)).toHaveLength(2)
+    expect(full.match(/<script>/g)).toHaveLength(1)
+    expect(rest).toContain(`title="${Bun.escapeHTML(payload)}"`)
+    expect(rest).toContain(Bun.escapeHTML(payload))
+  })
+
+  test("propagates boundary errors", async () => {
+    let reject!: (error: Error) => void
+    const gate = new Promise<SyncNode>((_, r) => {
+      reject = r
+    })
+    async function Slow() {
+      return gate
+    }
+    const stream = renderToReadableStream(
+      jsx("div", {
+        children: [
+          "a",
+          jsx(Suspense, { fallback: "loading", children: jsx(Slow, null) }),
+          "b",
+        ],
+      }),
+    )
+    const reader = stream.getReader()
+    expect(decoder.decode((await reader.read()).value)).toBe(
+      '<div>a<template id="mushiki-t-1"></template>' +
+        '<span id="mushiki-b-1">loading</span>b</div>',
+    )
+    reject(new Error("boundary boom"))
+    await expect(reader.read()).rejects.toThrow("boundary boom")
+
+    async function Rejecter(): Promise<SyncNode> {
+      throw new Error("async boundary boom")
+    }
+    await expect(
+      readAll(
+        renderToReadableStream(
+          jsx(Suspense, { fallback: "loading", children: jsx(Rejecter, null) }),
+        ),
+      ),
+    ).rejects.toThrow("async boundary boom")
+
+    function Thrower(): SyncNode {
+      throw new Error("sync boundary boom")
+    }
+    await expect(
+      readAll(
+        renderToReadableStream(
+          jsx(Suspense, { fallback: "loading", children: jsx(Thrower, null) }),
+        ),
+      ),
+    ).rejects.toThrow("sync boundary boom")
+
+    await expect(
+      readAll(
+        renderToReadableStream(
+          jsx(Suspense, {
+            fallback: Promise.resolve("x") as any,
+            children: Promise.resolve("y") as any,
+          }),
+        ),
+      ),
+    ).rejects.toThrow("Suspense fallback must be synchronous")
+    await expect(
+      readAll(
+        renderToReadableStream(
+          jsx("script", {
+            children: jsx(Suspense, { fallback: "x", children: "y" }),
+          }),
+        ),
+      ),
+    ).rejects.toThrow("Suspense is not allowed inside <script>")
+  })
+
+  test("cancelling or aborting stops pending boundaries and ignores late settlement", async () => {
+    let resolve!: (node: SyncNode) => void
+    const gate = new Promise<SyncNode>((r) => {
+      resolve = r
+    })
+    async function Slow() {
+      return gate
+    }
+    const stream = renderToReadableStream(
+      jsx("div", {
+        children: [
+          "a",
+          jsx(Suspense, { fallback: "loading", children: jsx(Slow, null) }),
+          "b",
+        ],
+      }),
+    )
+    const reader = stream.getReader()
+    expect(decoder.decode((await reader.read()).value)).toContain("loading")
+    await reader.cancel()
+    resolve(jsx("p", { children: "late" }))
+    await Bun.sleep(1)
+    await reader.closed
+    expect((await reader.read()).done).toBe(true)
+
+    let reject!: (error: Error) => void
+    const abortGate = new Promise<SyncNode>((_, r) => {
+      reject = r
+    })
+    async function SlowAbort() {
+      return abortGate
+    }
+    const controller = new AbortController()
+    const aborted = renderToReadableStream(
+      jsx("div", {
+        children: [
+          jsx(Suspense, {
+            fallback: "wait",
+            children: jsx(SlowAbort, null),
+          }),
+          "after",
+        ],
+      }),
+      { signal: controller.signal },
+    )
+    const abortReader = aborted.getReader()
+    const first = decoder.decode((await abortReader.read()).value)
+    expect(first).toContain("wait")
+    expect(first).toContain("after")
+    controller.abort(new Error("suspense abort"))
+    await expect(abortReader.read()).rejects.toThrow("suspense abort")
+    reject(new Error("late rejection"))
+    await Bun.sleep(1)
   })
 })

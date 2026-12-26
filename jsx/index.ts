@@ -53,6 +53,25 @@ export type SyncNode =
 
 export type Renderable = SyncNode | Promise<SyncNode> | Renderable[]
 
+export type SuspenseProps = {
+  /** Rendered immediately while `children` are still pending. */
+  fallback?: Renderable
+  children?: Renderable
+}
+
+/**
+ * Streaming boundary for async JSX children.
+ *
+ * `renderToReadableStream()` renders `fallback` immediately when `children`
+ * suspend and streams the resolved content into the boundary out-of-order via
+ * a hidden `<template>` and a small inline script. `renderToString()` renders
+ * synchronous `children` inline (ignoring `fallback`) and throws on async
+ * children, matching its other async restrictions.
+ */
+export function Suspense(props: SuspenseProps): Renderable {
+  return props.children
+}
+
 export type StyleObject = Record<string, string | number | boolean | null | undefined>
 
 export interface HTMLAttributes {
@@ -198,6 +217,59 @@ type AsyncSink = Sink & {
 }
 
 type RawTextTag = "script" | "style" | null
+
+const SUSPEND_SIGNAL = { suspended: true } as const
+
+type SuspenseTask = () => void
+
+type TaskScope = {
+  schedule(tasks: SuspenseTask[]): void
+}
+
+type RenderAttempt = {
+  tasks: SuspenseTask[]
+  scope: TaskScope
+}
+
+type RenderRuntime = {
+  nextBoundaryId(): number
+  startBoundary(id: number, children: Renderable, rawTextTag: RawTextTag): void
+}
+
+type StreamAttemptContext = {
+  scope: TaskScope
+  runtime: RenderRuntime
+}
+
+function createAttempt(): RenderAttempt {
+  const tasks: SuspenseTask[] = []
+  return {
+    tasks,
+    scope: {
+      schedule(next) {
+        for (let i = 0; i < next.length; i++) tasks.push(next[i]!)
+      },
+    },
+  }
+}
+
+function boundaryTemplateId(id: number): string {
+  return `mushiki-t-${id}`
+}
+
+function boundaryPlaceholderId(id: number): string {
+  return `mushiki-b-${id}`
+}
+
+function boundarySwapScript(id: number): string {
+  const templateId = boundaryTemplateId(id)
+  const placeholderId = boundaryPlaceholderId(id)
+  return (
+    `<script>(function(){var t=document.getElementById("${templateId}"),` +
+    `p=document.getElementById("${placeholderId}");` +
+    `if(t&&p){p.replaceWith(t.content);t.remove()}})()</script>`
+  )
+}
 
 class RawHtmlValue implements RawHtml {
   readonly $$typeof = RAW_TYPE
@@ -393,7 +465,12 @@ function escapeRawText(tag: "script" | "style", text: string): string {
     : text.replace(/<(?=\/style|!--)/gi, "\\3c ")
 }
 
-function renderSync(node: Renderable, sink: Sink, rawTextTag: RawTextTag): void {
+function renderSync(
+  node: Renderable,
+  sink: Sink,
+  rawTextTag: RawTextTag,
+  streamContext?: StreamAttemptContext,
+): void {
   if (node === null || node === undefined || typeof node === "boolean") return
   if (typeof node === "string") {
     sink.write(rawTextTag ? escapeRawText(rawTextTag, node) : Bun.escapeHTML(node))
@@ -405,11 +482,17 @@ function renderSync(node: Renderable, sink: Sink, rawTextTag: RawTextTag): void 
   }
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i++) {
-      renderSync(node[i]!, sink, rawTextTag)
+      renderSync(node[i]!, sink, rawTextTag, streamContext)
     }
     return
   }
   if (isPromiseLike(node)) {
+    if (streamContext) {
+      // The trial render discards this promise; attach a no-op rejection
+      // handler so a late failure does not surface as an unhandled rejection.
+      void Promise.resolve(node).catch(() => {})
+      throw SUSPEND_SIGNAL
+    }
     throw new TypeError(
       "Async JSX nodes are not supported by renderToString(); use renderToReadableStream()",
     )
@@ -427,24 +510,97 @@ function renderSync(node: Renderable, sink: Sink, rawTextTag: RawTextTag): void 
         `JSX elements are not allowed inside <${rawTextTag}>; use raw() or dangerouslySetInnerHTML`,
       )
     }
-    renderElementSync(node, sink, rawTextTag)
+    renderElementSync(node, sink, rawTextTag, streamContext)
     return
   }
   throw new TypeError("Unsupported JSX child")
+}
+
+function renderSuspenseSync(
+  element: JsxElement,
+  sink: Sink,
+  rawTextTag: RawTextTag,
+  scope: TaskScope,
+  runtime: RenderRuntime,
+): void {
+  if (rawTextTag !== null) {
+    throw new TypeError(`Suspense is not allowed inside <${rawTextTag}>`)
+  }
+  const props = element.props as SuspenseProps
+  const trialChunks: string[] = []
+  const trialSink: Sink = {
+    write(text) {
+      trialChunks.push(text)
+    },
+  }
+  const attempt = createAttempt()
+  try {
+    renderSync(props.children as Renderable, trialSink, rawTextTag, {
+      scope: attempt.scope,
+      runtime,
+    })
+  } catch (error) {
+    if (error !== SUSPEND_SIGNAL) throw error
+    // Children suspended: discard the trial output and flush the fallback now.
+    const id = runtime.nextBoundaryId()
+    sink.write(
+      `<template id="${boundaryTemplateId(id)}"></template>` +
+        `<span id="${boundaryPlaceholderId(id)}">`,
+    )
+    const fallbackAttempt = createAttempt()
+    try {
+      renderSync(props.fallback as Renderable, sink, rawTextTag, {
+        scope: fallbackAttempt.scope,
+        runtime,
+      })
+    } catch (fallbackError) {
+      if (fallbackError === SUSPEND_SIGNAL) {
+        throw new TypeError(
+          "Suspense fallback must be synchronous; async content is not supported",
+        )
+      }
+      throw fallbackError
+    }
+    sink.write("</span>")
+    scope.schedule(fallbackAttempt.tasks)
+    scope.schedule([
+      () => {
+        runtime.startBoundary(id, props.children as Renderable, rawTextTag)
+      },
+    ])
+    return
+  }
+  for (let i = 0; i < trialChunks.length; i++) sink.write(trialChunks[i]!)
+  scope.schedule(attempt.tasks)
 }
 
 function renderElementSync(
   element: JsxElement,
   sink: Sink,
   rawTextTag: RawTextTag = null,
+  streamContext?: StreamAttemptContext,
 ): void {
   const type = element.type
   if (type === Fragment) {
-    renderSync(element.props.children, sink, rawTextTag)
+    renderSync(element.props.children, sink, rawTextTag, streamContext)
+    return
+  }
+  if (type === Suspense) {
+    if (streamContext) {
+      renderSuspenseSync(
+        element,
+        sink,
+        rawTextTag,
+        streamContext.scope,
+        streamContext.runtime,
+      )
+    } else {
+      renderSync(element.props.children, sink, rawTextTag)
+    }
     return
   }
   if (typeof type === "function") {
-    renderSync(type(element.props), sink, rawTextTag)
+    renderSync(type(element.props), sink, rawTextTag, streamContext)
     return
   }
   if (typeof type !== "string") {
@@ -476,7 +632,7 @@ function renderElementSync(
   } else {
     const rawTextTag =
       lowerTag === "script" || lowerTag === "style" ? lowerTag : null
-    renderSync(element.props.children, sink, rawTextTag)
+    renderSync(element.props.children, sink, rawTextTag, streamContext)
   }
   sink.write(`</${type}>`)
 }
@@ -486,6 +642,8 @@ async function renderAsync(
   sink: AsyncSink,
   rawTextTag: RawTextTag,
   isCancelled: () => boolean,
+  scope: TaskScope,
+  runtime: RenderRuntime,
 ): Promise<void> {
   if (isCancelled()) return
   if (node === null || node === undefined || typeof node === "boolean") return
@@ -500,7 +658,7 @@ async function renderAsync(
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i++) {
       if (isCancelled()) return
-      await renderAsync(node[i]!, sink, rawTextTag, isCancelled)
+      await renderAsync(node[i]!, sink, rawTextTag, isCancelled, scope, runtime)
     }
     return
   }
@@ -508,7 +666,7 @@ async function renderAsync(
     sink.flush()
     const resolved = await node
     if (isCancelled()) return
-    await renderAsync(resolved as Renderable, sink, rawTextTag, isCancelled)
+    await renderAsync(resolved as Renderable, sink, rawTextTag, isCancelled, scope, runtime)
     return
   }
   if (typeof node !== "object") {
@@ -524,7 +682,7 @@ async function renderAsync(
         `JSX elements are not allowed inside <${rawTextTag}>; use raw() or dangerouslySetInnerHTML`,
       )
     }
-    await renderElementAsync(node, sink, rawTextTag, isCancelled)
+    await renderElementAsync(node, sink, rawTextTag, isCancelled, scope, runtime)
     return
   }
   throw new TypeError("Unsupported JSX child")
@@ -535,10 +693,16 @@ async function renderElementAsync(
   sink: AsyncSink,
   rawTextTag: RawTextTag,
   isCancelled: () => boolean,
+  scope: TaskScope,
+  runtime: RenderRuntime,
 ): Promise<void> {
   const type = element.type
   if (type === Fragment) {
-    await renderAsync(element.props.children, sink, rawTextTag, isCancelled)
+    await renderAsync(element.props.children, sink, rawTextTag, isCancelled, scope, runtime)
+    return
+  }
+  if (type === Suspense) {
+    renderSuspenseSync(element, sink, rawTextTag, scope, runtime)
     return
   }
   if (typeof type === "function") {
@@ -547,10 +711,10 @@ async function renderElementAsync(
       sink.flush()
       const resolved = await result
       if (isCancelled()) return
-      await renderAsync(resolved as Renderable, sink, rawTextTag, isCancelled)
+      await renderAsync(resolved as Renderable, sink, rawTextTag, isCancelled, scope, runtime)
       return
     }
-    await renderAsync(result, sink, rawTextTag, isCancelled)
+    await renderAsync(result, sink, rawTextTag, isCancelled, scope, runtime)
     return
   }
   if (typeof type !== "string") {
@@ -582,7 +746,7 @@ async function renderElementAsync(
   } else {
     const rawTextTag =
       lowerTag === "script" || lowerTag === "style" ? lowerTag : null
-    await renderAsync(element.props.children, sink, rawTextTag, isCancelled)
+    await renderAsync(element.props.children, sink, rawTextTag, isCancelled, scope, runtime)
   }
   if (isCancelled()) return
   sink.write(`</${type}>`)
@@ -615,6 +779,10 @@ export function renderToString(node: SyncNode): string {
  * Async components and Promise children are awaited. Prefix output is flushed
  * before waiting on an async boundary, and cancelling the stream stops further
  * writes without leaving timers behind (the renderer creates none).
+ *
+ * `<Suspense>` boundaries render their fallback immediately and stream resolved
+ * content out-of-order using a hidden `<template>` plus a small inline script
+ * (which requires inline script execution in the browser/CSP).
  */
 export function renderToReadableStream(
   node: Renderable,
@@ -645,6 +813,7 @@ export function renderToReadableStream(
   const fail = (error: unknown) => {
     if (settled) return
     settled = true
+    cancelled = true
     cleanup()
     try {
       controller?.error(error)
@@ -680,7 +849,7 @@ export function renderToReadableStream(
         signal.addEventListener("abort", onAbort, { once: true })
       }
       let buffer = ""
-      const sink: AsyncSink = {
+      const mainSink: AsyncSink = {
         write(text) {
           buffer += text
         },
@@ -696,16 +865,79 @@ export function renderToReadableStream(
         },
       }
       const isCancelled = () => cancelled
-      void renderAsync(node, sink, null, isCancelled)
-        .then(() => {
-          if (cancelled) return
-          sink.flush()
-          if (!cancelled) finish()
-        })
-        .catch((error) => {
-          if (cancelled) return
-          fail(error)
-        })
+      let pending = 0
+      const startTask = (task: () => Promise<void>) => {
+        if (cancelled) return
+        pending++
+        void task()
+          .then(() => {
+            pending--
+            if (pending === 0 && !cancelled && !settled) finish()
+          })
+          .catch((error) => {
+            pending--
+            if (cancelled || settled) return
+            fail(error)
+          })
+      }
+      let boundaryCounter = 0
+      const runtime: RenderRuntime = {
+        nextBoundaryId() {
+          return ++boundaryCounter
+        },
+        startBoundary(id, children, rawTextTag) {
+          startTask(async () => {
+            if (cancelled) return
+            const parts: string[] = []
+            const localSink: AsyncSink = {
+              write(text) {
+                parts.push(text)
+              },
+              flush() {},
+            }
+            const deferred: SuspenseTask[] = []
+            const boundaryScope: TaskScope = {
+              schedule(tasks) {
+                for (let i = 0; i < tasks.length; i++) deferred.push(tasks[i]!)
+              },
+            }
+            await renderAsync(
+              children,
+              localSink,
+              rawTextTag,
+              isCancelled,
+              boundaryScope,
+              runtime,
+            )
+            if (cancelled) return
+            const content = parts.join("")
+            mainSink.write(
+              `<template id="${boundaryTemplateId(id)}">${content}</template>` +
+                boundarySwapScript(id),
+            )
+            mainSink.flush()
+            // Nested boundaries resolve only after their parent content (and
+            // therefore their placeholders) has been emitted into the document.
+            for (let i = 0; i < deferred.length; i++) {
+              if (cancelled) return
+              deferred[i]!()
+            }
+          })
+        },
+      }
+      const mainScope: TaskScope = {
+        schedule(tasks) {
+          for (let i = 0; i < tasks.length; i++) {
+            if (cancelled) return
+            tasks[i]!()
+          }
+        },
+      }
+      startTask(async () => {
+        await renderAsync(node, mainSink, null, isCancelled, mainScope, runtime)
+        if (cancelled) return
+        mainSink.flush()
+      })
     },
     cancel() {
       cancelled = true
