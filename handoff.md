@@ -1,21 +1,42 @@
 # Mushiki handoff
 
-State as of `ba47891` on `main` (working tree clean).
+State as of `7564308` on `main` (working tree clean).
+
+## Recent additions (2026-12-26)
+
+- Hardening: `/:__proto__` params, lazy context accessors (`forkContext`),
+  nested `initialState` isolation, stream-safe HEAD, static Response snapshots,
+  shutdown drain/static-route 503, proxy allowlist redirect checks.
+- Performance: prototype/symbol-backed lazy context fields, bare/middleware
+  route specialization, compiled request matcher, fast body/static/session/
+  logger/observe/responseHeaders paths, SSE async backpressure.
+- Features: `mushiki/tiny` (10.9KB min / 3.8KB gzip), expanded `validate`
+  (params/headers/cookie/stateKey), `validateResponse`, `derive`,
+  route groups/mount/basePath/optional params/trailing-slash/diagnostics,
+  typed WebSocket endpoints, route metadata/OpenAPI 3.1/MCP/llms.txt,
+  RPC client (`mushiki/client`) + `mushiki/testing` test client.
+- Tooling: fair cross-framework benchmarks, `scripts/size.ts` budget gate,
+  parallel tests/coverage (`bunfig.toml` minimal defaults), coverage gate
+  pass (98.3% lines / 98.8% funcs), 42 subpaths.
+- Still open: plugin explicit-ID dedupe, route-map phantom types / typed
+  `app.describe` meta inference, validateResponse auto-registration in
+  OpenAPI metadata, AOT explain warnings (2 route-meta warnings), tiny/root
+  shared-core extraction, benchmark routed in-process gaps vs Elysia codegen.
 
 ## Current status
 
 - Bun-native framework: routes + middleware compile to `Bun.serve()` config.
 - Published package identity in the repo is `mushiki`; version `0.2.0`.
 - Zero runtime dependencies; Bun 1.5+; TypeScript source with generated `.d.ts`.
-- All gates currently pass:
+- Gates:
   - `bun run verify` (lint + typecheck + type tests + tests + smoke + `pack:check`)
   - `bun scripts/coverage-gate.ts`
-  - `bun run aot:explain` (no warnings)
+  - `bun run aot:contract` (passes; `aot:explain` has 2 route-meta warnings)
   - `bun scripts/mutation.ts --list` (77 anchors)
   - `bun run soak`
   - `bun run bench` (baseline current)
   - `bun run bench:compare -- --gate`
-- `pack-check` currently covers 33 subpaths + root.
+- `pack-check` currently covers 42 subpaths + root.
 
 ## Non-negotiable rules
 
