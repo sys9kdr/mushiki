@@ -119,6 +119,22 @@ export function file(input: FileInput, options?: FileOptions): FileHandler {
 
   const fail = (status: number): TypedResponse<Blob> =>
     errorResponse(status) as TypedResponse<Blob>
+  const methodNotAllowed = (): TypedResponse<Blob> =>
+    errorResponse(405, undefined, {
+      headers: { allow: "GET, HEAD" },
+    }) as TypedResponse<Blob>
+
+  // Static header fragments are resolved once; only size/mtime-dependent
+  // fields and extra headers are applied per response.
+  const templateHeaders = new Headers({
+    "accept-ranges": "bytes",
+    "cache-control": cacheControl,
+  })
+  if (contentTypeOption !== undefined) templateHeaders.set("content-type", contentTypeOption)
+  if (contentDisposition !== null) {
+    templateHeaders.set("content-disposition", contentDisposition)
+  }
+  const hasStaticContentType = contentTypeOption !== undefined
 
   const respond = (
     req: Request,
@@ -126,19 +142,14 @@ export function file(input: FileInput, options?: FileOptions): FileHandler {
     size: number,
     mtimeMs: number,
   ): TypedResponse<Blob> => {
-    const headers = new Headers({
-      "content-type":
-        contentTypeOption ?? (servedFile.type || "application/octet-stream"),
-      "content-length": String(size),
-      "accept-ranges": "bytes",
-      "last-modified": new Date(mtimeMs).toUTCString(),
-      "cache-control": cacheControl,
-    })
+    const headers = new Headers(templateHeaders)
+    if (!hasStaticContentType) {
+      headers.set("content-type", servedFile.type || "application/octet-stream")
+    }
+    headers.set("content-length", String(size))
+    headers.set("last-modified", new Date(mtimeMs).toUTCString())
     const etag = useEtag ? makeEtag(size, mtimeMs) : null
     if (etag !== null) headers.set("etag", etag)
-    if (contentDisposition !== null) {
-      headers.set("content-disposition", contentDisposition)
-    }
     if (extraHeaders !== null) {
       extraHeaders.forEach((value, name) => headers.set(name, value))
     }
@@ -154,36 +165,65 @@ export function file(input: FileInput, options?: FileOptions): FileHandler {
     }) as TypedResponse<Blob>
   }
 
-  return async (ctx: Context<any>): Promise<TypedResponse<Blob>> => {
-    const { req } = ctx
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      return errorResponse(405, undefined, {
-        headers: { allow: "GET, HEAD" },
-      }) as TypedResponse<Blob>
-    }
-    if (invalidPath) return fail(400)
-
-    let source = isPath ? Bun.file(candidatePath) : (input as Bun.BunFile)
+  const statSource = async (
+    source: Bun.BunFile,
+  ): Promise<{ size: number; mtimeMs: number } | null> => {
     if (source instanceof Blob && source.lastModified === MISSING_MTIME) {
-      return fail(404)
+      return null
     }
     let stat: Awaited<ReturnType<Bun.BunFile["stat"]>>
     try {
       stat = await source.stat()
     } catch (error) {
-      if (isMissingError(error)) return fail(404)
+      if (isMissingError(error)) return null
       throw error
     }
-    if (!stat.isFile()) return fail(404)
+    if (!stat.isFile()) return null
+    return { size: stat.size, mtimeMs: stat.mtimeMs }
+  }
 
-    if (isPath && root !== null) {
-      const canonical = realpathFile(candidatePath)
-      if (canonical === null || !isInsideRoot(canonical, root)) {
+  const isGetOrHead = (method: string): boolean => method === "GET" || method === "HEAD"
+
+  if (isPath && invalidPath) {
+    return async (ctx: Context<any>): Promise<TypedResponse<Blob>> =>
+      isGetOrHead(ctx.req.method) ? fail(400) : methodNotAllowed()
+  }
+
+  if (isPath) {
+    const candidate = candidatePath
+    if (root === null) {
+      // Trusted string path: no runtime root containment.
+      return async (ctx: Context<any>): Promise<TypedResponse<Blob>> => {
+        if (!isGetOrHead(ctx.req.method)) return methodNotAllowed()
+        const source = Bun.file(candidate)
+        const info = await statSource(source)
+        if (info === null) return fail(404)
+        return respond(ctx.req, source, info.size, info.mtimeMs)
+      }
+    }
+    const rootDir = root
+    return async (ctx: Context<any>): Promise<TypedResponse<Blob>> => {
+      if (!isGetOrHead(ctx.req.method)) return methodNotAllowed()
+      let source = Bun.file(candidate)
+      const info = await statSource(source)
+      if (info === null) return fail(404)
+      // Untrusted path containment stays runtime: symlink retargets are
+      // re-checked on every request.
+      const canonical = realpathFile(candidate)
+      if (canonical === null || !isInsideRoot(canonical, rootDir)) {
         return fail(404)
       }
-      if (canonical !== candidatePath) source = Bun.file(canonical)
+      if (canonical !== candidate) source = Bun.file(canonical)
+      return respond(ctx.req, source, info.size, info.mtimeMs)
     }
-    return respond(req, source, stat.size, stat.mtimeMs)
+  }
+
+  const bunFile = input as Bun.BunFile
+  return async (ctx: Context<any>): Promise<TypedResponse<Blob>> => {
+    if (!isGetOrHead(ctx.req.method)) return methodNotAllowed()
+    const info = await statSource(bunFile)
+    if (info === null) return fail(404)
+    return respond(ctx.req, bunFile, info.size, info.mtimeMs)
   }
 }
 

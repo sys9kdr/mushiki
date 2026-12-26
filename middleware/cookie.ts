@@ -50,12 +50,7 @@ export type SetCookieOptions = {
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const DOMAIN = /^\.?[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/
 
-export function setCookie(
-  response: Response,
-  name: string,
-  value: string,
-  options: SetCookieOptions = {},
-): Response {
+function validateCookie(name: string, options: SetCookieOptions): void {
   if (!COOKIE_NAME.test(name)) {
     throw new TypeError(`invalid cookie name: ${JSON.stringify(name)}`)
   }
@@ -87,30 +82,83 @@ export function setCookie(
   ) {
     throw new TypeError("__Host- cookies require secure: true, path: \"/\", and no domain")
   }
+}
 
-  const parts = [`${name}=${encodeURIComponent(value.toWellFormed())}`]
-  if (options.path) parts.push(`Path=${options.path}`)
-  if (options.domain) parts.push(`Domain=${options.domain}`)
-  if (options.maxAge !== undefined) parts.push(`Max-Age=${Math.floor(options.maxAge)}`)
-  if (options.expires) parts.push(`Expires=${options.expires.toUTCString()}`)
-  if (options.httpOnly) parts.push("HttpOnly")
-  if (options.secure) parts.push("Secure")
-  if (options.sameSite) parts.push(`SameSite=${options.sameSite[0]!.toUpperCase() + options.sameSite.slice(1)}`)
+function encodeCookieValue(value: string): string {
+  return encodeURIComponent(value.toWellFormed())
+}
 
+function cookieSuffix(options: SetCookieOptions): string {
+  let out = ""
+  if (options.path) out += `; Path=${options.path}`
+  if (options.domain) out += `; Domain=${options.domain}`
+  if (options.maxAge !== undefined) out += `; Max-Age=${Math.floor(options.maxAge)}`
+  if (options.expires) out += `; Expires=${options.expires.toUTCString()}`
+  if (options.httpOnly) out += "; HttpOnly"
+  if (options.secure) out += "; Secure"
+  if (options.sameSite) {
+    out += `; SameSite=${options.sameSite[0]!.toUpperCase() + options.sameSite.slice(1)}`
+  }
+  return out
+}
+
+function appendSetCookieHeader(response: Response, cookie: string): Response {
   try {
-    response.headers.append("set-cookie", parts.join("; "))
+    response.headers.append("set-cookie", cookie)
     return response
   } catch {
     // Immutable headers (spec-compliant redirect/fetch responses; Bun's
     // are mutable). Return a rebuilt response — callers that may hold
     // such a response should use the return value.
     const headers = new Headers(response.headers)
-    headers.append("set-cookie", parts.join("; "))
+    headers.append("set-cookie", cookie)
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
       headers,
     })
+  }
+}
+
+export function setCookie(
+  response: Response,
+  name: string,
+  value: string,
+  options: SetCookieOptions = {},
+): Response {
+  validateCookie(name, options)
+  return appendSetCookieHeader(
+    response,
+    `${name}=${encodeCookieValue(value)}${cookieSuffix(options)}`,
+  )
+}
+
+export type CookieWriter = (
+  response: Response,
+  value: string,
+  maxAge?: number,
+) => Response
+
+/**
+ * Internal: validate the cookie name and static attributes once and return a
+ * writer that serializes only the value (and optional dynamic Max-Age) per
+ * response. Shared with session(); not part of the public index exports.
+ */
+export function prepareCookie(
+  name: string,
+  options: Omit<SetCookieOptions, "maxAge" | "expires">,
+): CookieWriter {
+  validateCookie(name, options)
+  const prefix = cookieSuffix({ path: options.path, domain: options.domain })
+  const suffix = cookieSuffix({
+    httpOnly: options.httpOnly,
+    secure: options.secure,
+    sameSite: options.sameSite,
+  })
+  return (response, value, maxAge) => {
+    let cookie = `${name}=${encodeCookieValue(value)}${prefix}`
+    if (maxAge !== undefined) cookie += `; Max-Age=${Math.floor(maxAge)}`
+    return appendSetCookieHeader(response, cookie + suffix)
   }
 }
 
