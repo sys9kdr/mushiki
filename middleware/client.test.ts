@@ -1,0 +1,404 @@
+import { describe, expect, test } from "bun:test"
+import { HttpError, createApp } from "../index.ts"
+import { tempPath } from "../test/helpers.ts"
+import {
+  ClientError,
+  createClient,
+  defineClientRoutes,
+  isClientError,
+  parseArrayBuffer,
+  parseBlob,
+  parseJson,
+  parseResponse,
+  parseText,
+  type ClientRoutes,
+} from "./client.ts"
+
+type Captured = {
+  url: string
+  init: RequestInit
+  headers: Headers
+}
+
+function captureFetch(response: Response | (() => Response | Promise<Response>) = () => Response.json({ ok: true })) {
+  const calls: Captured[] = []
+  const fetchImpl = async (url: string, init?: RequestInit) => {
+    const headers = new Headers(init?.headers)
+    calls.push({ url, init: init ?? {}, headers })
+    return typeof response === "function" ? response() : response
+  }
+  return { calls, fetchImpl }
+}
+
+describe("mushiki/client", () => {
+  test("replaces path params with URL-encoded values", async () => {
+    const { calls, fetchImpl } = captureFetch(() => Response.json({ ok: true }))
+    const client = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+    const res = await client.get("/users/:id/posts/:postId", {
+      params: { id: "a b/c", postId: 42 },
+    })
+    expect(res.status).toBe(200)
+    expect(calls[0]!.url).toBe("https://api.test/users/a%20b%2Fc/posts/42")
+    expect(calls[0]!.init.method).toBe("GET")
+  })
+
+  test("supports optional path params and rejects missing/extra/dot params", async () => {
+    const { calls, fetchImpl } = captureFetch()
+    const client = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+    await client.get("/users/:id?", { params: {} })
+    await client.get("/users/:id?", { params: { id: "7" } })
+    await client.get("/a/:x?/b", { params: {} })
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://api.test/users",
+      "https://api.test/users/7",
+      "https://api.test/a/b",
+    ])
+
+    expect(() => (client as any).get("/users/:id")).toThrow(/missing path parameter "id"/)
+    expect(() =>
+      (client as any).get("/users/:id", { params: { id: "1", extra: "x" } }),
+    ).toThrow(/unexpected path parameter "extra"/)
+    expect(() =>
+      client.get("/users/:id", { params: { id: ".." } }),
+    ).toThrow(/cannot be "\." or "\.\."/)
+    expect(() => client.get("/users/:id", { params: { id: {} as any } })).toThrow(
+      /must be a string, number, or boolean/,
+    )
+    expect(() => client.get("users/:id", { params: { id: "1" } })).toThrow(
+      /must start with "\/"/,
+    )
+    expect(() => client.get("/users?x=1")).toThrow(/query/)
+  })
+
+  test("serializes query objects, arrays, URLSearchParams, and strings", async () => {
+    const { calls, fetchImpl } = captureFetch()
+    const client = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+    await client.get("/search", {
+      query: {
+        q: "hello world",
+        page: 2,
+        active: true,
+        tag: ["a", "b"],
+        skip: undefined,
+        empty: null,
+        at: new Date("2026-01-02T03:04:05.000Z"),
+      },
+    })
+    await client.get("/search", { query: new URLSearchParams({ x: "1", y: "2" }) })
+    await client.get("/search", { query: "?raw=1" })
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://api.test/search?q=hello+world&page=2&active=true&tag=a&tag=b&at=2026-01-02T03%3A04%3A05.000Z",
+      "https://api.test/search?x=1&y=2",
+      "https://api.test/search?raw=1",
+    ])
+  })
+
+  test("joins baseUrl paths without dropping the base path", async () => {
+    const { calls, fetchImpl } = captureFetch()
+    const withPath = createClient({
+      baseUrl: "https://api.test/api/v1/",
+      fetch: fetchImpl,
+    })
+    await withPath.get("/users/:id", { params: { id: "1" } })
+    await withPath.get("/users", { query: { page: 1 } })
+
+    const withQuery = createClient({
+      baseUrl: "https://api.test/api?token=abc",
+      fetch: fetchImpl,
+    })
+    await withQuery.get("/users", { query: { page: 2 } })
+
+    const relative = createClient({ baseUrl: "/api", fetch: fetchImpl })
+    await relative.get("/users")
+
+    const noPath = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+    await noPath.get("/users")
+
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://api.test/api/v1/users/1",
+      "https://api.test/api/v1/users?page=1",
+      "https://api.test/api/users?token=abc&page=2",
+      "/api/users",
+      "https://api.test/users",
+    ])
+  })
+
+  test("merges default and per-request headers", async () => {
+    const { calls, fetchImpl } = captureFetch()
+    const client = createClient({
+      baseUrl: "https://api.test",
+      fetch: fetchImpl,
+      headers: { "x-default": "1", "x-override": "old" },
+    })
+    await client.get("/headers", {
+      headers: { "X-Override": "new", "x-count": 3 as any },
+    })
+    expect(calls[0]!.headers.get("x-default")).toBe("1")
+    expect(calls[0]!.headers.get("x-override")).toBe("new")
+    expect(calls[0]!.headers.get("x-count")).toBe("3")
+  })
+
+  test("prepares JSON, text, form, blob, and binary bodies with content-type defaults", async () => {
+    const { calls, fetchImpl } = captureFetch()
+    const client = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+
+    await client.post("/json", { body: { name: "alice" } })
+    await client.post("/json-custom", {
+      body: { name: "alice" },
+      headers: { "content-type": "application/vnd.test+json" },
+    })
+    await client.post("/text", { body: "hello" })
+    await client.post("/form", { body: new URLSearchParams({ a: "1", b: "2" }) })
+    const form = new FormData()
+    form.set("name", "alice")
+    await client.post("/multipart", { body: form })
+    const blob = new Blob(["blob"], { type: "text/csv" })
+    await client.post("/blob", { body: blob })
+    await client.post("/binary", { body: new Uint8Array([1, 2, 3]) })
+    await client.put("/empty", {})
+
+    expect(calls[0]!.init.body).toBe('{"name":"alice"}')
+    expect(calls[0]!.headers.get("content-type")).toBe("application/json; charset=utf-8")
+    expect(calls[1]!.headers.get("content-type")).toBe("application/vnd.test+json")
+    expect(calls[2]!.init.body).toBe("hello")
+    expect(calls[2]!.headers.get("content-type")).toBe("text/plain;charset=UTF-8")
+    expect(calls[3]!.init.body).toBeInstanceOf(URLSearchParams)
+    expect(calls[3]!.headers.get("content-type")).toBe(
+      "application/x-www-form-urlencoded;charset=UTF-8",
+    )
+    expect(calls[4]!.init.body).toBe(form)
+    expect(calls[4]!.headers.has("content-type")).toBe(false)
+    expect(calls[5]!.init.body).toBe(blob)
+    expect(calls[5]!.headers.get("content-type")).toBe("text/csv")
+    expect(calls[6]!.init.body).toBeInstanceOf(Uint8Array)
+    expect(calls[6]!.headers.get("content-type")).toBe("application/octet-stream")
+    expect(calls[7]!.init.body).toBeUndefined()
+
+    expect(() => client.get("/no-body", { body: { a: 1 } })).toThrow(
+      /GET requests cannot have a body/,
+    )
+  })
+
+  test("supports parse modes and typed response helpers", async () => {
+    const response = () =>
+      new Response(JSON.stringify({ id: 1 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    const { fetchImpl } = captureFetch(response)
+    const client = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+
+    const res = await client.get("/user")
+    expect(res).toBeInstanceOf(Response)
+    const body = await res.json<{ id: number }>()
+    expect(body).toEqual({ id: 1 })
+
+    const json = await client.get("/user", { parse: "json" })
+    expect(json).toEqual({ id: 1 })
+
+    const text = await client.get("/user", { parse: "text" })
+    expect(text).toBe('{"id":1}')
+
+    const raw = await client.get("/user", { parse: "raw" })
+    expect(raw).toBeInstanceOf(Response)
+    expect(await raw.json()).toEqual({ id: 1 })
+
+    const { fetchImpl: binaryFetch } = captureFetch(
+      () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+    )
+    const binaryClient = createClient({ baseUrl: "https://api.test", fetch: binaryFetch })
+    const buffer = await binaryClient.get("/bytes", { parse: "arrayBuffer" })
+    expect(new Uint8Array(buffer)).toEqual(new Uint8Array([1, 2, 3]))
+    const blob = await binaryClient.get("/bytes", { parse: "blob" })
+    expect(await blob.text()).toBe("\u0001\u0002\u0003")
+
+    const direct = new Response('{"ok":true}', { headers: { "content-type": "application/json" } })
+    expect(await parseResponse<{ ok: boolean }>(direct, "json")).toEqual({ ok: true })
+    expect(await parseJson<number>(new Response("42"))).toBe(42)
+    expect(await parseText(new Response("text"))).toBe("text")
+    expect(await parseBlob(new Response("blob"))).toBeInstanceOf(Blob)
+    expect(new Uint8Array(await parseArrayBuffer(new Response("ab")))).toEqual(
+      new TextEncoder().encode("ab"),
+    )
+  })
+
+  test("parses the unified error envelope into ClientError and supports throwOnError false", async () => {
+    const { fetchImpl } = captureFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "validation_failed",
+              message: "Validation failed",
+              issues: [{ message: "Invalid name", path: ["name"] }],
+            },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        ),
+    )
+    const client = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+    let caught: unknown
+    try {
+      await client.post("/users", { body: { name: "" } })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(ClientError)
+    expect(isClientError(caught)).toBe(true)
+    const error = caught as ClientError
+    expect(error.name).toBe("ClientError")
+    expect(error.status).toBe(400)
+    expect(error.code).toBe("validation_failed")
+    expect(error.message).toBe("Validation failed")
+    expect(error.issues).toEqual([{ message: "Invalid name", path: ["name"] }])
+    expect(error.body).toEqual({
+      error: {
+        code: "validation_failed",
+        message: "Validation failed",
+        issues: [{ message: "Invalid name", path: ["name"] }],
+      },
+    })
+    expect(error.response.status).toBe(400)
+
+    const res = await client.post("/users", {
+      body: { name: "" },
+      throwOnError: false,
+    })
+    expect(res.status).toBe(400)
+    expect((await res.json()) as any).toEqual(error.body)
+
+    const noThrowClient = createClient({
+      baseUrl: "https://api.test",
+      fetch: fetchImpl,
+      throwOnError: false,
+    })
+    expect((await noThrowClient.get("/users")).status).toBe(400)
+
+    const { fetchImpl: textFetch } = captureFetch(
+      () => new Response("Not here", { status: 404 }),
+    )
+    const textClient = createClient({ baseUrl: "https://api.test", fetch: textFetch })
+    await expect(textClient.get("/missing")).rejects.toMatchObject({
+      status: 404,
+      code: "http_404",
+      message: "Not here",
+    })
+  })
+
+  test("passes request init options and uses call()", async () => {
+    const { calls, fetchImpl } = captureFetch()
+    const client = createClient({
+      baseUrl: "https://api.test",
+      fetch: fetchImpl,
+      credentials: "include",
+    })
+    const controller = new AbortController()
+    await client.call("get", "/items", {
+      signal: controller.signal,
+      credentials: "omit",
+      redirect: "manual",
+      cache: "no-store",
+    })
+    await client.call("POST", "/items", { body: { name: "x" } })
+    expect(calls[0]!.init.signal).toBe(controller.signal)
+    expect(calls[0]!.init.credentials).toBe("omit")
+    expect(calls[0]!.init.redirect).toBe("manual")
+    expect(calls[0]!.init.cache).toBe("no-store")
+    expect(calls[1]!.init.method).toBe("POST")
+    expect(() => (client as any).call("BREW", "/items")).toThrow(/client method must be one of/)
+  })
+
+  test("accepts routes maps in type position and runtime options overloads", async () => {
+    const routes = defineClientRoutes({
+      "/users/:id": { get: {} },
+    })
+    const { calls, fetchImpl } = captureFetch()
+    const positional = createClient(routes, {
+      baseUrl: "https://api.test",
+      fetch: fetchImpl,
+    })
+    await positional.get("/users/:id", { params: { id: "1" } })
+    const optionsForm = createClient({
+      baseUrl: "https://api.test",
+      fetch: fetchImpl,
+      routes,
+    })
+    await optionsForm.get("/users/:id", { params: { id: "2" } })
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://api.test/users/1",
+      "https://api.test/users/2",
+    ])
+    const empty = createClient({ baseUrl: "https://api.test", fetch: fetchImpl })
+    await empty.get("/health")
+    expect(calls[2]!.url).toBe("https://api.test/health")
+  })
+
+  test("rejects invalid options and request option values", () => {
+    expect(() => createClient(null as any)).toThrow(TypeError)
+    expect(() => createClient({ baseUrl: 1 as any })).toThrow(/baseUrl must be a string/)
+    expect(() => createClient({ fetch: 1 as any })).toThrow(/fetch must be a function/)
+    expect(() => createClient({ throwOnError: "yes" as any })).toThrow(
+      /throwOnError must be a boolean/,
+    )
+    const client = createClient({ baseUrl: "https://api.test" })
+    expect(() => client.get("/x", null as any)).toThrow(/request options must be an object/)
+    expect(() => client.get("/x", { query: 1 as any })).toThrow(/query must be an object/)
+    expect(() => client.get("/x", { query: { bad: {} as any } })).toThrow(
+      /unsupported query value/,
+    )
+  })
+
+  test("works end-to-end against an in-process app through a custom fetch", async () => {
+    const app = createApp()
+      .get("/users/:id", ({ params }) => Response.json({ id: params.id }))
+      .post("/users", async ({ req }) => Response.json(await req.json(), { status: 201 }))
+      .get("/fail", () => {
+        throw new HttpError(403, "Forbidden", { code: "nope" })
+      })
+    const client = createClient({
+      baseUrl: "http://localhost",
+      fetch: (input, init) => app.request(input, init),
+    })
+    const res = await client.get("/users/:id", { params: { id: "abc" }, parse: "json" })
+    expect(res).toEqual({ id: "abc" })
+    const created = await client.post("/users", { body: { name: "alice" }, parse: "json" })
+    expect(created).toEqual({ name: "alice" })
+    await expect(client.get("/fail")).rejects.toMatchObject({
+      status: 403,
+      code: "nope",
+      message: "Forbidden",
+    })
+  })
+
+  test("client bundle is small and does not include the server runtime", async () => {
+    const entry = tempPath("mushiki-client-bundle").concat(".ts")
+    const clientPath = new URL("./client.ts", import.meta.url).pathname
+    const indexPath = new URL("../index.ts", import.meta.url).pathname
+    await Bun.write(
+      entry,
+      `import type { App } from ${JSON.stringify(indexPath)}
+import { createClient } from ${JSON.stringify(clientPath)}
+type Routes = { "/users/:id": { get: {} } }
+export const client = createClient<Routes>({ baseUrl: "https://example.test" })
+export type AppType = App
+`,
+    )
+    try {
+      const result = await Bun.build({
+        entrypoints: [entry],
+        target: "bun",
+        minify: true,
+      })
+      expect(result.success).toBe(true)
+      const output = await result.outputs[0]!.text()
+      expect(output.length).toBeLessThan(9000)
+      expect(output).not.toContain("mushiki.wsHandlers")
+      expect(output).not.toContain("Bun.serve")
+      expect(output).not.toContain("createApp")
+      expect(output).not.toContain("route-meta")
+      expect(output).toContain("createClient")
+    } finally {
+      Bun.spawnSync(["rm", "-f", entry])
+    }
+  })
+})

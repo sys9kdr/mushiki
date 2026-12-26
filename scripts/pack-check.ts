@@ -70,6 +70,7 @@ const SUBPATHS: Record<string, string> = {
   body: "body",
   cache: "cache",
   "cache-policy": "cachePolicy",
+  client: "createClient",
   "client-ip": "clientIp",
   compress: "compress",
   cookie: "cookie",
@@ -98,6 +99,7 @@ const SUBPATHS: Record<string, string> = {
   sse: "sse",
   static: "serveStatic",
   "static-dir": "staticDir",
+  testing: "createTestClient",
   timeout: "timeout",
   validate: "validate",
 }
