@@ -23,16 +23,18 @@ export type ParsedTraceparent = {
 }
 
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const NON_PRINTABLE_ASCII = /[^\x21-\x7e]/
 const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/
 const ZERO_TRACE_ID = "0".repeat(32)
 const ZERO_PARENT_ID = "0".repeat(16)
 const HEX = "0123456789abcdef"
 
 function sanitizeRequestId(raw: string | null): string {
-  const trimmed = raw?.trim() ?? ""
+  if (raw === null) return crypto.randomUUID()
+  const trimmed = raw.trim()
   // Empty, oversized, or non-printable client-supplied ids are replaced
   // rather than echoed into logs, state, and the response.
-  if (trimmed.length === 0 || trimmed.length > 256 || /[^\x21-\x7e]/.test(trimmed)) {
+  if (trimmed.length === 0 || trimmed.length > 256 || NON_PRINTABLE_ASCII.test(trimmed)) {
     return crypto.randomUUID()
   }
   return trimmed

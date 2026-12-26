@@ -3302,17 +3302,39 @@ function finishErrorResult<State>(
   lifecycle: LifecycleRuntime,
   route: string | undefined,
   epoch: number,
+  ctx?: Context<State>,
+  finalizers?: readonly FinalizeHandler<any>[],
+  initialState?: () => State,
 ): Response | Promise<Response> {
   if (result instanceof Promise) {
     return result.then(
-      (response) => finishRouteResponse(req, lifecycle, route, epoch, response),
+      (response) =>
+        finishRouteResponse(
+          req,
+          lifecycle,
+          route,
+          epoch,
+          response,
+          ctx,
+          finalizers,
+          initialState,
+        ),
       (error) => {
         failRouteRequest(req, lifecycle, epoch, error)
         throw error
       },
     )
   }
-  return finishRouteResponse(req, lifecycle, route, epoch, result)
+  return finishRouteResponse(
+    req,
+    lifecycle,
+    route,
+    epoch,
+    result,
+    ctx,
+    finalizers,
+    initialState,
+  )
 }
 
 /**
@@ -3355,8 +3377,19 @@ function handleErrorResult<State>(
   route: string | undefined,
   epoch: number,
   handleError: ErrorSink<State>,
+  finalizers?: readonly FinalizeHandler<any>[],
+  initialState?: () => State,
 ): Response | Promise<Response> {
-  return finishErrorResult(handleError(error, ctx), req, lifecycle, route, epoch)
+  return finishErrorResult(
+    handleError(error, ctx),
+    req,
+    lifecycle,
+    route,
+    epoch,
+    ctx,
+    finalizers,
+    initialState,
+  )
 }
 
 function completeResponseResult<State>(
@@ -3367,9 +3400,20 @@ function completeResponseResult<State>(
   route: string | undefined,
   epoch: number,
   handleError: ErrorSink<State>,
+  finalizers?: readonly FinalizeHandler<any>[],
+  initialState?: () => State,
 ): Response | Promise<Response> {
   if (result instanceof Response) {
-    return finishRouteResponse(req, lifecycle, route, epoch, result)
+    return finishRouteResponse(
+      req,
+      lifecycle,
+      route,
+      epoch,
+      result,
+      ctx,
+      finalizers,
+      initialState,
+    )
   }
   if (result instanceof Promise) {
     return result.then(
@@ -3378,11 +3422,41 @@ function completeResponseResult<State>(
         try {
           checked = assertResponse(response, "handler/middleware", req)
         } catch (error) {
-          return handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError)
+          return handleErrorResult(
+            error,
+            ctx,
+            req,
+            lifecycle,
+            route,
+            epoch,
+            handleError,
+            finalizers,
+            initialState,
+          )
         }
-        return finishRouteResponse(req, lifecycle, route, epoch, checked)
+        return finishRouteResponse(
+          req,
+          lifecycle,
+          route,
+          epoch,
+          checked,
+          ctx,
+          finalizers,
+          initialState,
+        )
       },
-      (error) => handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError),
+      (error) =>
+        handleErrorResult(
+          error,
+          ctx,
+          req,
+          lifecycle,
+          route,
+          epoch,
+          handleError,
+          finalizers,
+          initialState,
+        ),
     )
   }
   if (isThenable(result)) {
@@ -3392,20 +3466,69 @@ function completeResponseResult<State>(
         try {
           checked = assertResponse(response, "handler/middleware", req)
         } catch (error) {
-          return handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError)
+          return handleErrorResult(
+            error,
+            ctx,
+            req,
+            lifecycle,
+            route,
+            epoch,
+            handleError,
+            finalizers,
+            initialState,
+          )
         }
-        return finishRouteResponse(req, lifecycle, route, epoch, checked)
+        return finishRouteResponse(
+          req,
+          lifecycle,
+          route,
+          epoch,
+          checked,
+          ctx,
+          finalizers,
+          initialState,
+        )
       },
-      (error) => handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError),
+      (error) =>
+        handleErrorResult(
+          error,
+          ctx,
+          req,
+          lifecycle,
+          route,
+          epoch,
+          handleError,
+          finalizers,
+          initialState,
+        ),
     )
   }
   let checked: Response
   try {
     checked = assertResponse(result, "handler/middleware", req)
   } catch (error) {
-    return handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError)
+    return handleErrorResult(
+      error,
+      ctx,
+      req,
+      lifecycle,
+      route,
+      epoch,
+      handleError,
+      finalizers,
+      initialState,
+    )
   }
-  return finishRouteResponse(req, lifecycle, route, epoch, checked)
+  return finishRouteResponse(
+    req,
+    lifecycle,
+    route,
+    epoch,
+    checked,
+    ctx,
+    finalizers,
+    initialState,
+  )
 }
 
 /**
@@ -3421,9 +3544,17 @@ function wrapBareHandler<State>(
   handleError: ErrorSink<State>,
   initialState: () => State,
   cloneParams: boolean,
+  finalizers?: readonly FinalizeHandler<any>[],
 ): RouteHandler {
   return (req, server) => {
-    if (lifecycle.rejecting() && !allowDuringDrain) return drainResponse()
+    if (lifecycle.rejecting() && !allowDuringDrain) {
+      if (finalizers === undefined || finalizers.length === 0) return drainResponse()
+      return runAppFinalizers(
+        finalizers,
+        makeDrainContext(req, server, route, initialState),
+        drainResponse(),
+      )
+    }
     const epoch = lifecycle.beginRequest()
     let ctx: Context<State>
     try {
@@ -3444,7 +3575,17 @@ function wrapBareHandler<State>(
     try {
       result = handler(ctx)
     } catch (error) {
-      return handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError)
+      return handleErrorResult(
+        error,
+        ctx,
+        req,
+        lifecycle,
+        route,
+        epoch,
+        handleError,
+        finalizers,
+        initialState,
+      )
     }
     return completeResponseResult(
       result,
@@ -3454,6 +3595,8 @@ function wrapBareHandler<State>(
       route,
       epoch,
       handleError,
+      finalizers,
+      initialState,
     )
   }
 }
@@ -3472,10 +3615,18 @@ function wrapMiddlewareHandler<State>(
   route: string | undefined,
   lifecycle: LifecycleRuntime,
   allowDuringDrain: boolean,
+  finalizers?: readonly FinalizeHandler<any>[],
 ): RouteHandler {
   const next = linkMiddlewareChain(handler, chain, restoreReplacedContext)
   return (req, server) => {
-    if (lifecycle.rejecting() && !allowDuringDrain) return drainResponse()
+    if (lifecycle.rejecting() && !allowDuringDrain) {
+      if (finalizers === undefined || finalizers.length === 0) return drainResponse()
+      return runAppFinalizers(
+        finalizers,
+        makeDrainContext(req, server, route, initialState),
+        drainResponse(),
+      )
+    }
     const epoch = lifecycle.beginRequest()
     let ctx: Context<State>
     try {
@@ -3496,7 +3647,17 @@ function wrapMiddlewareHandler<State>(
     try {
       result = next(ctx)
     } catch (error) {
-      return handleErrorResult(error, ctx, req, lifecycle, route, epoch, handleError)
+      return handleErrorResult(
+        error,
+        ctx,
+        req,
+        lifecycle,
+        route,
+        epoch,
+        handleError,
+        finalizers,
+        initialState,
+      )
     }
     return completeResponseResult(
       result,
@@ -3506,6 +3667,8 @@ function wrapMiddlewareHandler<State>(
       route,
       epoch,
       handleError,
+      finalizers,
+      initialState,
     )
   }
 }
@@ -3605,45 +3768,29 @@ function toRouteValue<State>(
   finalizers?: readonly FinalizeHandler<any>[],
 ): RouteHandler | StaticRouteValue {
   if (typeof handler === "function") {
-    if (finalizers === undefined || finalizers.length === 0) {
-      if (chain.length === 0) {
-        return wrapBareHandler(
-          handler,
-          route,
-          lifecycle,
-          isAllowDuringDrain(handler),
-          handleError,
-          initialState,
-          cloneParams,
-        )
-      }
-      return wrapMiddlewareHandler(
+    const allowDuringDrain = isAllowDuringDrain(handler)
+    if (chain.length === 0) {
+      return wrapBareHandler(
         handler,
-        chain,
-        handleError,
-        initialState,
-        cloneParams,
         route,
         lifecycle,
-        isAllowDuringDrain(handler),
-      )
-    }
-    return wrapRoute(
-      compose(
-        handler,
-        chain,
+        allowDuringDrain,
         handleError,
         initialState,
         cloneParams,
-        route,
-        restoreReplacedContext,
-        rootMakeContext,
-      ),
+        finalizers,
+      )
+    }
+    return wrapMiddlewareHandler(
+      handler,
+      chain,
+      handleError,
+      initialState,
+      cloneParams,
       route,
       lifecycle,
-      isAllowDuringDrain(handler),
+      allowDuringDrain,
       finalizers,
-      initialState,
     )
   }
   // Bun-native fast path: no middleware and no finalize hooks, Bun serves the

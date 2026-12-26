@@ -13,7 +13,9 @@ import {
   rateLimit,
   session,
   timeout,
+  withHeaders,
 } from "../index.ts"
+import { bearerToken } from "../middleware/auth.ts"
 import { createClock } from "./helpers.ts"
 
 const SECRET = "perf-test-secret-with-enough-entropy-0123456789"
@@ -634,5 +636,138 @@ describe("additional optimization fast paths", () => {
       }),
     )
     expect((await csrf()(ctx, ok)).status).toBe(403)
+  })
+
+  test("helmet empty-response fast path preserves status and shared sources", async () => {
+    const mw = helmet()
+    const plain = await mw(ctxFor(), () => new Response("ok"))
+    expect(plain.headers.get("content-security-policy")).toBeTruthy()
+    expect(plain.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(await plain.text()).toBe("ok")
+
+    const created = await mw(
+      ctxFor(),
+      () => new Response("created", { status: 201, statusText: "Created" }),
+    )
+    expect(created.status).toBe(201)
+    expect(created.statusText).toBe("Created")
+    expect(created.headers.get("content-security-policy")).toBeTruthy()
+
+    const source = new Response("shared", { headers: { "x-frame-options": "DENY" } })
+    const out = await mw(ctxFor(), () => source)
+    expect(out).not.toBe(source)
+    expect(out.headers.get("x-frame-options")).toBe("DENY")
+    expect(source.headers.get("content-security-policy")).toBeNull()
+  })
+
+  test("withHeaders single-header fast path preserves validation and immutable fallback", () => {
+    const res = new Response("ok", {
+      headers: [
+        ["set-cookie", "a=1; Path=/"],
+        ["x-a", "1"],
+      ],
+    })
+    const out = withHeaders(res, { "set-cookie": "b=2; Path=/" })
+    expect(out).toBe(res)
+    expect(out.headers.getSetCookie()).toEqual(["a=1; Path=/", "b=2; Path=/"])
+
+    const res204 = new Response(null, { status: 204, headers: { "x-keep": "1" } })
+    const out204 = withHeaders(res204, { "content-type": "text/plain" })
+    expect(out204).toBe(res204)
+    expect(out204.headers.get("content-type")).toBeNull()
+
+    expect(() =>
+      withHeaders(new Response("ok", { headers: { "x-a": "1" } }), {
+        "bad header": "1",
+      }),
+    ).toThrow(TypeError)
+
+    const getterPatch = {
+      get "x-get"() {
+        return "yes"
+      },
+    }
+    const resGetter = new Response("ok")
+    withHeaders(resGetter, getterPatch as any)
+    expect(resGetter.headers.get("x-get")).toBe("yes")
+
+    const immutable = {
+      status: 200,
+      statusText: "OK",
+      body: "hello",
+      headers: {
+        getSetCookie: () => [],
+        *[Symbol.iterator]() {
+          yield ["x-old", "1"] as [string, string]
+        },
+        set() {
+          throw new Error("immutable")
+        },
+        append() {
+          throw new Error("immutable")
+        },
+        delete() {
+          throw new Error("immutable")
+        },
+      },
+    } as unknown as Response
+    const rebuilt = withHeaders(immutable, { "x-new": "2" })
+    expect(rebuilt).not.toBe(immutable)
+    expect(rebuilt.headers.get("x-old")).toBe("1")
+    expect(rebuilt.headers.get("x-new")).toBe("2")
+  })
+
+  test("logger pathname fast scan matches URL normalization fallbacks", async () => {
+    const entries: any[] = []
+    const mw = logger({ sink: (entry) => { entries.push(entry) } })
+    const urls = [
+      "http://x/a/b?q=1#frag",
+      "http://x/a/../b",
+      "http://x/a\\b",
+      "http://x/a/%2e%2e/b",
+      "http://x/a/%2E%2E/b",
+    ]
+    for (const url of urls) {
+      await mw(ctxFor(new Request(url)), ok)
+    }
+    expect(entries[0]!.path).toBe("/a/b")
+    for (let i = 1; i < urls.length; i++) {
+      expect(entries[i]!.path).toBe(new URL(urls[i]!).pathname)
+    }
+  })
+
+  test("bearerToken fast path matches scheme, spacing, and unicode rules", () => {
+    const token = (authorization?: string) =>
+      bearerToken({
+        headers: { get: () => authorization ?? null },
+      } as unknown as Request)
+    expect(token()).toBeNull()
+    expect(token("Bearer bench-token")).toBe("bench-token")
+    expect(token("bEaReR    tok")).toBe("tok")
+    expect(token("Bearer\ttok")).toBeNull()
+    expect(token("Bearer tok en")).toBeNull()
+    expect(token("Bearer tok ")).toBeNull()
+    expect(token("Bearer ")).toBeNull()
+    expect(token("Bearer tok\u00a0")).toBeNull()
+    expect(token("Bearer tokén")).toBe("tokén")
+  })
+
+  test("finalizers run on sync and async handler errors through specialized wrappers", async () => {
+    const seen: number[] = []
+    const app = createApp()
+      .onError(() => new Response("err", { status: 502 }))
+      .finalize((_ctx, res) => {
+        seen.push(res.status)
+        return res
+      })
+      .get("/sync", () => {
+        throw new Error("sync boom")
+      })
+      .get("/async", async () => {
+        throw new Error("async boom")
+      })
+    expect((await app.request("/sync")).status).toBe(502)
+    expect((await app.request("/async")).status).toBe(502)
+    expect(seen).toEqual([502, 502])
   })
 })

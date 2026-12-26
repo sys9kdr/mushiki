@@ -286,8 +286,8 @@ export class RequestContext<State> {
     route: string | undefined,
   ) {
     this.req = req
-    if (params !== null) this.params = params
-    if (state !== null) this.state = state
+    if (params !== null) (this as any)[PARAMS_VALUE] = params
+    if (state !== null) (this as any)[STATE_VALUE] = state
     this.route = route
     this.server = server
   }
