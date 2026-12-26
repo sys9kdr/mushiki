@@ -41,6 +41,7 @@ import {
   setMetric,
   sse,
   startTime,
+  validate,
   verifyJwt,
   withHeaders,
   wrapTime,
@@ -83,6 +84,7 @@ import {
   type Middleware,
   type MultipartBody,
   type MultipartFile,
+  type OutputOf,
   type ProxyAllowRule,
   type ProxyBaseOptions,
   type ProxyHeaders,
@@ -93,11 +95,15 @@ import {
   type ResponseHeadersPatch,
   type ServeConfig,
   type ServerTimingOptions,
+  type StandardSchemaV1,
   type StaticDirOptions,
   type StaticRouteValue,
   type TimingData,
   type TimingMetric,
   type TimingState,
+  type ValidateOptions,
+  type ValidationSource,
+  type ValidationState,
 } from "../index.ts"
 
 type Equal<A, B> =
@@ -938,3 +944,116 @@ const cacheEntryCheck = (entry: CacheEntry) => {
   void expiresAt
 }
 void cacheEntryCheck
+
+
+// --- validate middleware -----------------------------------------------------
+
+type TypedOutputSchema = {
+  readonly "~standard": {
+    readonly version: 1
+    readonly vendor: "test"
+    readonly validate: (value: unknown) => { readonly value: unknown }
+    readonly types: {
+      readonly input: { name: string }
+      readonly output: { name: string; age: number }
+    }
+  }
+}
+declare const typedOutputSchema: TypedOutputSchema
+type _OutputOfTypes = Expect<Equal<OutputOf<TypedOutputSchema>, { name: string; age: number }>>
+
+type InferredOutputSchema = {
+  readonly "~standard": {
+    readonly version: 1
+    readonly vendor: "test"
+    readonly validate: (value: unknown) => { readonly value: { id: number } }
+  }
+}
+type _OutputOfInferred = Expect<Equal<OutputOf<InferredOutputSchema>, { id: number }>>
+
+const typedSchema: StandardSchemaV1<unknown, { name: string }> = {
+  "~standard": {
+    version: 1,
+    vendor: "test",
+    validate: (value) => ({ value: value as { name: string } }),
+    types: { input: {} as unknown, output: {} as { name: string } },
+  },
+}
+
+const legacyValidate: Middleware<{ body?: any }> = validate(typedSchema)
+void legacyValidate
+
+const bodyValidate = validate(typedSchema)
+type _BodyValidate = Expect<Equal<typeof bodyValidate, Middleware<{ body?: { name: string } }>>>
+const queryValidate = validate(typedSchema, { source: "query" })
+type _QueryValidate = Expect<Equal<typeof queryValidate, Middleware<{ body?: { name: string } }>>>
+const paramsValidate = validate(typedSchema, { source: "params" })
+type _ParamsValidate = Expect<
+  Equal<typeof paramsValidate, Middleware<{ params?: { name: string } }>>
+>
+const headersValidate = validate(typedSchema, { source: "headers" })
+type _HeadersValidate = Expect<
+  Equal<typeof headersValidate, Middleware<{ headers?: { name: string } }>>
+>
+const cookieValidate = validate(typedSchema, { source: "cookie" })
+type _CookieValidate = Expect<
+  Equal<typeof cookieValidate, Middleware<{ cookies?: { name: string } }>>
+>
+const keyedValidate = validate(typedSchema, { stateKey: "validated" })
+type _KeyedValidate = Expect<
+  Equal<typeof keyedValidate, Middleware<{ validated?: { name: string } }>>
+>
+const keyedParamsValidate = validate(typedSchema, { source: "params", stateKey: "routeParams" })
+type _KeyedParamsValidate = Expect<
+  Equal<typeof keyedParamsValidate, Middleware<{ routeParams?: { name: string } }>>
+>
+
+createApp()
+  .post("/validated-body", validate(typedSchema), (ctx) => {
+    const name: string | undefined = ctx.state.body?.name
+    void name
+    return new Response()
+  })
+  .get("/validated-query", validate(typedSchema, { source: "query" }), (ctx) => {
+    const name: string | undefined = ctx.state.body?.name
+    void name
+    return new Response()
+  })
+  .get("/validated-params", validate(typedSchema, { source: "params" }), (ctx) => {
+    const name: string | undefined = ctx.state.params?.name
+    void name
+    return new Response()
+  })
+  .get("/validated-headers", validate(typedSchema, { source: "headers" }), (ctx) => {
+    const name: string | undefined = ctx.state.headers?.name
+    void name
+    return new Response()
+  })
+  .get("/validated-cookie", validate(typedSchema, { source: "cookie" }), (ctx) => {
+    const name: string | undefined = ctx.state.cookies?.name
+    void name
+    return new Response()
+  })
+  .post("/validated-key", validate(typedSchema, { stateKey: "input" }), (ctx) => {
+    const name: string | undefined = ctx.state.input?.name
+    void name
+    return new Response()
+  })
+
+const validationSource: ValidationSource = "headers"
+void validationSource
+const validateOptions: ValidateOptions = {
+  source: "params",
+  stateKey: "routeParams",
+  onError: () => new Response(null, { status: 400 }),
+}
+void validateOptions
+const validationState: ValidationState<typeof typedSchema, "input"> = {
+  input: { name: "x" },
+}
+void validationState
+// @ts-expect-error ValidationState output is typed from the schema
+const badValidationState: ValidationState<typeof typedSchema, "input"> = { input: { name: 1 } }
+void badValidationState
+// @ts-expect-error validate source must be a ValidationSource
+validate(typedSchema, { source: "form" })

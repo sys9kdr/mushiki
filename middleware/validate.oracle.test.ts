@@ -68,7 +68,7 @@ describe("validate oracle", () => {
 
   test("throws TypeError when source is invalid", () => {
     const schema = makeSchema(() => ({ value: null }))
-    expect(() => validate(schema, { source: "headers" as any })).toThrow(TypeError)
+    expect(() => validate(schema, { source: "form" as any })).toThrow(TypeError)
     expect(() => validate(schema, { source: "BODY" as any })).toThrow(TypeError)
     expect(() => validate(schema, { source: "" as any })).toThrow(TypeError)
   })
