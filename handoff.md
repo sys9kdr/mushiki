@@ -9,7 +9,12 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
   shutdown drain/static-route 503, proxy allowlist redirect checks.
 - Performance: prototype/symbol-backed lazy context fields, bare/middleware
   route specialization, compiled request matcher, fast body/static/session/
-  logger/observe/responseHeaders paths, SSE async backpressure.
+  logger/observe/responseHeaders paths, SSE async backpressure. Latest pass
+  (#41): fast relative-path Request construction and allocation-free in-process
+  matcher in `app.request()` (precomputed per-method exact/dynamic tables,
+  in-place segment matching), `Bun.peek` synchronous buffered-body fast paths
+  in `body()`, direct middleware-chain/finalizer wrapper fast paths, helmet/
+  auth/logger/cors/headers hot-path trims.
 - Features: `mushiki/tiny` (~14.1KB min / ~5.1KB gzip), expanded `validate`
   (params/headers/cookie/stateKey), `validateResponse` (runtime + metadata),
   `derive`, route groups/mount/basePath/optional params/trailing-slash/
@@ -35,13 +40,14 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
   - **validateResponse runtime**: runtime validation remains Standard Schema
     V1 only; `jsonSchema` is metadata used by OpenAPI/MCP (no JSON Schema
     runtime validator dependency).
-  - **tiny/shared-core size**: gzip budget is 5200B and tiny currently sits at
-    ~5200B (at the limit); verify with `bun run size --gate` before adding
-    anything to tiny/shared core. Several metadata/validate subpaths are also
-    close to their budgets.
-  - **benchmark**: in-process direct/routed gaps vs Elysia codegen remain
-    (real HTTP is ahead/tied); baseline is machine-specific, refresh only
-    after standalone runs. Tracked by #41.
+  - **tiny/shared-core size**: tiny gzip is ~5139B against the 5200B budget
+    (~60B headroom); verify with `bun run size --gate` before adding anything
+    to tiny/shared core. Several metadata/validate subpaths are also close to
+    their budgets.
+  - **benchmark**: in-process direct/routed gaps vs Elysia codegen are much
+    smaller after the #41 pass (routed ~-27–38%, post-json direct ~-42%,
+    middleware-3 ~-50%), while real HTTP is ahead/tied; baseline is
+    machine-specific, refresh only after standalone runs. Tracked by #41.
   - **regex params**: still intentionally rejected in favor of Bun's native
     router (documented tradeoff in README).
 
@@ -57,8 +63,8 @@ State as of latest `main` after the 2026-12-26 handoff workstreams (working tree
   - `bun scripts/mutation.ts --list` (77 anchors)
   - `bun run soak`
   - `bun run bench` (baseline current; run alone, machine-specific)
-  - `bun run bench:compare -- --gate`
-  - `bun run size --gate` (46 entries within budget)
+  - `bun run bench:compare -- --gate` (and `--gate-frameworks` alone)
+  - `bun run size --gate` (46 entries within budget; tiny ~5139B gzip)
 - `pack-check` currently covers 46 subpaths + root.
 
 ## Non-negotiable rules
