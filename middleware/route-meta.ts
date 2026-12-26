@@ -182,7 +182,6 @@ export type InspectRoutesOptions = {
 const MIDDLEWARE_META = Symbol.for("mushiki.m")
 const INSPECTION_REVISION = Symbol.for("mushiki.r")
 const APP_ROUTE_META = new WeakMap<object, Map<string, RouteMeta>>()
-const ROUTE_SHAPE_CACHE = new Map<string, string>()
 let middlewareMetaVersion = 0
 let metaRevision = 0
 
@@ -201,23 +200,20 @@ export function setMiddlewareMeta<T extends Middleware<any>>(
 export function getMiddlewareMeta(middleware: unknown): MiddlewareMetadata | undefined {
   if (typeof middleware !== "function") return undefined
   const meta = (middleware as unknown as Record<PropertyKey, unknown>)[MIDDLEWARE_META]
-  return meta !== null && typeof meta === "object"
+  return meta && typeof meta === "object"
     ? (meta as MiddlewareMetadata)
     : undefined
-}
-
-function markMeta<T extends Middleware<any>>(
-  middleware: T,
-  patch: MiddlewareMetadata,
-): T {
-  return setMiddlewareMeta(middleware, { ...getMiddlewareMeta(middleware), ...patch })
 }
 
 export function markValidationMeta<T extends Middleware<any>>(
   middleware: T,
   meta: ValidationMetadata,
 ): T {
-  return markMeta(middleware, { kind: "validate", validation: meta })
+  return setMiddlewareMeta(middleware, {
+    ...getMiddlewareMeta(middleware),
+    kind: "validate",
+    validation: meta,
+  })
 }
 
 export function getValidationMeta(middleware: unknown): ValidationMetadata | undefined {
@@ -229,7 +225,11 @@ export function markResponseValidationMeta<T extends Middleware<any>>(
   middleware: T,
   meta: ResponseValidationMetadata,
 ): T {
-  return markMeta(middleware, { kind: "validateResponse", responseValidation: meta })
+  return setMiddlewareMeta(middleware, {
+    ...getMiddlewareMeta(middleware),
+    kind: "validateResponse",
+    responseValidation: meta,
+  })
 }
 
 export function getResponseValidationMeta(
@@ -238,55 +238,49 @@ export function getResponseValidationMeta(
   return getMiddlewareMeta(middleware)?.responseValidation
 }
 
-function canonicalizeResponseMap<T>(
-  responses: Readonly<Record<string, T>>,
-): Record<string, T> {
-  const canonical: Record<string, T> = {}
-  for (const [key, value] of Object.entries(responses)) {
-    canonical[canonicalResponseStatusKey(key)] = value
+function walkMeta(
+  value: unknown,
+  freeze: boolean,
+  canonical = false,
+  schemaAware = true,
+  responseMap = false,
+): unknown {
+  if (!value || typeof value !== "object") return value
+  if (schemaAware && ("~standard" in value || "type" in value || "properties" in value || "items" in value || "prefixItems" in value || "anyOf" in value || "oneOf" in value || "allOf" in value || "not" in value || "enum" in value || "const" in value || "$ref" in value || "$defs" in value || "additionalProperties" in value)) return value
+  const copy: Record<string, unknown> | unknown[] | null = freeze
+    ? null
+    : Array.isArray(value)
+      ? []
+      : {}
+  for (const key in value) {
+    const child = walkMeta(
+      (value as Record<string, unknown>)[key],
+      freeze,
+      canonical,
+      schemaAware && key !== "extensions" && key !== "security",
+      canonical && schemaAware && key === "responses",
+    )
+    if (copy) {
+      ;(copy as Record<string, unknown>)[
+        responseMap
+          ? key.toLowerCase() === "default"
+            ? "default"
+            : /^[1-5]xx$/i.test(key)
+              ? key.toUpperCase()
+              : key
+          : key
+      ] = child
+    }
   }
-  return canonical
-}
-
-function copyOperation(
-  operation: RouteOperationMeta,
-  canonical: boolean,
-): RouteOperationMeta {
-  const copy: RouteOperationMeta = { ...operation }
-  if (operation.tags) copy.tags = [...operation.tags]
-  if (operation.responses) {
-    copy.responses = canonical
-      ? canonicalizeResponseMap(operation.responses)
-      : { ...operation.responses }
-  }
-  if (operation.extensions) copy.extensions = { ...operation.extensions }
-  return copy
+  return freeze ? Object.freeze(value) : copy
 }
 
 function copyMeta(meta: RouteMeta, canonical: boolean): RouteMeta {
-  const copy = copyOperation(meta, canonical) as RouteMeta
-  if (meta.operations) {
-    const operations: Partial<Record<Method, RouteOperationMeta>> = {}
-    for (const [method, operation] of Object.entries(meta.operations)) {
-      if (operation) operations[method as Method] = copyOperation(operation, canonical)
-    }
-    copy.operations = operations
-  }
-  return copy
+  return walkMeta(meta, false, canonical) as RouteMeta
 }
 
 function freezeMeta(meta: RouteMeta): RouteMeta {
-  const freeze = Object.freeze
-  if (meta.tags) freeze(meta.tags)
-  if (meta.responses) freeze(meta.responses)
-  if (meta.extensions) freeze(meta.extensions)
-  if (meta.operations) {
-    for (const operation of Object.values(meta.operations)) {
-      if (operation) freezeMeta(operation as RouteMeta)
-    }
-    freeze(meta.operations)
-  }
-  return freeze(meta)
+  return walkMeta(meta, true) as RouteMeta
 }
 
 function mergeOperationFields<T extends RouteOperationMeta>(
@@ -307,17 +301,14 @@ export function mergeOperationMeta(
   base: RouteOperationMeta | undefined,
   patch: RouteOperationMeta,
 ): RouteOperationMeta {
-  return base
-    ? mergeOperationFields(copyOperation(base, true), copyOperation(patch, true))
-    : copyOperation(patch, true)
+  return mergeRouteMeta(base as RouteMeta | undefined, patch as RouteMeta)
 }
 
-function mergeMeta(base: RouteMeta | undefined, patch: RouteMeta): RouteMeta {
-  if (!base) return patch
+function mergeMeta(base: RouteMeta, patch: RouteMeta): RouteMeta {
   const merged = mergeOperationFields(base, patch)
   if (base.operations || patch.operations) {
     const operations: Partial<Record<Method, RouteOperationMeta>> = {
-      ...(base.operations ?? {}),
+      ...base.operations,
     }
     for (const [method, operation] of Object.entries(patch.operations ?? {})) {
       if (!operation) continue
@@ -335,10 +326,8 @@ export function mergeRouteMeta(
   base: RouteMeta | undefined,
   patch: RouteMeta,
 ): RouteMeta {
-  return mergeMeta(
-    base ? copyMeta(base, true) : undefined,
-    copyMeta(patch, true),
-  )
+  const copy = copyMeta(patch, true)
+  return base ? mergeMeta(copyMeta(base, true), copy) : copy
 }
 
 /**
@@ -353,9 +342,9 @@ export function setRouteMeta(app: object, path: string, meta: RouteMeta): void {
     throw new TypeError("invalid meta")
   }
   const map = getOrSet(APP_ROUTE_META, app, () => new Map())
-  const patch = copyMeta(meta, true)
+  const patch = walkMeta(meta, false, true) as RouteMeta
   const previous = map.get(path)
-  map.set(path, previous ? mergeMeta(previous, patch) : patch)
+  map.set(path, walkMeta(previous ? mergeMeta(previous, patch) : patch, true) as RouteMeta)
   metaRevision++
 }
 
@@ -378,19 +367,9 @@ export function resolveOperationMeta(
   const { operations, ...base } = meta
   const operation = operations?.[method as Method]
   if (!operation) return base
-  const resolved: RouteOperationMeta = { ...base, ...operation }
-  if (base.responses || operation.responses) {
-    resolved.responses = { ...base.responses, ...operation.responses }
-  }
-  if (base.extensions || operation.extensions) {
-    resolved.extensions = { ...base.extensions, ...operation.extensions }
-  }
+  const resolved = mergeOperationFields(base, operation)
   if (operation.tags) resolved.tags = [...operation.tags]
   return resolved
-}
-
-function routeShape(path: string): string {
-  return getOrSet(ROUTE_SHAPE_CACHE, path, () => path.replace(/\/:[^/]*/g, "/:"))
 }
 
 function getOrSet<K, V>(
@@ -401,21 +380,6 @@ function getOrSet<K, V>(
   let value = map.get(key)
   if (value === undefined) map.set(key, (value = create()))
   return value
-}
-
-function pushDiagnostic(
-  inspection: RouteInspection,
-  code: RouteDiagnosticCode,
-  message: string,
-  extra: Partial<RouteDiagnostic> = {},
-): void {
-  inspection.diagnostics.push({
-    code,
-    severity: "warning",
-    path: inspection.path,
-    message,
-    ...extra,
-  })
 }
 
 /**
@@ -435,10 +399,7 @@ export function inspectRoutes({
   const inspections: RouteInspection[] = []
   const methodCounts = new Map<string, number>()
   const shapes = new Map<string, Set<string>>()
-  const operationIds = new Map<
-    string,
-    Array<{ inspection: RouteInspection; method: Method }>
-  >()
+  const operationIds = new Map<string, Map<RouteInspection, Method[]>>()
 
   for (const route of routes) {
     const middlewareInfos: RouteMiddlewareInfo[] = []
@@ -449,7 +410,12 @@ export function inspectRoutes({
       origin: "global" | "scoped" | "route",
       scope?: string,
     ) => {
-      const middlewareMeta = getMiddlewareMeta(fn)
+      const middlewareMeta =
+        typeof fn === "function"
+          ? ((fn as unknown as Record<PropertyKey, unknown>)[MIDDLEWARE_META] as
+              | MiddlewareMetadata
+              | undefined)
+          : undefined
       const validationMeta = middlewareMeta?.validation
       const list = middlewareMeta?.validations
       const responseMeta = middlewareMeta?.responseValidation
@@ -459,7 +425,7 @@ export function inspectRoutes({
         origin,
         ...scopeField,
       }
-      const collected = list?.length ? list : validationMeta ? [validationMeta] : undefined
+      const collected = list?.length ? list : validationMeta && [validationMeta]
       if (collected) {
         info.validation = validationMeta ?? collected[0]
         if (list?.length) info.validations = list
@@ -469,29 +435,27 @@ export function inspectRoutes({
       }
       if (responseMeta) {
         info.responseValidation = responseMeta
-        const responseValidation: RouteResponseValidation = {
+        responseValidations.push({
           ...responseMeta,
           responses: { ...responseMeta.responses },
+          ...(responseMeta.jsonSchema === undefined
+            ? {}
+            : { jsonSchema: { ...responseMeta.jsonSchema } }),
           origin,
           ...scopeField,
-        }
-        if (responseMeta.jsonSchema !== undefined) {
-          responseValidation.jsonSchema = { ...responseMeta.jsonSchema }
-        }
-        responseValidations.push(responseValidation)
+        })
       }
       middlewareInfos.push(info)
     }
     for (const entry of middlewares) {
-      if (entry.scope === undefined) add(entry.fn, "global")
-      else if (patternMayMatchScope(entry.scope, route.path)) {
-        add(entry.fn, "scoped", entry.scope)
+      const scope = entry.scope
+      if (scope === undefined || patternMayMatchScope(scope, route.path)) {
+        add(entry.fn, scope === undefined ? "global" : "scoped", scope)
       }
     }
     for (const fn of route.middlewares) add(fn, "route")
 
-    const routeMeta = metaMap?.get(route.path)
-    const meta = routeMeta ? copyMeta(routeMeta, false) : {}
+    const meta = walkMeta(metaMap?.get(route.path) ?? {}, false) as RouteMeta
     const inspection: RouteInspection = {
       path: route.path,
       methods: [...route.methods],
@@ -503,60 +467,61 @@ export function inspectRoutes({
     }
     inspections.push(inspection)
 
+    getOrSet(shapes, route.path.replace(/\/:[^/]*/g, "/:"), () => new Set()).add(route.path)
     for (const method of route.methods) {
       const key = `${route.path}\0${method}`
       methodCounts.set(key, (methodCounts.get(key) ?? 0) + 1)
-    }
-    getOrSet(shapes, routeShape(route.path), () => new Set()).add(route.path)
-
-    const baseOperationId = meta.operationId
-    for (const method of route.methods) {
-      const operationId = meta.operations?.[method]?.operationId ?? baseOperationId
-      if (!operationId) continue
-      getOrSet(operationIds, operationId, () => []).push({ inspection, method })
+      const operationId = meta.operations?.[method]?.operationId ?? meta.operationId
+      if (operationId) {
+        getOrSet(
+          getOrSet(operationIds, operationId, () => new Map()),
+          inspection,
+          () => [],
+        ).push(method)
+      }
     }
   }
 
   for (const inspection of inspections) {
     const duplicates = inspection.methods.filter(
-      (method) => (methodCounts.get(`${inspection.path}\0${method}`) ?? 0) > 1,
+      (method) => methodCounts.get(`${inspection.path}\0${method}`)! > 1,
     )
     if (duplicates.length) {
-      pushDiagnostic(
-        inspection,
-        "duplicate_route",
-        `duplicate route ${duplicates.join(",")} ${inspection.path}`,
-        { methods: duplicates },
-      )
+      inspection.diagnostics.push({
+        code: "duplicate_route",
+        severity: "warning",
+        path: inspection.path,
+        message: `duplicate route ${duplicates.join(",")} ${inspection.path}`,
+        methods: duplicates,
+      })
     }
 
-    const pathSet = shapes.get(routeShape(inspection.path))!
-    if (pathSet.size > 1) {
-      for (const relatedPath of pathSet) {
-        if (relatedPath === inspection.path) continue
-        pushDiagnostic(
-          inspection,
-          "ambiguous_route",
-          `ambiguous ${inspection.path} ~ ${relatedPath}`,
-          { relatedPath },
-        )
+    const pathSet = shapes.get(inspection.path.replace(/\/:[^/]*/g, "/:"))!
+    for (const relatedPath of pathSet) {
+      if (relatedPath !== inspection.path) {
+        inspection.diagnostics.push({
+          code: "ambiguous_route",
+          severity: "warning",
+          path: inspection.path,
+          message: `ambiguous ${inspection.path} ~ ${relatedPath}`,
+          relatedPath,
+        })
       }
     }
   }
 
-  for (const [operationId, entries] of operationIds) {
-    if (entries.length < 2) continue
-    for (const inspection of new Set(entries.map((entry) => entry.inspection))) {
-      pushDiagnostic(
-        inspection,
-        "duplicate_operation_id",
-        `duplicate operationId ${operationId}`,
-        {
-          methods: entries
-            .filter((entry) => entry.inspection === inspection)
-            .map((entry) => entry.method),
-        },
-      )
+  for (const [operationId, grouped] of operationIds) {
+    let count = 0
+    for (const methods of grouped.values()) count += methods.length
+    if (count < 2) continue
+    for (const [inspection, methods] of grouped) {
+      inspection.diagnostics.push({
+        code: "duplicate_operation_id",
+        severity: "warning",
+        path: inspection.path,
+        message: `duplicate operationId ${operationId}`,
+        methods,
+      })
     }
   }
 
