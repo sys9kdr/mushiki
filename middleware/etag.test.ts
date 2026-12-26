@@ -481,6 +481,73 @@ describe("etag", () => {
     expect(cancelled).toBe(true)
   })
 
+  test("cancels the response body before a matching existing ETag returns 304", async () => {
+    let cancelled = false
+    const app = createApp()
+      .use(etag())
+      .get("/stream-etag", () => {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(encoder.encode("never-sent"))
+            },
+            cancel() {
+              cancelled = true
+            },
+          }),
+          { headers: { etag: 'W/"precomputed"' } },
+        )
+      })
+    const miss = await app.request("/stream-etag", {
+      headers: { "if-none-match": '"other"' },
+    })
+    expect(miss.status).toBe(200)
+    await miss.body!.cancel()
+    expect(cancelled).toBe(true)
+    cancelled = false
+
+    const hit = await app.request("/stream-etag", {
+      headers: { "if-none-match": '"precomputed"' },
+    })
+    expect(hit.status).toBe(304)
+    expect(hit.headers.get("etag")).toBe('W/"precomputed"')
+    expect(cancelled).toBe(true)
+    expect(await hit.text()).toBe("")
+  })
+
+  test("reads a lying Content-Length with a bounded collector instead of buffering", async () => {
+    let cancelled = false
+    const app = createApp()
+      .use(etag({ maxSize: 4 }))
+      .get("/lying-stream", () => {
+        let sent = false
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (!sent) {
+                sent = true
+                controller.enqueue(encoder.encode("12345"))
+                return
+              }
+              return new Promise(() => {})
+            },
+            cancel() {
+              cancelled = true
+            },
+          }),
+          { headers: { "content-length": "1", "content-type": "text/plain" } },
+        )
+      })
+    const res = await app.request("/lying-stream")
+    expect(res.status).toBe(200)
+    expect(res.headers.get("etag")).toBeNull()
+    const reader = res.body!.getReader()
+    const first = await reader.read()
+    expect(new TextDecoder().decode(first.value)).toBe("12345")
+    await reader.cancel()
+    expect(cancelled).toBe(true)
+  })
+
   test("middleware can be typed as Middleware and works via runMiddleware", async () => {
     const middleware: Middleware = etag()
     const { response } = await runMiddleware(middleware, {

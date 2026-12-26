@@ -136,6 +136,13 @@ export function sse<State = any>(
       resolve: (written: boolean) => void
     }> = []
 
+    let trackingOutput = false
+    let producerOutput = false
+    let handoffScheduled = false
+    let responseSettled = false
+    let resolveResponse: ((response: Response) => void) | undefined
+    let rejectResponse: ((error: unknown) => void) | undefined
+
     const hasCapacity = () => {
       const desired = controller.desiredSize
       return desired !== null && desired > 0
@@ -180,7 +187,68 @@ export function sse<State = any>(
       runCallbacks()
     }
 
-    const onAbort = () => terminate(true)
+    const makeResponse = () => {
+      const headers = new Headers(extraHeaders)
+      if (!headers.has("content-type")) headers.set("content-type", "text/event-stream")
+      if (!headers.has("cache-control")) headers.set("cache-control", "no-cache, no-transform")
+      if (!headers.has("x-accel-buffering")) headers.set("x-accel-buffering", "no")
+      return new Response(readable, { status: 200, headers })
+    }
+
+    const settleResponse = () => {
+      if (responseSettled) return
+      try {
+        const response = makeResponse()
+        responseSettled = true
+        resolveResponse?.(response)
+      } catch (error) {
+        responseSettled = true
+        terminate(true)
+        rejectResponse?.(error)
+      }
+    }
+
+    const failResponse = (error: unknown) => {
+      if (responseSettled) {
+        terminate(true)
+        return
+      }
+      responseSettled = true
+      terminate(true)
+      rejectResponse?.(error)
+    }
+
+    const scheduleHandoff = () => {
+      if (responseSettled || handoffScheduled || resolveResponse === undefined) return
+      handoffScheduled = true
+      // Two microtasks let a producer that writes then throws in the same
+      // continuation reject before the response is committed.
+      queueMicrotask(() => {
+        queueMicrotask(() => {
+          handoffScheduled = false
+          if (!responseSettled) settleResponse()
+        })
+      })
+    }
+
+    const markOutput = () => {
+      if (!trackingOutput) return
+      producerOutput = true
+      scheduleHandoff()
+    }
+
+    const onAbort = () => {
+      terminate(true)
+      if (!responseSettled && resolveResponse !== undefined) {
+        responseSettled = true
+        resolveResponse(
+          new Response(null, {
+            status: 499,
+            headers: { "cache-control": "no-store" },
+          }),
+        )
+      }
+    }
 
     const encodeFrame = (event: SSEEvent | string): Uint8Array | null => {
       const payload = typeof event === "string" ? { data: event } : event
@@ -221,12 +289,14 @@ export function sse<State = any>(
         if (closed) return false
         const bytes = encodeFrame(event)
         if (bytes === null) return false
+        markOutput()
         return enqueueFrame(bytes)
       },
       async writeAsync(event) {
         if (closed) return false
         const bytes = encodeFrame(event)
         if (bytes === null) return false
+        markOutput()
         if (pendingWrites.length === 0 && hasCapacity()) {
           return enqueueFrame(bytes)
         }
@@ -272,7 +342,8 @@ export function sse<State = any>(
         // Skip heartbeats while the consumer is behind so a stalled client
         // cannot grow the queue unboundedly; keep the timer armed instead.
         if (hasCapacity()) {
-          stream.write({ comment: heartbeatComment })
+          const bytes = encodeFrame({ comment: heartbeatComment })
+          if (bytes !== null) enqueueFrame(bytes)
         } else {
           scheduleHeartbeat()
         }
@@ -292,20 +363,13 @@ export function sse<State = any>(
       },
     })
 
-    const makeResponse = () => {
-      const headers = new Headers(extraHeaders)
-      if (!headers.has("content-type")) headers.set("content-type", "text/event-stream")
-      if (!headers.has("cache-control")) headers.set("cache-control", "no-cache, no-transform")
-      if (!headers.has("x-accel-buffering")) headers.set("x-accel-buffering", "no")
-      return new Response(readable, { status: 200, headers })
-    }
-
     req.signal?.addEventListener("abort", onAbort, { once: true })
 
     if (options.retry !== undefined) {
       stream.write({ retry: options.retry })
     }
 
+    trackingOutput = true
     let result: void | Promise<void> | SSEEventSource | Promise<SSEEventSource>
     try {
       result = run(stream, ctx)
@@ -318,46 +382,35 @@ export function sse<State = any>(
     }
 
     if (isThenable(result)) {
-      // Delay handing back the response by one microtask so an async
-      // producer that throws before its first await still reaches onError
-      // instead of emitting a 200 event-stream that immediately closes.
       return new Promise<Response>((resolve, reject) => {
-        let responded = false
+        resolveResponse = resolve
+        rejectResponse = reject
         Promise.resolve(result).then(
           (value) => {
             if (isAsyncIterable(value)) {
               driveSSE(stream, value).then(
-                () => terminate(true),
-                () => terminate(true),
+                () => {
+                  if (!responseSettled) {
+                    terminate(true)
+                    settleResponse()
+                  } else {
+                    terminate(true)
+                  }
+                },
+                (error) => failResponse(error),
               )
               return
             }
-            if (!responded) {
-              responded = true
+            if (!responseSettled) {
               terminate(true)
-              resolve(makeResponse())
+              settleResponse()
               return
             }
             terminate(true)
           },
-          (error) => {
-            if (!responded) {
-              responded = true
-              terminate(true)
-              reject(error)
-              return
-            }
-            // Headers are already sent: stop the stream cleanly rather than
-            // leaking an unhandled rejection.
-            terminate(true)
-          },
+          (error) => failResponse(error),
         )
-        queueMicrotask(() => {
-          if (responded) return
-          responded = true
-          if (!finished) scheduleHeartbeat()
-          resolve(makeResponse())
-        })
+        if (producerOutput) scheduleHandoff()
       })
     }
 

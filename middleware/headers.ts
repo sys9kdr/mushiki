@@ -37,6 +37,44 @@ const BODY_FORBIDDEN_HEADERS = new Set([
   "digest",
 ])
 
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+
+function validateHeaderName(name: string): void {
+  if (!HEADER_NAME.test(name)) {
+    throw new TypeError(`Invalid header name: '${name}'`)
+  }
+}
+
+function validateHeaderValue(name: string, value: string): void {
+  let start = 0
+  let end = value.length
+  while (start < end) {
+    const code = value.charCodeAt(start)
+    if (code !== 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) break
+    start++
+  }
+  while (end > start) {
+    const code = value.charCodeAt(end - 1)
+    if (code !== 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) break
+    end--
+  }
+  for (let i = start; i < end; i++) {
+    const code = value.charCodeAt(i)
+    if (code === 0 || code === 0x0a || code === 0x0d) {
+      throw new TypeError(`Header '${name}' has invalid value`)
+    }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < end ? value.charCodeAt(i + 1) : 0
+      if (next < 0xdc00 || next > 0xdfff) {
+        throw new TypeError(`Header '${name}' has invalid value`)
+      }
+      i++
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new TypeError(`Header '${name}' has invalid value`)
+    }
+  }
+}
+
 function patchError(message: string): TypeError {
   return new TypeError(`withHeaders patch ${message}`)
 }
@@ -47,15 +85,14 @@ function normalizeHeaderPatch(patch: unknown): HeaderOp[] {
   }
 
   const ops = new Map<string, HeaderOp>()
-  const scratch = new Headers()
 
   const add = (rawName: unknown, rawValue: unknown): void => {
     if (typeof rawName !== "string" || typeof rawValue !== "string") {
       throw patchError("entries must be [string, string] pairs")
     }
-    // Validate with a throwaway Headers instance so an invalid patch fails
-    // before any header is mutated on the target response.
-    scratch.append(rawName, rawValue)
+    // Validate before any header is mutated on the target response.
+    validateHeaderName(rawName)
+    validateHeaderValue(rawName, rawValue)
     const lower = rawName.toLowerCase()
     let op = ops.get(lower)
     if (!op) {
@@ -69,7 +106,7 @@ function normalizeHeaderPatch(patch: unknown): HeaderOp[] {
     if (typeof rawName !== "string") {
       throw patchError("header names must be strings")
     }
-    scratch.delete(rawName)
+    validateHeaderName(rawName)
     const lower = rawName.toLowerCase()
     const existing = ops.get(lower)
     if (existing) {
@@ -206,9 +243,9 @@ function rebuildResponse(response: Response, headers: Headers): Response {
  * `Transfer-Encoding`, `Content-Range`, `Content-MD5`, `Digest`) are skipped.
  */
 export function withHeaders(response: Response, patch: HeaderPatch): Response {
-  // Common single-header object patch: validate through a throwaway Headers
-  // (same rules/messages as normalizeHeaderPatch) and apply directly without
-  // allocating a Map and HeaderOp records.
+  // Common single-header object patch: validate without allocating a Headers
+  // instance (same rules/messages as normalizeHeaderPatch) and apply directly
+  // without allocating a Map and HeaderOp records.
   if (patch !== null && typeof patch === "object" && !Array.isArray(patch) && !(patch instanceof Headers)) {
     const keys = Object.keys(patch)
     if (keys.length === 1) {
@@ -216,7 +253,8 @@ export function withHeaders(response: Response, patch: HeaderPatch): Response {
       const descriptor = Object.getOwnPropertyDescriptor(patch, name)
       if (descriptor !== undefined && "value" in descriptor && typeof descriptor.value === "string") {
         const value = descriptor.value
-        new Headers().append(name, value)
+        validateHeaderName(name)
+        validateHeaderValue(name, value)
         const lower = name.toLowerCase()
         const status = response.status
         if ((status === 204 || status === 304) && BODY_FORBIDDEN_HEADERS.has(lower)) {

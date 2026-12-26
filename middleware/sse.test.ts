@@ -254,6 +254,171 @@ describe("sse", () => {
     expect(cleanups).toBe(1)
   })
 
+  test("async producer failure after await before first event reaches onError", async () => {
+    let cleanups = 0
+    let onErrorCalls = 0
+    const app = createApp()
+      .onError((error) => {
+        onErrorCalls++
+        return Response.json({ error: (error as Error).message }, { status: 418 })
+      })
+      .get(
+        "/events",
+        sse(
+          async () => {
+            await sleep(5)
+            throw new Error("late boom")
+          },
+          {
+            onClose: () => {
+              cleanups++
+            },
+          },
+        ),
+      )
+    const res = await app.request("/events")
+    expect(res.status).toBe(418)
+    expect(res.headers.get("content-type")).toContain("application/json")
+    expect(await res.json()).toEqual({ error: "late boom" })
+    expect(onErrorCalls).toBe(1)
+    await sleep(5)
+    expect(cleanups).toBe(1)
+  })
+
+  test("async producer that writes then throws before await still reaches onError", async () => {
+    const app = createApp()
+      .onError(() => new Response("early error", { status: 500 }))
+      .get(
+        "/events",
+        sse(async (stream) => {
+          stream.write({ data: "discarded" })
+          throw new Error("early boom")
+        }),
+      )
+    const res = await app.request("/events")
+    expect(res.status).toBe(500)
+    expect(await res.text()).toBe("early error")
+  })
+
+  test("async iterable source failure before first event reaches onError", async () => {
+    const source: AsyncIterable<{ data: string }> = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next(): Promise<IteratorResult<{ data: string }>> {
+            await sleep(5)
+            throw new Error("source boom")
+          },
+        }
+      },
+    }
+    const app = createApp()
+      .onError((error) => new Response((error as Error).message, { status: 500 }))
+      .get("/events", sse(source))
+    const res = await app.request("/events")
+    expect(res.status).toBe(500)
+    expect(await res.text()).toBe("source boom")
+  })
+
+  test("async producer that emits an event before throwing closes the stream cleanly", async () => {
+    let cleanups = 0
+    let onErrorCalls = 0
+    const app = createApp()
+      .onError(() => {
+        onErrorCalls++
+        return new Response("error", { status: 500 })
+      })
+      .get(
+        "/events",
+        sse(
+          async (stream) => {
+            await sleep(5)
+            stream.write({ data: "first" })
+            await sleep(5)
+            throw new Error("after first event")
+          },
+          {
+            onClose: () => {
+              cleanups++
+            },
+          },
+        ),
+      )
+    const res = await app.request("/events")
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toBe("text/event-stream")
+    expect(await res.text()).toBe("data: first\n\n")
+    await sleep(10)
+    expect(onErrorCalls).toBe(0)
+    expect(cleanups).toBe(1)
+  })
+
+  test("initial retry frame does not commit the response before an async producer settles", async () => {
+    let onErrorCalls = 0
+    const okApp = createApp()
+      .onError(() => {
+        onErrorCalls++
+        return new Response("error", { status: 500 })
+      })
+      .get(
+        "/events",
+        sse(
+          async (stream) => {
+            await sleep(5)
+            await stream.writeAsync({ data: "ok" })
+          },
+          { retry: 1000 },
+        ),
+      )
+    const ok = await okApp.request("/events")
+    expect(ok.status).toBe(200)
+    expect(await ok.text()).toBe("retry: 1000\n\ndata: ok\n\n")
+    expect(onErrorCalls).toBe(0)
+
+    const failApp = createApp()
+      .onError(() => new Response("failed", { status: 500 }))
+      .get(
+        "/events",
+        sse(
+          async () => {
+            await sleep(5)
+            throw new Error("before retry response")
+          },
+          { retry: 1000 },
+        ),
+      )
+    const fail = await failApp.request("/events")
+    expect(fail.status).toBe(500)
+    expect(await fail.text()).toBe("failed")
+  })
+
+  test("aborting while an async producer awaits before its first event returns 499", async () => {
+    let cleanups = 0
+    let started = false
+    const controller = new AbortController()
+    const app = createApp().get(
+      "/events",
+      sse(
+        async (stream) => {
+          started = true
+          await sleep(50)
+          stream.write({ data: "late" })
+        },
+        {
+          onClose: () => {
+            cleanups++
+          },
+        },
+      ),
+    )
+    const pending = app.request("/events", { signal: controller.signal })
+    await waitFor(() => started)
+    controller.abort()
+    const res = await pending
+    expect(res.status).toBe(499)
+    await sleep(10)
+    expect(cleanups).toBe(1)
+  })
+
   test("compress does not buffer SSE events", async () => {
     const start = performance.now()
     const app = createApp()
