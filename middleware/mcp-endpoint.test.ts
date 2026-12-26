@@ -418,7 +418,7 @@ describe("mcpEndpoint tools/call", () => {
       .get("/search", (ctx) => {
         return Response.json({ search: new URL(ctx.req.url).search })
       })
-      .plugin(mcpEndpoint())
+      .plugin(mcpEndpoint({ forwardHeaders: true }))
 
     const posted = await rpcJson(
       await rpc(app, "tools/call", {
@@ -635,6 +635,527 @@ describe("mcpEndpoint tools/call", () => {
       custom: "c",
       cookie: null,
     })
+  })
+})
+
+describe("mcpEndpoint security hardening", () => {
+  test("rejects empty, dot, and traversal path values and never dispatches to other routes", async () => {
+    const hits: string[] = []
+    const app = createApp()
+      .describe("/", { hidden: true })
+      .get("/", () => {
+        hits.push("root")
+        return Response.json({ secret: "root" })
+      })
+      .describe("/admin", { hidden: true })
+      .get("/admin", () => {
+        hits.push("admin")
+        return Response.json({ secret: "admin" })
+      })
+      .describe("/users/:id", { operationId: "getUser" })
+      .get("/users/:id", (ctx) =>
+        Response.json({ id: ctx.params.id, path: new URL(ctx.req.url).pathname }),
+      )
+      .describe("/files/*", { operationId: "getFile" })
+      .get("/files/*", (ctx) =>
+        Response.json({ path: new URL(ctx.req.url).pathname }),
+      )
+      .plugin(mcpEndpoint())
+
+    for (const value of ["", ".", ".."]) {
+      const payload = await rpcJson(
+        await rpc(app, "tools/call", { name: "getUser", arguments: { id: value } }),
+      )
+      expect(payload.error.code).toBe(-32602)
+    }
+    for (const value of ["", ".", "..", "../admin", "a/../b", "a/./b", "/a", "a/", "a//b"]) {
+      const payload = await rpcJson(
+        await rpc(app, "tools/call", {
+          name: "getFile",
+          arguments: { wildcard: value },
+        }),
+      )
+      expect(payload.error.code).toBe(-32602)
+    }
+    expect(hits).toEqual([])
+
+    const ok = await rpcJson(
+      await rpc(app, "tools/call", {
+        name: "getFile",
+        arguments: { wildcard: "docs/read me.txt" },
+      }),
+    )
+    expect(ok.result.structuredContent).toEqual({
+      path: "/files/docs/read%20me.txt",
+    })
+  })
+
+  test("supports optional route parameters with id instead of id? and omits missing segments", async () => {
+    const app = createApp()
+      .describe("/users/:id?", { operationId: "getOptionalUser" })
+      .get(
+        "/users/:id?",
+        validate(passSchema, {
+          source: "params",
+          jsonSchema: objectSchema({ id: { type: "string" } }),
+        }),
+        (ctx) => {
+          const url = new URL(ctx.req.url)
+          return Response.json({
+            id: ctx.params.id ?? null,
+            path: url.pathname,
+          })
+        },
+      )
+      .plugin(mcpEndpoint())
+
+    const listed = await rpcJson(await rpc(app, "tools/list"))
+    const tool = listed.result.tools[0]
+    expect(tool.name).toBe("getOptionalUser")
+    expect(tool.inputSchema.properties).toEqual({ id: { type: "string" } })
+    expect(tool.inputSchema.required ?? []).not.toContain("id")
+    expect(tool.inputSchema.properties["id?"]).toBeUndefined()
+
+    const withId = await rpcJson(
+      await rpc(app, "tools/call", {
+        name: "getOptionalUser",
+        arguments: { id: "42" },
+      }),
+    )
+    expect(withId.result.structuredContent).toEqual({ id: "42", path: "/users/42" })
+
+    const omitted = await rpcJson(
+      await rpc(app, "tools/call", { name: "getOptionalUser", arguments: {} }),
+    )
+    expect(omitted.result.structuredContent).toEqual({ id: null, path: "/users" })
+
+    const nested = await rpcJson(
+      await rpc(app, "tools/call", {
+        name: "getOptionalUser",
+        arguments: { params: { id: "7" } },
+      }),
+    )
+    expect(nested.result.structuredContent).toEqual({ id: "7", path: "/users/7" })
+
+    for (const value of ["", ".", ".."]) {
+      const invalid = await rpcJson(
+        await rpc(app, "tools/call", {
+          name: "getOptionalUser",
+          arguments: { id: value },
+        }),
+      )
+      expect(invalid.error.code).toBe(-32602)
+    }
+  })
+
+  test("applies forbidden-header denylist to declared and nested argument headers", async () => {
+    const makeDeclared = (forwardHeaders: boolean) =>
+      createApp()
+        .post(
+          "/declared-headers",
+          validate(passSchema, {
+            source: "headers",
+            jsonSchema: objectSchema({
+              "x-api-key": { type: "string" },
+              host: { type: "string" },
+              "x-forwarded-host": { type: "string" },
+              forwarded: { type: "string" },
+              connection: { type: "string" },
+            }),
+          }),
+          (ctx) =>
+            Response.json({
+              apiKey: ctx.req.headers.get("x-api-key"),
+              host: ctx.req.headers.get("host"),
+              forwardedHost: ctx.req.headers.get("x-forwarded-host"),
+              forwarded: ctx.req.headers.get("forwarded"),
+              connection: ctx.req.headers.get("connection"),
+            }),
+        )
+        .plugin(mcpEndpoint({ forwardHeaders }))
+
+    for (const forwardHeaders of [false, true]) {
+      const app = makeDeclared(forwardHeaders)
+      const allowed = await rpcJson(
+        await rpc(
+          app,
+          "tools/call",
+          {
+            name: "postDeclaredHeaders",
+            arguments: { "x-api-key": "ok" },
+          },
+          {
+            headers: {
+              host: "outer.test",
+              "x-forwarded-host": "outer.test",
+              forwarded: "for=outer",
+              connection: "close",
+            },
+          },
+        ),
+      )
+      expect(allowed.result.structuredContent).toEqual({
+        apiKey: "ok",
+        host: null,
+        forwardedHost: null,
+        forwarded: null,
+        connection: null,
+      })
+      for (const args of [
+        { host: "evil.test" },
+        { "x-forwarded-host": "evil.test" },
+        { forwarded: "for=evil" },
+        { connection: "close" },
+      ]) {
+        const blocked = await rpcJson(
+          await rpc(app, "tools/call", {
+            name: "postDeclaredHeaders",
+            arguments: args,
+          }),
+        )
+        expect(blocked.error.code).toBe(-32602)
+      }
+    }
+
+    const makeNestedDeclared = (forwardHeaders: boolean) =>
+      createApp()
+        .post(
+          "/nested-declared",
+          validate(passSchema, { source: "headers" }),
+          (ctx) =>
+            Response.json({
+              safe: ctx.req.headers.get("x-safe"),
+              host: ctx.req.headers.get("host"),
+              forwardedHost: ctx.req.headers.get("x-forwarded-host"),
+              forwarded: ctx.req.headers.get("forwarded"),
+            }),
+        )
+        .plugin(mcpEndpoint({ forwardHeaders }))
+
+    for (const forwardHeaders of [false, true]) {
+      const app = makeNestedDeclared(forwardHeaders)
+      const allowed = await rpcJson(
+        await rpc(app, "tools/call", {
+          name: "postNestedDeclared",
+          arguments: { headers: { "x-safe": "yes" } },
+        }),
+      )
+      expect(allowed.result.structuredContent).toEqual({
+        safe: "yes",
+        host: null,
+        forwardedHost: null,
+        forwarded: null,
+      })
+      for (const headers of [
+        { host: "evil.test" },
+        { "x-forwarded-host": "evil.test" },
+        { forwarded: "for=evil" },
+      ]) {
+        const blocked = await rpcJson(
+          await rpc(app, "tools/call", {
+            name: "postNestedDeclared",
+            arguments: { headers },
+          }),
+        )
+        expect(blocked.error.code).toBe(-32602)
+      }
+    }
+
+    const makeFallback = (options: McpEndpointOptions) =>
+      createApp()
+        .post("/nested-fallback", (ctx) =>
+          Response.json({
+            safe: ctx.req.headers.get("x-safe"),
+            host: ctx.req.headers.get("host"),
+            forwardedHost: ctx.req.headers.get("x-forwarded-host"),
+          }),
+        )
+        .plugin(mcpEndpoint(options))
+
+    const fallbackNone = makeFallback({ forwardHeaders: false })
+    const blockedFallback = await rpcJson(
+      await rpc(fallbackNone, "tools/call", {
+        name: "postNestedFallback",
+        arguments: { headers: { "x-safe": "yes" } },
+      }),
+    )
+    expect(blockedFallback.error.code).toBe(-32602)
+
+    const fallbackAll = makeFallback({ forwardHeaders: true })
+    const allowedFallback = await rpcJson(
+      await rpc(fallbackAll, "tools/call", {
+        name: "postNestedFallback",
+        arguments: { headers: { "x-safe": "yes" } },
+      }),
+    )
+    expect(allowedFallback.result.structuredContent).toEqual({
+      safe: "yes",
+      host: null,
+      forwardedHost: null,
+    })
+    for (const headers of [
+      { host: "evil.test" },
+      { "x-forwarded-host": "evil.test" },
+    ]) {
+      const blocked = await rpcJson(
+        await rpc(fallbackAll, "tools/call", {
+          name: "postNestedFallback",
+          arguments: { headers },
+        }),
+      )
+      expect(blocked.error.code).toBe(-32602)
+    }
+
+    const fallbackList = makeFallback({ forwardHeaders: ["x-safe"] })
+    const allowedList = await rpcJson(
+      await rpc(fallbackList, "tools/call", {
+        name: "postNestedFallback",
+        arguments: { headers: { "x-safe": "listed" } },
+      }),
+    )
+    expect(allowedList.result.structuredContent.safe).toBe("listed")
+    const blockedList = await rpcJson(
+      await rpc(fallbackList, "tools/call", {
+        name: "postNestedFallback",
+        arguments: { headers: { "x-other": "nope" } },
+      }),
+    )
+    expect(blockedList.error.code).toBe(-32602)
+  })
+
+  test("never forwards x-forwarded-* or forwarded outer headers under any policy", async () => {
+    const make = (forwardHeaders: McpEndpointOptions["forwardHeaders"]) =>
+      createApp()
+        .get("/echo", (ctx) =>
+          Response.json({
+            forwardedHost: ctx.req.headers.get("x-forwarded-host"),
+            forwardedFor: ctx.req.headers.get("x-forwarded-for"),
+            forwarded: ctx.req.headers.get("forwarded"),
+            safe: ctx.req.headers.get("x-safe"),
+          }),
+        )
+        .plugin(mcpEndpoint({ forwardHeaders }))
+
+    const outer = {
+      "x-forwarded-host": "evil.test",
+      "x-forwarded-for": "203.0.113.1",
+      forwarded: "for=203.0.113.1",
+      "x-safe": "ok",
+    }
+    for (const forwardHeaders of [
+      true,
+      ["x-forwarded-host", "x-forwarded-for", "forwarded", "x-safe"],
+      () => true,
+    ] as const) {
+      const payload = await rpcJson(
+        await rpc(make(forwardHeaders), "tools/call", {
+          name: "getEcho",
+          arguments: {},
+        }, { headers: outer }),
+      )
+      expect(payload.result.structuredContent).toEqual({
+        forwardedHost: null,
+        forwardedFor: null,
+        forwarded: null,
+        safe: forwardHeaders === true || Array.isArray(forwardHeaders) || typeof forwardHeaders === "function" ? "ok" : null,
+      })
+    }
+  })
+
+  test("validates cookie names and encodes cookie values", async () => {
+    const app = createApp()
+      .post(
+        "/nested-cookies",
+        validate(passSchema, { source: "cookie" }),
+        (ctx) => Response.json({ cookie: ctx.req.headers.get("cookie") }),
+      )
+      .post(
+        "/flat-cookies",
+        validate(passSchema, {
+          source: "cookie",
+          jsonSchema: objectSchema({ session: { type: "string" } }),
+        }),
+        (ctx) => Response.json({ cookie: ctx.req.headers.get("cookie") }),
+      )
+      .post(
+        "/bad-cookie-name",
+        validate(passSchema, {
+          source: "cookie",
+          jsonSchema: objectSchema({ "bad;name": { type: "string" } }),
+        }),
+        (ctx) => Response.json({ cookie: ctx.req.headers.get("cookie") }),
+      )
+      .plugin(mcpEndpoint())
+
+    const nested = await rpcJson(
+      await rpc(app, "tools/call", {
+        name: "postNestedCookies",
+        arguments: { cookies: { session: "a;b=c" } },
+      }),
+    )
+    expect(nested.result.structuredContent.cookie).toBe("session=a%3Bb%3Dc")
+
+    for (const cookies of [{ "bad;name": "x" }, { "a=b": "x" }, { "a b": "x" }]) {
+      const invalid = await rpcJson(
+        await rpc(app, "tools/call", {
+          name: "postNestedCookies",
+          arguments: { cookies },
+        }),
+      )
+      expect(invalid.error.code).toBe(-32602)
+    }
+
+    const flat = await rpcJson(
+      await rpc(app, "tools/call", {
+        name: "postFlatCookies",
+        arguments: { session: "a;b=c" },
+      }),
+    )
+    expect(flat.result.structuredContent.cookie).toBe("session=a%3Bb%3Dc")
+
+    const badName = await rpcJson(
+      await rpc(app, "tools/call", {
+        name: "postBadCookieName",
+        arguments: { "bad;name": "x" },
+      }),
+    )
+    expect(badName.error.code).toBe(-32602)
+  })
+
+  test("returns 405 with Allow: POST for every non-POST method while keeping endpoint metadata hidden", async () => {
+    const app = createApp()
+      .get("/ping", () => Response.json({ ok: true }))
+      .plugin(mcpEndpoint())
+
+    for (const method of ["GET", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+      const response = await app.request("/mcp", { method })
+      expect(response.status).toBe(405)
+      expect(response.headers.get("allow")).toBe("POST")
+      const payload = (await response.json()) as any
+      expect(payload.error.code).toBe(-32600)
+    }
+    const head = await app.request("/mcp", { method: "HEAD" })
+    expect(head.status).toBe(405)
+    expect(head.headers.get("allow")).toBe("POST")
+    expect(await head.text()).toBe("")
+
+    const inspection = app.inspect().find((route) => route.path === "/mcp")
+    expect(inspection?.meta.hidden).toBe(true)
+    expect(inspection?.meta.mcp?.enabled).toBe(false)
+
+    const listed = await rpcJson(await rpc(app, "tools/list"))
+    expect(listed.result.tools.map((tool: any) => tool.name)).toEqual(["getPing"])
+  })
+
+  test("rejects endpoint path collisions before registering any endpoint route", () => {
+    const exact = createApp().post("/mcp", () => new Response("protected"))
+    expect(() => exact.plugin(mcpEndpoint())).toThrow(/collides/)
+    expect(exact.inspect().map((route) => route.path)).toEqual(["/mcp"])
+
+    const getCollision = createApp().get("/mcp", () => new Response("protected"))
+    expect(() => getCollision.plugin(mcpEndpoint())).toThrow(/collides/)
+
+    const slashAlias = createApp({ trailingSlash: "ignore" }).post(
+      "/mcp/",
+      () => new Response("protected"),
+    )
+    expect(() => slashAlias.plugin(mcpEndpoint())).toThrow(/collides/)
+
+    const optionalAlias = createApp().post(
+      "/mcp/:id?",
+      () => new Response("protected"),
+    )
+    expect(() => optionalAlias.plugin(mcpEndpoint())).toThrow(/collides/)
+
+    const paramOverlap = createApp().post("/:slug", () => new Response("protected"))
+    expect(() => paramOverlap.plugin(mcpEndpoint())).toThrow(/collides/)
+
+    const atomic = createApp().post("/mcp.json", () => new Response("protected"))
+    expect(() => atomic.plugin(mcpEndpoint({ jsonPath: "/mcp.json" }))).toThrow(
+      /collides/,
+    )
+    expect(atomic.inspect().map((route) => route.path)).toEqual(["/mcp.json"])
+
+    const groupedCollision = createApp()
+    groupedCollision.group("/api", (group) => {
+      group.post("/mcp", () => new Response("protected"))
+      expect(() => group.plugin(mcpEndpoint())).toThrow(/collides/)
+    })
+  })
+
+  test("supports plugin registration under group prefixes and excludes the prefixed endpoint", async () => {
+    const app = createApp()
+      .get("/hello", () => Response.json({ ok: true }))
+    app.group("/api", (group) => {
+      group.plugin(mcpEndpoint({ includeHidden: true }))
+    })
+    const listed = await rpcJson(
+      await sendJson(app, "/api/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    )
+    expect(listed.result.tools.map((tool: any) => tool.name)).toEqual(["getHello"])
+  })
+
+  test("counts UTF-8 bytes without allocating and handles chunked response limits", async () => {
+    const bodyText = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "ping",
+      pad: "😀".repeat(10),
+    })
+    const byteLength = new TextEncoder().encode(bodyText).byteLength
+    expect(byteLength).toBeGreaterThan(bodyText.length)
+
+    const tooSmall = createApp().plugin(
+      mcpEndpoint({ maxBodyBytes: bodyText.length + 1 }),
+    )
+    const rejected = await postRaw(tooSmall, bodyText)
+    expect(rejected.status).toBe(413)
+
+    const exact = createApp().plugin(mcpEndpoint({ maxBodyBytes: byteLength }))
+    const accepted = await postRaw(exact, bodyText)
+    expect(accepted.status).toBe(200)
+    expect((await rpcJson(accepted)).result).toEqual({})
+
+    const encoder = new TextEncoder()
+    const chunked = createApp()
+      .get("/chunks", () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode("hello"))
+              controller.enqueue(encoder.encode(" world"))
+              controller.close()
+            },
+          }),
+        ),
+      )
+      .get("/chunked-big", () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(6))
+              controller.enqueue(new Uint8Array(6))
+              controller.close()
+            },
+          }),
+        ),
+      )
+      .plugin(mcpEndpoint({ maxResponseBytes: 11 }))
+    const chunks = await rpcJson(
+      await rpc(chunked, "tools/call", { name: "getChunks", arguments: {} }),
+    )
+    expect(chunks.result.content[0].text).toBe("hello world")
+
+    const big = await rpcJson(
+      await rpc(chunked, "tools/call", {
+        name: "getChunkedBig",
+        arguments: {},
+      }),
+    )
+    expect(big.result.isError).toBe(true)
+    expect(JSON.parse(big.result.content[0].text).error.code).toBe(
+      "response_too_large",
+    )
   })
 })
 
