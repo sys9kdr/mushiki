@@ -120,11 +120,29 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
   return markSingleNext((ctx, next) => {
     const req = ctx.req
     const headers = req.headers
-
-    if (!req.body) {
-      ;(ctx.state as BodyState).body = undefined
-      if (raw) (ctx.state as RawBodyState).rawBody = new Uint8Array(0)
-      return next(ctx)
+    const contentLength = Number(headers.get("content-length") ?? Number.NaN)
+    const knownLength =
+      Number.isFinite(contentLength) && contentLength >= 0 ? contentLength : undefined
+    const overLimit = Number.isFinite(contentLength) && contentLength > limit
+    // A positive Content-Length with the simple fast path guarantees a body
+    // exists for valid requests; skip the expensive req.body stream getter.
+    const skipPresenceCheck =
+      knownLength !== undefined &&
+      knownLength > 0 &&
+      !overLimit &&
+      !raw &&
+      verify === undefined &&
+      typeof req.method === "string" &&
+      req.method !== "GET" &&
+      req.method !== "HEAD"
+    let requestBody: ReadableStream<Uint8Array> | undefined
+    if (!skipPresenceCheck) {
+      requestBody = req.body ?? undefined
+      if (!requestBody) {
+        ;(ctx.state as BodyState).body = undefined
+        if (raw) (ctx.state as RawBodyState).rawBody = new Uint8Array(0)
+        return next(ctx)
+      }
     }
     if (req.bodyUsed) {
       // Cache entries are only populated after the body has been consumed,
@@ -140,12 +158,7 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
       return invalid()
     }
 
-    const contentLength = Number(headers.get("content-length") ?? Number.NaN)
-    if (Number.isFinite(contentLength) && contentLength > limit) {
-      return tooLarge()
-    }
-    const knownLength =
-      Number.isFinite(contentLength) && contentLength >= 0 ? contentLength : undefined
+    if (overLimit) return tooLarge()
 
     const contentType = headers.get("content-type") ?? ""
     const rawEncoding = headers.get("content-encoding")
@@ -171,6 +184,7 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
       ctx,
       next,
       req,
+      requestBody,
       essence,
       charset,
       boundary,
@@ -308,6 +322,7 @@ function readBody<State>(
   ctx: Context<State>,
   next: Next<State>,
   req: Request,
+  requestBody: ReadableStream<Uint8Array> | undefined,
   essence: string,
   charset: string | undefined,
   boundary: string | undefined,
@@ -365,7 +380,7 @@ function readBody<State>(
     return finish(peeked)
   }
 
-  return readLimited(req.body!, limit, finish, invalid)
+  return readLimited(requestBody!, limit, finish, invalid)
 }
 
 function finishBytes<State>(

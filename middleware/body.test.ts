@@ -711,3 +711,29 @@ describe("body parser and verify error paths", () => {
     expect(falseRes.status).toBe(400)
   })
 })
+
+describe("body known-length fast path", () => {
+  test("skips the req.body stream getter for simple known-length bodies", () => {
+    let bodyReads = 0
+    const fakeReq: any = {
+      method: "POST",
+      headers: new Headers({
+        "content-type": "application/json",
+        "content-length": "7",
+      }),
+      bodyUsed: false,
+      get body() {
+        bodyReads++
+        throw new Error("req.body should not be read on the fast path")
+      },
+      text() {
+        return Promise.resolve('{"a":1}')
+      },
+    }
+    const ctx: any = { req: fakeReq, params: {}, state: {} }
+    const res = body()(ctx, () => new Response("ok"))
+    expect(res instanceof Response).toBe(true)
+    expect(bodyReads).toBe(0)
+    expect(ctx.state.body).toEqual({ a: 1 })
+  })
+})

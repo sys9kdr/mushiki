@@ -542,8 +542,8 @@ const MUTANTS: Mutant[] = [
   {
     id: "body-chunked-limit-removed",
     file: "middleware/body.ts",
-    find: "if (Number.isFinite(contentLength) && contentLength > limit) {",
-    replace: "if (false) {",
+    find: "    if (overLimit) return tooLarge()",
+    replace: "    if (false) return tooLarge()",
     why: "Removes the Content-Length pre-check, so an over-limit declared length is only caught while reading (a lying/short body slips through).",
     killedBy: "body: declared Content-Length over limit returns 413",
     adapted: "Chunked enforcement is M09; this probes the declared-length fast path.",
