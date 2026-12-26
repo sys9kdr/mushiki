@@ -588,8 +588,16 @@ const streamHandler = sse<{ count: number }>((stream, ctx) => {
   const count: number = ctx.state.count
   const closed: boolean = stream.closed
   stream.write({ data: String(count), event: "tick", id: "1", retry: 100 })
+  const writeResult: boolean = stream.write("plain")
+  const writeAsyncResult: Promise<boolean> = stream.writeAsync({ data: "async" })
+  const commentResult: boolean = stream.comment("note")
+  const commentAsyncResult: Promise<boolean> = stream.commentAsync("note")
   stream.onClose(() => {})
   void closed
+  void writeResult
+  void writeAsyncResult
+  void commentResult
+  void commentAsyncResult
 })
 app.get("/events", streamHandler)
 const frame: string = formatSSEEvent({ data: "x" })

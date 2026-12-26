@@ -3,6 +3,14 @@ import { authenticate, compress, createApp, sse, type SSEStream } from "../index
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+const waitFor = async (predicate: () => boolean, timeoutMs = 1000) => {
+  const deadline = performance.now() + timeoutMs
+  while (!predicate()) {
+    if (performance.now() > deadline) throw new Error("timed out waiting for condition")
+    await sleep(1)
+  }
+}
+
 describe("sse", () => {
   test("valid GET frames events with SSE headers and blank-line termination", async () => {
     const app = createApp().get(
@@ -417,6 +425,192 @@ describe("sse", () => {
         }
         expect(stream.write({ data: bad as any })).toBe(false)
         expect(stream.write({ data: "ok" })).toBe(true)
+      }),
+    )
+    const res = await app.request("/events")
+    expect(await res.text()).toBe("data: ok\n\n")
+  })
+
+  test("async writes preserve order and wait for consumer backpressure", async () => {
+    const written: number[] = []
+    const app = createApp().get(
+      "/events",
+      sse(async (stream) => {
+        for (let i = 0; i < 4; i++) {
+          expect(await stream.writeAsync({ data: String(i) })).toBe(true)
+          written.push(i)
+        }
+      }),
+    )
+    const res = await app.request("/events")
+    const reader = res.body!.getReader()
+    const decoder = new TextDecoder()
+    await waitFor(() => written.length === 1)
+    await sleep(10)
+    // The consumer has not read yet, so only the first frame may be queued.
+    expect(written).toEqual([0])
+    const chunks: string[] = []
+    for (let i = 0; i < 4; i++) {
+      const chunk = await reader.read()
+      expect(chunk.done).toBe(false)
+      chunks.push(decoder.decode(chunk.value))
+      if (i < 3) {
+        await waitFor(() => written.length === i + 2)
+      }
+    }
+    expect(chunks).toEqual([
+      "data: 0\n\n",
+      "data: 1\n\n",
+      "data: 2\n\n",
+      "data: 3\n\n",
+    ])
+    expect(written).toEqual([0, 1, 2, 3])
+  })
+
+  test("concurrent writeAsync calls preserve FIFO order and resolve in order", async () => {
+    const resolved: string[] = []
+    const app = createApp().get(
+      "/events",
+      sse(async (stream) => {
+        await Promise.all(
+          ["a", "b", "c"].map((data) =>
+            stream.writeAsync({ data }).then((ok) => {
+              expect(ok).toBe(true)
+              resolved.push(data)
+            }),
+          ),
+        )
+      }),
+    )
+    const res = await app.request("/events")
+    await waitFor(() => resolved.length === 1)
+    await sleep(10)
+    expect(resolved).toEqual(["a"])
+    expect(await res.text()).toBe("data: a\n\ndata: b\n\ndata: c\n\n")
+    expect(resolved).toEqual(["a", "b", "c"])
+  })
+
+  test("pending writeAsync resolves false when the request aborts mid-stream", async () => {
+    let cleanups = 0
+    let streamRef: SSEStream | undefined
+    let pendingResult: boolean | undefined
+    let pendingStarted = false
+    let resolvePending!: () => void
+    const pendingDone = new Promise<void>((resolve) => {
+      resolvePending = resolve
+    })
+    const app = createApp().get(
+      "/events",
+      sse(
+        async (stream) => {
+          streamRef = stream
+          expect(await stream.writeAsync({ data: "first" })).toBe(true)
+          pendingStarted = true
+          const ok = await stream.writeAsync({ data: "second" })
+          pendingResult = ok
+          resolvePending()
+        },
+        {
+          heartbeatMs: 10,
+          onClose: () => {
+            cleanups++
+          },
+        },
+      ),
+    )
+    const controller = new AbortController()
+    const res = await app.request("/events", { signal: controller.signal })
+    await waitFor(() => pendingStarted)
+    await sleep(10)
+    expect(pendingResult).toBeUndefined()
+    controller.abort()
+    await pendingDone
+    expect(pendingResult).toBe(false)
+    await sleep(20)
+    expect(cleanups).toBe(1)
+    expect(streamRef?.closed).toBe(true)
+    expect(await streamRef!.writeAsync({ data: "late" })).toBe(false)
+    expect(await streamRef!.commentAsync("late")).toBe(false)
+    expect(res.status).toBe(200)
+  })
+
+  test("pending writeAsync resolves false on reader cancel and runs cleanup once", async () => {
+    let cleanups = 0
+    let pendingResult: boolean | undefined
+    let pendingStarted = false
+    let resolvePending!: () => void
+    const pendingDone = new Promise<void>((resolve) => {
+      resolvePending = resolve
+    })
+    const app = createApp().get(
+      "/events",
+      sse(
+        async (stream) => {
+          await stream.writeAsync({ data: "first" })
+          pendingStarted = true
+          pendingResult = await stream.writeAsync({ data: "second" })
+          resolvePending()
+        },
+        {
+          onClose: () => {
+            cleanups++
+          },
+        },
+      ),
+    )
+    const res = await app.request("/events")
+    const reader = res.body!.getReader()
+    await waitFor(() => pendingStarted)
+    await sleep(10)
+    expect(pendingResult).toBeUndefined()
+    await reader.cancel()
+    await pendingDone
+    expect(pendingResult).toBe(false)
+    await sleep(10)
+    expect(cleanups).toBe(1)
+  })
+
+  test("close ends async writes and rejects later writes without hanging", async () => {
+    let cleanups = 0
+    let streamRef: SSEStream | undefined
+    const app = createApp().get(
+      "/events",
+      sse(
+        async (stream) => {
+          streamRef = stream
+          expect(await stream.writeAsync({ data: "one" })).toBe(true)
+          expect(await stream.commentAsync("note")).toBe(true)
+          stream.close()
+          stream.close()
+          expect(stream.closed).toBe(true)
+          expect(stream.write({ data: "late" })).toBe(false)
+          expect(await stream.writeAsync({ data: "late" })).toBe(false)
+          expect(await stream.commentAsync("late")).toBe(false)
+        },
+        {
+          onClose: () => {
+            cleanups++
+          },
+        },
+      ),
+    )
+    const res = await app.request("/events")
+    expect(await res.text()).toBe("data: one\n\n: note\n\n")
+    expect(cleanups).toBe(1)
+    expect(streamRef?.closed).toBe(true)
+  })
+
+  test("writeAsync formatting failure resolves false without closing the stream", async () => {
+    const app = createApp().get(
+      "/events",
+      sse(async (stream) => {
+        const bad = {
+          toString() {
+            throw new Error("bad data")
+          },
+        }
+        expect(await stream.writeAsync({ data: bad as any })).toBe(false)
+        expect(await stream.writeAsync({ data: "ok" })).toBe(true)
       }),
     )
     const res = await app.request("/events")
