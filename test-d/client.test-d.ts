@@ -15,6 +15,8 @@ import {
   type ClientRequestOptions,
   type ClientResponse,
   type ClientRoutes,
+  type ClientSseEvent,
+  type ClientSseRequestOptionsFor,
   type ExtractParams,
   type HandlerResponseBody,
   type InputOf,
@@ -273,6 +275,44 @@ typedClient.call("BREW", "/users")
 const badJson: Promise<number> = getUser.json<{ id: string }>()
 void badJson
 
+// Streaming methods preserve route-map path/param inference and option typing.
+const typedSse = typedClient.sse("/users/:id", {
+  params: { id: "1" },
+  lastEventId: "evt-1",
+})
+type _TypedSse = Expect<Equal<typeof typedSse, AsyncIterable<ClientSseEvent>>>
+for await (const event of typedSse) {
+  const data: string = event.data
+  const name: string | undefined = event.event
+  void data
+  void name
+}
+const typedSseOptions: ClientSseRequestOptionsFor<typeof routes, "/users/:id"> = {
+  params: { id: "1" },
+  query: { page: 1 },
+  headers: { "x-test": "1" },
+  signal: new AbortController().signal,
+  credentials: "include",
+  lastEventId: "evt-2",
+}
+void typedClient.sse("/users/:id", typedSseOptions)
+const typedStream = typedClient.stream("/users/:id", { params: { id: 2 } })
+type _TypedStream = Expect<Equal<typeof typedStream, AsyncIterable<Uint8Array>>>
+for await (const chunk of typedStream) {
+  const bytes: Uint8Array = chunk
+  void bytes
+}
+// @ts-expect-error missing required path params for sse
+typedClient.sse("/users/:id")
+// @ts-expect-error missing required path params for stream
+typedClient.stream("/users/:id")
+// @ts-expect-error route is not in the map for sse
+typedClient.sse("/missing")
+// @ts-expect-error route has no GET handler for sse
+typedClient.sse("/users")
+// @ts-expect-error lastEventId must be a string
+typedClient.sse("/users/:id", { params: { id: "1" }, lastEventId: 1 })
+
 // Response schema metadata helpers work directly.
 declare const meta: { responses: { "201": { schema: typeof userResponseSchema } } }
 type _MetaResponse = Expect<Equal<ResponseOfRouteMeta<typeof meta>, { id: string; name: string }>>
@@ -293,6 +333,32 @@ plainClient.get("/anything/:id")
 plainClient.get("/anything", { query: 123 })
 void plainParsed
 void plainText
+
+const plainSse = plainClient.sse("/events/:id", {
+  params: { id: "1" },
+  lastEventId: "evt-1",
+})
+type _PlainSse = Expect<Equal<typeof plainSse, AsyncIterable<ClientSseEvent>>>
+for await (const event of plainSse) {
+  const data: string = event.data
+  const name: string | undefined = event.event
+  const id: string | undefined = event.id
+  const retry: number | undefined = event.retry
+  void data
+  void name
+  void id
+  void retry
+}
+const plainStream = plainClient.stream("/bytes/:id", { params: { id: 1 } })
+type _PlainStream = Expect<Equal<typeof plainStream, AsyncIterable<Uint8Array>>>
+for await (const chunk of plainStream) {
+  const bytes: Uint8Array = chunk
+  void bytes
+}
+// @ts-expect-error missing required literal path params for sse
+plainClient.sse("/events/:id")
+// @ts-expect-error missing required literal path params for stream
+plainClient.stream("/bytes/:id")
 
 const requestOptions: ClientRequestOptions = {
   params: { id: "1" },
@@ -447,6 +513,16 @@ appClient.get("/optional/:id?", { params: { id: "1", extra: "2" } })
 void appGetUser
 void appPostUser
 void appGetResponse
+
+// Streaming methods work with app-inferred route maps too.
+const appSse = appClient.sse("/users/:id", { params: { id: "1" }, lastEventId: "e" })
+type _AppSse = Expect<Equal<typeof appSse, AsyncIterable<ClientSseEvent>>>
+const appStream = appClient.stream("/users/:id", { params: { id: 1 } })
+type _AppStream = Expect<Equal<typeof appStream, AsyncIterable<Uint8Array>>>
+// @ts-expect-error app route has no GET handler for sse
+appClient.sse("/users")
+void appSse
+void appStream
 
 // describe() after route registration merges into the method metadata too.
 const describedAfter = createApp()

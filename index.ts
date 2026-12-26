@@ -4577,6 +4577,8 @@ export type {
   ClientRouteSource,
   ClientRouteSpec,
   ClientRoutes,
+  ClientSseEvent,
+  ClientSseRequestOptionsFor,
   ClientWsRouteSpec,
   ExtractParams,
   FetchLike,
