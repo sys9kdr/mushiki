@@ -42,7 +42,22 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus the `withHeaders` helper at `mushiki/headers`), and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus the `withHeaders` helper at `mushiki/headers`), the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+
+## Minimal bundle: `mushiki/tiny`
+
+For deployments that only define routes and call `toBun()`, import the core from `mushiki/tiny` to keep the bundled entry small:
+
+```ts
+import { createApp } from "mushiki/tiny"
+import { cors } from "mushiki/cors"
+
+const app = createApp().use(cors()).get("/", () => new Response("Hello"))
+
+Bun.serve({ ...app.toBun() })
+```
+
+`mushiki/tiny` exports `createApp`, `App`, and the core routing/context types (`Context`, `Handler`, `Middleware`, `Next`, `RouteHandler`, `Routes`, `ServeConfig`, and friends). It includes route registration, middleware composition (including scoped middleware), `onError`, `notFound`, `finalize`, `plugin`, and `toBun()`. The full root entry (`mushiki`) adds the in-process `app.request()` matcher, 405 `Allow` tables, lifecycle/shutdown (`start`/`stop`, `waitUntil`, `onFinish`), cron jobs, `staticDir` serving with middleware, `responseHeaders()`, and the `HttpError` JSON envelope. Both entries share the same middleware model and `toBun()` output contract; use the root entry when you need those extra runtime features. Run `bun scripts/size.ts [--gate]` to inspect bundle budgets.
 
 ---
 

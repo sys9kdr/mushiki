@@ -63,8 +63,9 @@ type PackResult = {
   files: { path: string }[]
 }
 
-/** Public subpaths: every middleware module except internal helpers. */
+/** Public subpaths: the tiny entry plus every middleware module except internal helpers. */
 const SUBPATHS: Record<string, string> = {
+  tiny: "createApp",
   auth: "authenticate",
   body: "body",
   cache: "cache",
@@ -95,6 +96,11 @@ const SUBPATHS: Record<string, string> = {
   "static-dir": "staticDir",
   timeout: "timeout",
   validate: "validate",
+}
+
+/** Entry-point subpaths that are not middleware modules. */
+const SUBPATH_FILES: Record<string, string> = {
+  tiny: "tiny.ts",
 }
 
 /** JSX/SSR runtime subpaths (explicitly exported like middleware subpaths). */
@@ -136,13 +142,18 @@ try {
   })
   if (pack.exitCode !== 0) fail("npm pack failed", pack)
   // `npm pack --json` prefixes lifecycle-script output on stdout; the JSON
-  // report begins on the first line that starts with `[`.
+  // report begins on the first line that starts with `[` (npm <= 11, array) or
+  // `{` (npm 12+, object keyed by package name).
   const packLines = pack.stdout.split("\n")
-  const jsonStart = packLines.findIndex((line) => line.trimStart().startsWith("["))
+  const jsonStart = packLines.findIndex((line) => {
+    const trimmed = line.trimStart()
+    return trimmed.startsWith("[") || trimmed.startsWith("{")
+  })
   let packed: PackResult[]
   try {
     if (jsonStart === -1) throw new Error("no JSON report")
-    packed = JSON.parse(packLines.slice(jsonStart).join("\n")) as PackResult[]
+    const parsed = JSON.parse(packLines.slice(jsonStart).join("\n")) as PackResult[] | Record<string, PackResult>
+    packed = Array.isArray(parsed) ? parsed : Object.values(parsed)
   } catch {
     fail("npm pack did not return JSON", pack)
   }
@@ -165,7 +176,9 @@ try {
   for (const required of [
     "package.json",
     "index.ts",
+    "tiny.ts",
     "dist/index.d.ts",
+    "dist/tiny.d.ts",
     "README.md",
     "LICENSE",
   ]) {
@@ -176,11 +189,10 @@ try {
     "tarball is missing docs/*.md",
   )
   for (const name of Object.keys(SUBPATHS)) {
-    assert(files.has(`middleware/${name}.ts`), `tarball is missing middleware/${name}.ts`)
-    assert(
-      files.has(`dist/middleware/${name}.d.ts`),
-      `tarball is missing dist/middleware/${name}.d.ts`,
-    )
+    const source = SUBPATH_FILES[name] ?? `middleware/${name}.ts`
+    const declaration = `dist/${source.replace(/\.ts$/, ".d.ts")}`
+    assert(files.has(source), `tarball is missing ${source}`)
+    assert(files.has(declaration), `tarball is missing ${declaration}`)
   }
   for (const [name, spec] of Object.entries(JSX_SUBPATHS)) {
     assert(files.has(spec.file), `tarball is missing ${spec.file}`)
@@ -257,9 +269,15 @@ try {
 
   // --- 3. TypeScript nodenext fixture ------------------------------------
   const subpathImports = Object.entries(SUBPATHS)
-    .map(([name, symbol]) => `import { ${symbol} } from "${pkg.name}/${name}"`)
+    .map(([name, symbol]) =>
+      name === "tiny"
+        ? `import { ${symbol} as tiny_${symbol} } from "${pkg.name}/${name}"`
+        : `import { ${symbol} } from "${pkg.name}/${name}"`,
+    )
     .join("\n")
-  const symbolList = Object.values(SUBPATHS).join(", ")
+  const symbolList = Object.entries(SUBPATHS)
+    .map(([name, symbol]) => (name === "tiny" ? `tiny_${symbol}` : symbol))
+    .join(", ")
   const jsxImports = Object.entries(JSX_SUBPATHS)
     .map(([name, spec]) => {
       const alias = name.replace(/[^A-Za-z0-9]/g, "_")
@@ -311,6 +329,12 @@ if (res.headers.get("x-content-type-options") !== "nosniff") {
 const payload = (await res.json()) as { hello: string; path: string }
 if (payload.hello !== "world" || payload.path !== "/hello") {
   throw new Error(\`unexpected body: \${JSON.stringify(payload)}\`)
+}
+const tinyApp = tiny_createApp().get("/tiny", () => new Response("tiny"))
+const tinyConfig = tinyApp.toBun()
+const tinyRes = await tinyConfig.routes["/tiny"].GET(new Request("http://localhost/tiny"))
+if (tinyRes.status !== 200 || (await tinyRes.text()) !== "tiny") {
+  throw new Error("tiny entry did not serve its route")
 }
 const jsxResponse = jsx_htmlResponse(jsx_jsx("div", { children: ["<x>", jsx_jsx("span", { children: "ok" })] }))
 if (jsxResponse.headers.get("content-type") !== "text/html; charset=utf-8") {

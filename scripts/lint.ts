@@ -259,9 +259,10 @@ export function lintPackageJson(pkg: Record<string, unknown>, file = "package.js
   return violations
 }
 
-/** Published runtime sources: root entry plus non-test files under middleware/ and jsx/. */
+/** Published runtime sources: root/tiny entries plus non-test files under middleware/ and jsx/. */
 export async function publishedSourceFiles(root: string): Promise<string[]> {
   const files = ["index.ts"]
+  if (await Bun.file(`${root}/tiny.ts`).exists()) files.push("tiny.ts")
   for (const dir of ["middleware", "jsx"]) {
     const glob = new Bun.Glob("*.ts")
     for await (const name of glob.scan({ cwd: `${root}/${dir}` })) {
