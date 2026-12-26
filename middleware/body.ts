@@ -119,6 +119,85 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
   const raw = options.raw === true
   const verify = options.verify
 
+  // Select the static pipeline stages once at construction so request
+  // handling only evaluates per-request conditions.
+  const complete = createComplete(raw ? writeRaw : writePlain, parsers !== undefined)
+  const decodePlain: FinishBytes = (
+    ctx,
+    next,
+    req,
+    rawBytes,
+    essence,
+    charset,
+    boundary,
+    parser,
+  ) =>
+    complete(ctx, next, req, rawBytes, rawBytes, essence, charset, boundary, parser)
+  const decodeCompressed: FinishBytes = (
+    ctx,
+    next,
+    req,
+    rawBytes,
+    essence,
+    charset,
+    boundary,
+    parser,
+    codings,
+  ) =>
+    !rawBytes.byteLength
+      ? complete(ctx, next, req, rawBytes, rawBytes, essence, charset, boundary, parser)
+      : decompressLimited(rawBytes, codings, limit).then(
+          (decoded) =>
+            decoded === null
+              ? tooLarge()
+              : complete(
+                  ctx,
+                  next,
+                  req,
+                  rawBytes,
+                  decoded,
+                  essence,
+                  charset,
+                  boundary,
+                  parser,
+                ),
+          () => invalid(),
+        )
+  const finishPlain = createFinish(limit, verify, decodePlain)
+  const finishCompressed = createFinish(limit, verify, decodeCompressed)
+  const read = createReader(
+    limit,
+    raw,
+    verify,
+    parsers !== undefined,
+    finishPlain,
+    finishCompressed,
+  )
+  const reuse = createReuse(limit, raw, verify)
+  const skipPresence: (
+    req: Request,
+    knownLength: number | undefined,
+    overLimit: boolean,
+  ) => boolean =
+    !raw && verify === undefined
+      ? (req, knownLength, overLimit) =>
+          knownLength !== undefined &&
+          knownLength > 0 &&
+          !overLimit &&
+          typeof req.method === "string" &&
+          req.method !== "GET" &&
+          req.method !== "HEAD"
+      : () => false
+  const setEmpty = (ctx: Context<any>) => {
+    ;(ctx.state as BodyState).body = undefined
+    if (raw) (ctx.state as RawBodyState).rawBody = new Uint8Array(0)
+  }
+  const findParser: (essence: string) => BodyParser<any> | undefined =
+    parsers === undefined
+      ? () => undefined
+      : (essence) =>
+          parsers.get(essence) ?? parsers.get("*/*") ?? parsers.get("*")
+
   return markSingleNext((ctx, next) => {
     const req = ctx.req
     const headers = req.headers
@@ -130,30 +209,20 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     const overLimit = finiteLength && contentLength > limit
     // A positive Content-Length with the simple fast path guarantees a body
     // exists for valid requests; skip the expensive req.body stream getter.
-    const skipPresenceCheck =
-      knownLength !== undefined &&
-      knownLength > 0 &&
-      !overLimit &&
-      !raw &&
-      verify === undefined &&
-      typeof req.method === "string" &&
-      req.method !== "GET" &&
-      req.method !== "HEAD"
     let requestBody: ReadableStream<Uint8Array> | undefined
-    if (!skipPresenceCheck) {
+    if (!skipPresence(req, knownLength, overLimit)) {
       requestBody = req.body ?? undefined
       if (!requestBody) {
-        ;(ctx.state as BodyState).body = undefined
-        if (raw) (ctx.state as RawBodyState).rawBody = new Uint8Array(0)
+        setEmpty(ctx)
         return next(ctx)
       }
     }
     if (req.bodyUsed) {
       // Cache entries are only populated after the body has been consumed,
-      // so skip the WeakMap lookup on the common first-parser path.
+      // so skip the cache lookup on the common first-parser path.
       const cached = (req as CachedRequest)[BODY_CACHE]
       if (cached !== undefined) {
-        return reuseCachedBody(ctx, next, cached, limit, raw, verify)
+        return reuse(ctx, next, cached)
       }
       // Already consumed. If an earlier parser filled state.body (e.g.
       // body() applied twice), keep it; otherwise the body is locked or
@@ -167,10 +236,7 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     const contentType = headers.get("content-type") ?? ""
     const rawEncoding = headers.get("content-encoding")
     const { essence, charset, boundary } = parseContentType(contentType)
-    const customParser =
-      parsers === undefined
-        ? undefined
-        : parsers.get(essence) ?? parsers.get("*/*") ?? parsers.get("*")
+    const customParser = findParser(essence)
 
     if (
       customParser === undefined &&
@@ -186,7 +252,7 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
     // Enforce the limit while reading: a chunked body without
     // Content-Length must not be buffered in full before rejection. Known
     // Content-Length requests can use Bun's native body read fast path.
-    return readBody(
+    return read(
       ctx,
       next,
       req,
@@ -195,9 +261,6 @@ export function body(options: BodyParserOptions = {}): Middleware<any> {
       charset,
       boundary,
       codings,
-      limit,
-      raw,
-      verify,
       knownLength,
       customParser,
     )
@@ -249,29 +312,6 @@ function runVerify<State>(
   return done()
 }
 
-async function reuseCachedBody<State>(
-  ctx: Context<State>,
-  next: Next<State>,
-  cache: BodyCache,
-  limit: number,
-  raw: boolean,
-  verify: BodyVerify<any> | undefined,
-): Promise<Response> {
-  if ((cache.t?.length ?? cache.r!.byteLength) > limit) return tooLarge()
-  if (verify !== undefined) {
-    try {
-      if ((await verify(cachedRaw(cache), ctx)) === false) return invalid()
-    } catch {
-      return invalid()
-    }
-  }
-  if (cache.d > limit) return tooLarge()
-  const state = ctx.state as BodyState
-  if (state.body === undefined) state.body = cache.p
-  if (raw) (ctx.state as RawBodyState).rawBody = cachedRaw(cache)
-  return next(ctx)
-}
-
 function readTextKnownLength<State>(
   ctx: Context<State>,
   next: Next<State>,
@@ -307,198 +347,128 @@ function finishTextBody<State>(
   knownLength: number,
 ): Response | Promise<Response> {
   if (text.length > limit) return tooLarge()
-  if (text.length === 0) {
-    ;(ctx.state as BodyState).body = cacheText(req, text, undefined)
-    return next(ctx)
-  }
-  if (text.includes("\uFFFD")) {
-    if (ENCODER.encode(text).byteLength !== knownLength) return invalid()
-  }
   let parsed: unknown
-  try {
-    parsed = parseText(text, essence)
-  } catch {
-    return invalid()
+  if (text.length !== 0) {
+    if (text.includes("\uFFFD")) {
+      if (ENCODER.encode(text).byteLength !== knownLength) return invalid()
+    }
+    try {
+      parsed = parseText(text, essence)
+    } catch {
+      return invalid()
+    }
   }
   ;(ctx.state as BodyState).body = cacheText(req, text, parsed)
   return next(ctx)
 }
 
-function readBody<State>(
-  ctx: Context<State>,
-  next: Next<State>,
-  req: Request,
-  requestBody: ReadableStream<Uint8Array> | undefined,
-  essence: string,
-  charset: string | undefined,
-  boundary: string | undefined,
-  codings: RequestEncoding[],
-  limit: number,
-  raw: boolean,
-  verify: BodyVerify<any> | undefined,
-  knownLength: number | undefined,
-  parser: BodyParser<any> | undefined,
-): Response | Promise<Response> {
-  // Known-length non-multipart bodies with no transforms can use Bun's
-  // native text reader instead of a JS ReadableStream reader loop.
-  if (
-    knownLength !== undefined &&
-    codings.length === 0 &&
-    !raw &&
-    verify === undefined &&
-    parser === undefined &&
-    essence !== "multipart/form-data" &&
-    (essenceIsJson(essence) ||
-      essence === "application/x-www-form-urlencoded" ||
-      charset === undefined ||
-      /^utf-?8$/i.test(charset))
-  ) {
-    return readTextKnownLength(ctx, next, req, essence, limit, knownLength)
-  }
-
-  const finish = (rawBytes: Uint8Array | null) =>
-    rawBytes === null
-      ? tooLarge()
-      : finishBytes(
-          ctx,
-          next,
-          req,
-          rawBytes,
-          essence,
-          charset,
-          boundary,
-          codings,
-          limit,
-          raw,
-          verify,
-          parser,
-        )
-  if (knownLength !== undefined) {
-    let pending: Promise<Uint8Array>
-    try {
-      pending = req.bytes()
-    } catch {
-      return invalid()
-    }
-    const peeked = peekResult(pending)
-    if (peeked === REJECTED) return invalid()
-    if (peeked instanceof Promise) return peeked.then(finish, () => invalid())
-    return finish(peeked)
-  }
-
-  return readLimited(requestBody!, limit, finish, invalid)
-}
-
-function finishBytes<State>(
-  ctx: Context<State>,
-  next: Next<State>,
+type WriteParsed = (
+  ctx: Context<any>,
+  next: Next<any>,
   req: Request,
   rawBytes: Uint8Array,
-  essence: string,
-  charset: string | undefined,
-  boundary: string | undefined,
-  codings: RequestEncoding[],
-  limit: number,
-  raw: boolean,
-  verify: BodyVerify<any> | undefined,
-  parser: BodyParser<any> | undefined,
-): Response | Promise<Response> {
-  if (rawBytes.byteLength > limit) return tooLarge()
-  if (verify !== undefined) {
-    return runVerify(verify, rawBytes, ctx, () =>
-      finishVerifiedBytes(
-        ctx,
-        next,
-        req,
-        rawBytes,
-        essence,
-        charset,
-        boundary,
-        codings,
-        limit,
-        raw,
-        parser,
-      ),
-    )
-  }
-  return finishVerifiedBytes(
-    ctx,
-    next,
-    req,
-    rawBytes,
-    essence,
-    charset,
-    boundary,
-    codings,
-    limit,
-    raw,
-    parser,
-  )
-}
+  parsed: unknown,
+  decodedSize: number,
+) => Response | Promise<Response>
 
-function finishVerifiedBytes<State>(
-  ctx: Context<State>,
-  next: Next<State>,
-  req: Request,
-  rawBytes: Uint8Array,
-  essence: string,
-  charset: string | undefined,
-  boundary: string | undefined,
-  codings: RequestEncoding[],
-  limit: number,
-  raw: boolean,
-  parser: BodyParser<any> | undefined,
-): Response | Promise<Response> {
-  if (codings.length === 0 || rawBytes.byteLength === 0) {
-    return finishParsedBytes(
-      ctx,
-      next,
-      req,
-      rawBytes,
-      rawBytes,
-      essence,
-      charset,
-      boundary,
-      raw,
-      parser,
-    )
-  }
-  return decompressLimited(rawBytes, codings, limit).then(
-    (decoded) =>
-      decoded === null
-        ? tooLarge()
-        : finishParsedBytes(
-            ctx,
-            next,
-            req,
-            rawBytes,
-            decoded,
-            essence,
-            charset,
-            boundary,
-            raw,
-            parser,
-          ),
-    () => invalid(),
-  )
-}
-
-function finishParsedBytes<State>(
-  ctx: Context<State>,
-  next: Next<State>,
+type CompleteBytes = (
+  ctx: Context<any>,
+  next: Next<any>,
   req: Request,
   rawBytes: Uint8Array,
   buffer: Uint8Array,
   essence: string,
   charset: string | undefined,
   boundary: string | undefined,
-  raw: boolean,
+  parser?: BodyParser<any>,
+) => Response | Promise<Response>
+
+type FinishBytes = (
+  ctx: Context<any>,
+  next: Next<any>,
+  req: Request,
+  rawBytes: Uint8Array,
+  essence: string,
+  charset: string | undefined,
+  boundary: string | undefined,
   parser: BodyParser<any> | undefined,
-): Response | Promise<Response> {
-  if (buffer.byteLength === 0) {
-    return finishWithParsed(ctx, next, req, rawBytes, undefined, 0, raw)
+  codings: RequestEncoding[],
+) => Response | Promise<Response>
+
+type BodyReader = (
+  ctx: Context<any>,
+  next: Next<any>,
+  req: Request,
+  requestBody: ReadableStream<Uint8Array> | undefined,
+  essence: string,
+  charset: string | undefined,
+  boundary: string | undefined,
+  codings: RequestEncoding[],
+  knownLength: number | undefined,
+  parser: BodyParser<any> | undefined,
+) => Response | Promise<Response>
+
+type BodyReuse = (
+  ctx: Context<any>,
+  next: Next<any>,
+  cache: BodyCache,
+) => Promise<Response>
+
+function writePlain(
+  ctx: Context<any>,
+  next: Next<any>,
+  req: Request,
+  rawBytes: Uint8Array,
+  parsed: unknown,
+  decodedSize: number,
+) {
+  ;(req as CachedRequest)[BODY_CACHE] = { r: rawBytes, p: parsed, d: decodedSize }
+  ;(ctx.state as BodyState).body = parsed
+  return next(ctx)
+}
+
+function writeRaw(
+  ctx: Context<any>,
+  next: Next<any>,
+  req: Request,
+  rawBytes: Uint8Array,
+  parsed: unknown,
+  decodedSize: number,
+) {
+  ;(ctx.state as RawBodyState).rawBody = rawBytes
+  return writePlain(ctx, next, req, rawBytes, parsed, decodedSize)
+}
+
+function createComplete(write: WriteParsed, hasParsers: boolean): CompleteBytes {
+  const parseDefault: CompleteBytes = (
+    ctx,
+    next,
+    req,
+    rawBytes,
+    buffer,
+    essence,
+    charset,
+    boundary,
+  ) => {
+    if (!buffer.byteLength) {
+      return write(ctx, next, req, rawBytes, undefined, 0)
+    }
+    let parsed: unknown
+    try {
+      parsed = parse(buffer, essence, charset, boundary)
+    } catch {
+      return invalid()
+    }
+    return write(ctx, next, req, rawBytes, parsed, buffer.byteLength)
   }
-  if (parser !== undefined) {
+  if (!hasParsers) return parseDefault
+  return (ctx, next, req, rawBytes, buffer, essence, charset, boundary, parser) => {
+    if (parser === undefined) {
+      return parseDefault(ctx, next, req, rawBytes, buffer, essence, charset, boundary)
+    }
+    if (!buffer.byteLength) {
+      return write(ctx, next, req, rawBytes, undefined, 0)
+    }
     let value: unknown
     try {
       value = parser(buffer, ctx, { essence, charset, boundary })
@@ -511,35 +481,205 @@ function finishParsedBytes<State>(
       typeof (value as { then?: unknown }).then === "function"
     ) {
       return Promise.resolve(value).then(
-        (resolved) =>
-          finishWithParsed(ctx, next, req, rawBytes, resolved, buffer.byteLength, raw),
+        (resolved) => write(ctx, next, req, rawBytes, resolved, buffer.byteLength),
         () => invalid(),
       )
     }
-    return finishWithParsed(ctx, next, req, rawBytes, value, buffer.byteLength, raw)
+    return write(ctx, next, req, rawBytes, value, buffer.byteLength)
   }
-  let parsed: unknown
-  try {
-    parsed = parse(buffer, essence, charset, boundary)
-  } catch {
-    return invalid()
-  }
-  return finishWithParsed(ctx, next, req, rawBytes, parsed, buffer.byteLength, raw)
 }
 
-function finishWithParsed<State>(
-  ctx: Context<State>,
-  next: Next<State>,
+function createFinish(
+  limit: number,
+  verify: BodyVerify<any> | undefined,
+  decode: FinishBytes,
+): FinishBytes {
+  if (verify === undefined) {
+    return (ctx, next, req, rawBytes, essence, charset, boundary, parser, codings) => {
+      if (rawBytes.byteLength > limit) return tooLarge()
+      return decode(ctx, next, req, rawBytes, essence, charset, boundary, parser, codings)
+    }
+  }
+  return (ctx, next, req, rawBytes, essence, charset, boundary, parser, codings) => {
+    if (rawBytes.byteLength > limit) return tooLarge()
+    return runVerify(verify, rawBytes, ctx, () =>
+      decode(ctx, next, req, rawBytes, essence, charset, boundary, parser, codings),
+    )
+  }
+}
+
+function textFastEligible(essence: string, charset: string | undefined): boolean {
+  return (
+    essenceIsJson(essence) ||
+    essence === "application/x-www-form-urlencoded" ||
+    charset === undefined ||
+    /^utf-?8$/i.test(charset)
+  )
+}
+
+function readBytes(
+  ctx: Context<any>,
+  next: Next<any>,
   req: Request,
-  rawBytes: Uint8Array,
-  parsed: unknown,
-  decodedSize: number,
-  raw: boolean,
+  requestBody: ReadableStream<Uint8Array> | undefined,
+  essence: string,
+  charset: string | undefined,
+  boundary: string | undefined,
+  codings: RequestEncoding[],
+  limit: number,
+  knownLength: number | undefined,
+  parser: BodyParser<any> | undefined,
+  finish: FinishBytes,
 ): Response | Promise<Response> {
-  ;(req as CachedRequest)[BODY_CACHE] = { r: rawBytes, p: parsed, d: decodedSize }
-  ;(ctx.state as BodyState).body = parsed
-  if (raw) (ctx.state as RawBodyState).rawBody = rawBytes
-  return next(ctx)
+  if (knownLength !== undefined) {
+    let pending: Promise<Uint8Array>
+    try {
+      pending = req.bytes()
+    } catch {
+      return invalid()
+    }
+    const peeked = peekResult(pending)
+    if (peeked === REJECTED) return invalid()
+    if (peeked instanceof Promise) {
+      return peeked.then(
+        (rawBytes) =>
+          finish(ctx, next, req, rawBytes, essence, charset, boundary, parser, codings),
+        () => invalid(),
+      )
+    }
+    return finish(ctx, next, req, peeked, essence, charset, boundary, parser, codings)
+  }
+  return readLimited(
+    requestBody!,
+    limit,
+    (rawBytes) =>
+      rawBytes === null
+        ? tooLarge()
+        : finish(ctx, next, req, rawBytes, essence, charset, boundary, parser, codings),
+    invalid,
+  )
+}
+
+function createReader(
+  limit: number,
+  raw: boolean,
+  verify: BodyVerify<any> | undefined,
+  hasParsers: boolean,
+  finishPlain: FinishBytes,
+  finishCompressed: FinishBytes,
+): BodyReader {
+  // Known-length non-multipart bodies with no transforms can use Bun's
+  // native text reader instead of a JS ReadableStream reader loop.
+  if (raw || verify !== undefined) {
+    return (ctx, next, req, requestBody, essence, charset, boundary, codings, knownLength, parser) =>
+      readBytes(
+        ctx,
+        next,
+        req,
+        requestBody,
+        essence,
+        charset,
+        boundary,
+        codings,
+        limit,
+        knownLength,
+        parser,
+        !codings.length ? finishPlain : finishCompressed,
+      )
+  }
+  if (hasParsers) {
+    return (
+      ctx,
+      next,
+      req,
+      requestBody,
+      essence,
+      charset,
+      boundary,
+      codings,
+      knownLength,
+      parser,
+    ) => {
+      const noCodings = !codings.length
+      if (
+        knownLength !== undefined &&
+        noCodings &&
+        parser === undefined &&
+        essence !== "multipart/form-data" &&
+        textFastEligible(essence, charset)
+      ) {
+        return readTextKnownLength(ctx, next, req, essence, limit, knownLength)
+      }
+      return readBytes(
+        ctx,
+        next,
+        req,
+        requestBody,
+        essence,
+        charset,
+        boundary,
+        codings,
+        limit,
+        knownLength,
+        parser,
+        noCodings ? finishPlain : finishCompressed,
+      )
+    }
+  }
+  return (ctx, next, req, requestBody, essence, charset, boundary, codings, knownLength) => {
+    const noCodings = !codings.length
+    if (
+      knownLength !== undefined &&
+      noCodings &&
+      essence !== "multipart/form-data" &&
+      textFastEligible(essence, charset)
+    ) {
+      return readTextKnownLength(ctx, next, req, essence, limit, knownLength)
+    }
+    return readBytes(
+      ctx,
+      next,
+      req,
+      requestBody,
+      essence,
+      charset,
+      boundary,
+      codings,
+      limit,
+      knownLength,
+      undefined,
+      noCodings ? finishPlain : finishCompressed,
+    )
+  }
+}
+
+function createReuse(
+  limit: number,
+  raw: boolean,
+  verify: BodyVerify<any> | undefined,
+): BodyReuse {
+  const restore: BodyReuse = async (ctx, next, cache) => {
+    if (cache.d > limit) return tooLarge()
+    const state = ctx.state as BodyState
+    if (state.body === undefined) state.body = cache.p
+    if (raw) (ctx.state as RawBodyState).rawBody = cachedRaw(cache)
+    return next(ctx)
+  }
+  const apply: BodyReuse =
+    verify === undefined
+      ? restore
+      : async (ctx, next, cache) => {
+          try {
+            if ((await verify(cachedRaw(cache), ctx)) === false) return invalid()
+          } catch {
+            return invalid()
+          }
+          return restore(ctx, next, cache)
+        }
+  return async (ctx, next, cache) => {
+    if ((cache.t?.length ?? cache.r!.byteLength) > limit) return tooLarge()
+    return apply(ctx, next, cache)
+  }
 }
 
 function readLimited<T>(
@@ -597,8 +737,7 @@ function readLimited<T>(
 
 type RequestEncoding = "gzip" | "deflate" | "br"
 
-function parseContentEncoding(value: string | null): RequestEncoding[] | null {
-  if (value === null) return []
+function parseContentEncoding(value: string): RequestEncoding[] | null {
   const codings: RequestEncoding[] = []
   for (const part of value.split(",")) {
     const token = part.trim().toLowerCase()
