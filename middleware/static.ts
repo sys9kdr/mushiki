@@ -3,6 +3,7 @@ import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
 import {
   canonicalRoot,
+  captureDirIdentities,
   isInsideRoot,
   isMissingError,
   makeEtag,
@@ -10,8 +11,12 @@ import {
   prepareFileResponse,
   realpathFile,
   resolveCacheControl,
-  tryResolveSync,
+  sameStatIdentity,
+  statIdentity,
+  verifyDirIdentities,
+  type DirIdentity,
   type PreparedFile,
+  type StatIdentity,
 } from "./file-shared.ts"
 
 const MAX_CACHE_ENTRIES = 1024
@@ -136,7 +141,8 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     size: number
     mtimeMs: number
     etag: string | null
-    needsRealpath: boolean
+    identity: StatIdentity
+    dirs: DirIdentity[]
     opened: boolean
     /** Prebuilt full response headers when both resolvers are static. */
     headers: Headers | null
@@ -145,10 +151,10 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
   }
   type Prepared = PreparedFile
 
-  // Metadata cache keyed by candidate path. Fresh `size`/`lastModified`
-  // probes from Bun.file validate each entry, and canonical resolution is
-  // re-checked so symlink retargets cannot escape the root. Only regular
-  // native Bun files are cached; mocked/non-Blob files use the cold path.
+  // Metadata cache keyed by candidate path. Fresh stat identity (device,
+  // inode, ctime, size, mtime) plus the canonical ancestor directory chain
+  // validate each entry, so symlink retargets and directory swaps fall back to
+  // an OS realpath check. Only native Bun files are cached.
   const cache = new Map<string, StaticMeta>()
 
   const remember = (candidate: string, meta: StaticMeta): void => {
@@ -247,12 +253,13 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     size: number,
     mtimeMs: number,
     contentType: string,
-    needsRealpath: boolean,
+    identity: StatIdentity,
+    dirs: DirIdentity[],
     relativePath: string,
   ) => StaticMeta
 
   const makeMeta: MakeMeta = hasStaticResolvers
-    ? (canonical, size, mtimeMs, contentType, needsRealpath, relativePath) => {
+    ? (canonical, size, mtimeMs, contentType, identity, dirs, relativePath) => {
         const lastModified = new Date(mtimeMs).toUTCString()
         const etag = useEtag ? makeEtag(size, mtimeMs) : null
         const headers = new Headers()
@@ -268,13 +275,14 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
           size,
           mtimeMs: Math.floor(mtimeMs),
           etag,
-          needsRealpath,
+          identity,
+          dirs,
           opened: false,
           headers,
           baseHeaders: null,
         }
       }
-    : (canonical, size, mtimeMs, contentType, needsRealpath) => {
+    : (canonical, size, mtimeMs, contentType, identity, dirs) => {
         const lastModified = new Date(mtimeMs).toUTCString()
         const etag = useEtag ? makeEtag(size, mtimeMs) : null
         const baseHeaders = new Headers()
@@ -288,20 +296,21 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
           size,
           mtimeMs: Math.floor(mtimeMs),
           etag,
-          needsRealpath,
+          identity,
+          dirs,
           opened: false,
           headers: null,
           baseHeaders,
         }
       }
 
-  const serveWarm = (
+  const serveWarm = async (
     ctx: Context<any>,
     next: Next<any> | undefined,
     method: string,
     relativePath: string,
     candidate: string,
-  ): Response | Promise<Response> | null => {
+  ): Promise<Response | null> => {
     const meta = cache.get(candidate)
     if (meta === undefined) return null
     const file = Bun.file(candidate)
@@ -313,27 +322,33 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     }
     if (meta.size !== file.size || meta.mtimeMs !== mtimeMs) return null
 
-    let canonical: string | null
-    if (meta.needsRealpath || meta.canonical !== candidate) {
-      canonical = realpathFile(candidate)
-    } else {
-      canonical = tryResolveSync(candidate)
-      if (canonical === null) {
-        cache.delete(candidate)
-        return null
-      }
-    }
-    if (canonical === null) {
-      cache.delete(candidate)
-      return miss(ctx, next)
-    }
-    if (canonical !== meta.canonical) {
+    let stat: Awaited<ReturnType<Bun.BunFile["stat"]>>
+    try {
+      stat = await file.stat()
+    } catch {
       cache.delete(candidate)
       return null
     }
+    if (!stat.isFile()) {
+      cache.delete(candidate)
+      return null
+    }
+    const identity = statIdentity(stat)
+    if (identity === null || !sameStatIdentity(meta.identity, identity)) {
+      cache.delete(candidate)
+      return null
+    }
+    if (!(await verifyDirIdentities(meta.dirs))) {
+      cache.delete(candidate)
+      return null
+    }
+    if (!isInsideRoot(meta.canonical, root)) {
+      cache.delete(candidate)
+      return miss(ctx, next)
+    }
     if (!meta.opened && method !== "HEAD") return null
 
-    const servedFile = canonical === candidate ? file : Bun.file(canonical)
+    const servedFile = Bun.file(meta.canonical)
     const prepared = prepare(ctx, meta, relativePath)
     if (prepared instanceof Response) return prepared
     const bodyFile =
@@ -370,16 +385,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
       return miss(ctx, next)
     }
 
-    let canonical = tryResolveSync(candidate)
-    let needsRealpath = false
-    let forceFresh = previous !== undefined
-    if (canonical === null) {
-      needsRealpath = true
-      forceFresh = true
-    } else if (canonical !== candidate) {
-      forceFresh = true
-    }
-    if (forceFresh) canonical = realpathFile(candidate)
+    const canonical = realpathFile(candidate)
     if (canonical === null) {
       cache.delete(candidate)
       return miss(ctx, next)
@@ -388,6 +394,20 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
       cache.delete(candidate)
       return notFoundResponse()
     }
+    const dirs = await captureDirIdentities(root, canonical)
+    if (dirs === null) {
+      cache.delete(candidate)
+      return miss(ctx, next)
+    }
+    const identity = statIdentity(stat)
+    const metaIdentity = identity ?? {
+      dev: 0,
+      ino: 0,
+      ctimeMs: 0,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+    }
+    const cacheable = native && identity !== null
 
     const servedFile = canonical === candidate ? file : Bun.file(canonical)
     const meta = makeMeta(
@@ -395,12 +415,13 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
       stat.size,
       stat.mtimeMs,
       servedFile.type || "application/octet-stream",
-      needsRealpath,
+      metaIdentity,
+      dirs,
       relativePath,
     )
     const prepared = prepare(ctx, meta, relativePath)
     if (prepared instanceof Response) {
-      if (native) remember(candidate, meta)
+      if (cacheable) remember(candidate, meta)
       return prepared
     }
 
@@ -415,7 +436,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
       if (isMissingError(error)) return miss(ctx, next)
       throw error
     }
-    if (native) {
+    if (cacheable) {
       meta.opened = true
       remember(candidate, meta)
     }
@@ -456,7 +477,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
           }
         })()
 
-  const middleware = ((ctx: Context<any>, next?: Next<any>) => {
+  const middleware = (async (ctx: Context<any>, next?: Next<any>) => {
     const method = ctx.req.method
     if (method !== "GET" && method !== "HEAD") {
       return next ? next(ctx) : notFoundResponse()
@@ -481,7 +502,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
 
     const relativePath = parts.join("/")
     const candidate = `${rootPrefix}/${relativePath}`
-    const warm = serveWarm(ctx, next, method, relativePath, candidate)
+    const warm = await serveWarm(ctx, next, method, relativePath, candidate)
     if (warm !== null) return warm
     return serveCold(ctx, next, method, relativePath, candidate)
   }) as ServeStaticHandler

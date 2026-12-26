@@ -10,6 +10,7 @@
  */
 
 import {
+  captureDirIdentities,
   isInsideRoot,
   isMissingError,
   matchesIfNoneMatch,
@@ -17,8 +18,12 @@ import {
   parseRange,
   realpathDir,
   realpathFile,
+  sameStatIdentity,
+  statIdentity,
   stripTrailingSlash,
-  tryResolveSync,
+  verifyDirIdentities,
+  type DirIdentity,
+  type StatIdentity,
 } from "./file-shared.ts"
 
 /** Options accepted by `staticDir()` (Bun's directory route options minus `dir`). */
@@ -48,15 +53,6 @@ export function staticDir(
   return statCache === undefined ? { dir } : { dir, statCache }
 }
 
-/** True for a Bun directory route value (`{ dir }`), excluding Response/Blob. */
-export function isStaticDirRoute(
-  value: unknown,
-): value is Bun.Serve.DirectoryRouteOptions {
-  if (typeof value !== "object" || value === null) return false
-  if (value instanceof Response || value instanceof Blob) return false
-  return typeof (value as { dir?: unknown }).dir === "string"
-}
-
 type FileStat = Awaited<ReturnType<Bun.BunFile["stat"]>>
 
 type DirMeta = {
@@ -64,13 +60,21 @@ type DirMeta = {
   size: number
   mtimeMs: number
   etag: string
-  needsRealpath: boolean
+  identity: StatIdentity
+  dirs: DirIdentity[]
   headers: Headers
+}
+
+type CanonicalDirMeta = {
+  canonical: string
+  identity: StatIdentity
+  dirs: DirIdentity[]
 }
 
 const MISSING_MTIME = 4503599627370495
 const MAX_CACHE_ENTRIES = 1024
 const META_CACHE = new WeakMap<object, Map<string, DirMeta>>()
+const DIR_CACHE = new WeakMap<object, Map<string, CanonicalDirMeta>>()
 
 function metaCacheForRoute(route: Bun.Serve.DirectoryRouteOptions): Map<string, DirMeta> {
   let cache = META_CACHE.get(route)
@@ -81,11 +85,18 @@ function metaCacheForRoute(route: Bun.Serve.DirectoryRouteOptions): Map<string, 
   return cache
 }
 
-function rememberMeta(
-  cache: Map<string, DirMeta>,
-  candidate: string,
-  meta: DirMeta,
-): void {
+function dirCacheForRoute(
+  route: Bun.Serve.DirectoryRouteOptions,
+): Map<string, CanonicalDirMeta> {
+  let cache = DIR_CACHE.get(route)
+  if (cache === undefined) {
+    cache = new Map()
+    DIR_CACHE.set(route, cache)
+  }
+  return cache
+}
+
+function rememberEntry<T>(cache: Map<string, T>, candidate: string, meta: T): void {
   if (cache.size >= MAX_CACHE_ENTRIES && !cache.has(candidate)) {
     const oldest = cache.keys().next().value
     if (oldest !== undefined) cache.delete(oldest)
@@ -136,7 +147,7 @@ export async function serveStaticDirRoute(
     segments.length === 0 ? root : joinPath(root, segments.join("/"))
   const cache = metaCacheForRoute(route)
   if (!directory) {
-    const warm = serveFileWarm(cache, candidate, req, root)
+    const warm = await serveFileWarm(cache, candidate, req, root)
     if (warm !== null) return warm
   }
   const stat = await statPath(candidate)
@@ -153,12 +164,15 @@ export async function serveStaticDirRoute(
         headers: { location: `${pathname}/${search}` },
       })
     }
-    const canonicalDir = realpathDir(candidate)
-    if (canonicalDir === null || !isInsideRoot(canonicalDir, root)) {
-      return notFound()
-    }
+    const canonicalDir = await resolveDirectoryCanonical(
+      dirCacheForRoute(route),
+      candidate,
+      stat,
+      root,
+    )
+    if (canonicalDir === null) return notFound()
     const indexCandidate = joinPath(canonicalDir, "index.html")
-    const warmIndex = serveFileWarm(cache, indexCandidate, req, root)
+    const warmIndex = await serveFileWarm(cache, indexCandidate, req, root)
     if (warmIndex !== null) return warmIndex
     const indexStat = await statPath(indexCandidate)
     if (indexStat === null || !indexStat.isFile()) {
@@ -175,15 +189,51 @@ export async function serveStaticDirRoute(
   return serveFile(cache, candidate, stat, req, root)
 }
 
+async function resolveDirectoryCanonical(
+  cache: Map<string, CanonicalDirMeta>,
+  candidate: string,
+  stat: FileStat,
+  root: string,
+): Promise<string | null> {
+  const identity = statIdentity(stat)
+  if (identity !== null) {
+    const cached = cache.get(candidate)
+    if (
+      cached !== undefined &&
+      sameStatIdentity(cached.identity, identity) &&
+      isInsideRoot(cached.canonical, root) &&
+      (await verifyDirIdentities(cached.dirs))
+    ) {
+      return cached.canonical
+    }
+  }
+  const canonical = realpathDir(candidate)
+  if (canonical === null || !isInsideRoot(canonical, root)) {
+    cache.delete(candidate)
+    return null
+  }
+  const dirs = await captureDirIdentities(root, canonical)
+  if (dirs === null) {
+    cache.delete(candidate)
+    return null
+  }
+  if (identity !== null) {
+    rememberEntry(cache, candidate, { canonical, identity, dirs })
+  } else {
+    cache.delete(candidate)
+  }
+  return canonical
+}
+
 // Warm path: validate cached metadata with Bun.file's sync size/lastModified
 // probes and re-check canonical resolution so changes, deletions, directory
 // conversions, and symlink retargets cannot serve stale or escaping content.
-function serveFileWarm(
+async function serveFileWarm(
   cache: Map<string, DirMeta>,
   candidate: string,
   req: Request,
   root: string,
-): Response | null {
+): Promise<Response | null> {
   const meta = cache.get(candidate)
   if (meta === undefined) return null
   const file = Bun.file(candidate)
@@ -195,45 +245,58 @@ function serveFileWarm(
   }
   if (meta.size !== file.size || meta.mtimeMs !== mtimeMs) return null
 
-  let canonical: string | null
-  if (meta.needsRealpath || meta.canonical !== candidate) {
-    canonical = realpathFile(candidate)
-  } else {
-    canonical = tryResolveSync(candidate)
-    if (canonical === null) {
-      cache.delete(candidate)
-      return null
-    }
-  }
-  if (canonical === null || canonical !== meta.canonical || !isInsideRoot(canonical, root)) {
+  let stat: FileStat
+  try {
+    stat = await file.stat()
+  } catch {
     cache.delete(candidate)
     return null
   }
-  const servedFile = canonical === candidate ? file : Bun.file(canonical)
+  if (!stat.isFile()) {
+    cache.delete(candidate)
+    return null
+  }
+  const identity = statIdentity(stat)
+  if (identity === null || !sameStatIdentity(meta.identity, identity)) {
+    cache.delete(candidate)
+    return null
+  }
+  if (!(await verifyDirIdentities(meta.dirs))) {
+    cache.delete(candidate)
+    return null
+  }
+  if (!isInsideRoot(meta.canonical, root)) {
+    cache.delete(candidate)
+    return notFound()
+  }
+  const servedFile = Bun.file(meta.canonical)
   return respondWithMeta(meta, servedFile, req)
 }
 
-function serveFile(
+async function serveFile(
   cache: Map<string, DirMeta>,
   candidate: string,
   stat: FileStat,
   req: Request,
   root: string,
-): Response {
-  const resolved = tryResolveSync(candidate)
-  let canonical: string | null
-  let needsRealpath = false
-  if (resolved === null) {
-    needsRealpath = true
-    canonical = realpathDir(candidate)
-  } else if (resolved !== candidate) {
-    canonical = realpathDir(candidate)
-  } else {
-    canonical = resolved
-  }
+): Promise<Response> {
+  const canonical = realpathFile(candidate)
   if (canonical === null || !isInsideRoot(canonical, root)) {
     cache.delete(candidate)
     return notFound()
+  }
+  const dirs = await captureDirIdentities(root, canonical)
+  if (dirs === null) {
+    cache.delete(candidate)
+    return notFound()
+  }
+  const identity = statIdentity(stat)
+  const metaIdentity = identity ?? {
+    dev: 0,
+    ino: 0,
+    ctimeMs: 0,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
   }
 
   const file = Bun.file(canonical)
@@ -256,10 +319,11 @@ function serveFile(
     size,
     mtimeMs,
     etag,
-    needsRealpath,
+    identity: metaIdentity,
+    dirs,
     headers,
   }
-  if (native) rememberMeta(cache, candidate, meta)
+  if (native && identity !== null) rememberEntry(cache, candidate, meta)
   return respondWithMeta(meta, file, req)
 }
 

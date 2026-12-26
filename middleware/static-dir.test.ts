@@ -613,6 +613,99 @@ describe("staticDir app.request() fallback", () => {
     expect((await serveStaticDirRoute(route, new Request("http://x/assets/hello.txt"), "/assets")).status).toBe(404)
   })
 
+  test("fallback rejects regular files swapped to outside symlinks after warm cache", async () => {
+    const insidePath = `${root}/dir-swap-file.txt`
+    const outsidePath = `${base}/dir-swap-file-secret.txt`
+    await Bun.write(insidePath, "inside-data")
+    await Bun.write(outsidePath, "escape-data")
+    Bun.spawnSync(["touch", "-r", insidePath, outsidePath])
+    const app = createApp().get("/swap/*", staticDir(root))
+    expect(await (await app.request("/swap/dir-swap-file.txt")).text()).toBe("inside-data")
+    expect(await (await app.request("/swap/dir-swap-file.txt")).text()).toBe("inside-data")
+
+    Bun.spawnSync(["rm", insidePath])
+    Bun.spawnSync(["ln", "-s", outsidePath, insidePath])
+    const escaped = await app.request("/swap/dir-swap-file.txt")
+    expect(escaped.status).toBe(404)
+    expect(await escaped.text()).not.toContain("escape-data")
+  })
+
+  test("fallback Bun.resolveSync cache cannot bypass containment on cold requests", async () => {
+    const insidePath = `${root}/dir-cold-cache.txt`
+    const outsidePath = `${base}/dir-cold-secret.txt`
+    await Bun.write(insidePath, "inside-data")
+    await Bun.write(outsidePath, "escape-data")
+    Bun.spawnSync(["touch", "-r", insidePath, outsidePath])
+    expect(Bun.resolveSync(insidePath, "/")).toBe(insidePath)
+    Bun.spawnSync(["rm", insidePath])
+    Bun.spawnSync(["ln", "-s", outsidePath, insidePath])
+    const app = createApp().get("/cold/*", staticDir(root))
+    const escaped = await app.request("/cold/dir-cold-cache.txt")
+    expect(escaped.status).toBe(404)
+    expect(await escaped.text()).not.toContain("escape-data")
+  })
+
+  test("fallback rejects directory index and root swaps after warm cache", async () => {
+    const dirPath = `${root}/swap-index-dir`
+    const outsideDir = `${base}/swap-index-outside`
+    Bun.spawnSync(["mkdir", "-p", dirPath, outsideDir])
+    await Bun.write(`${dirPath}/index.html`, "inside-index")
+    await Bun.write(`${outsideDir}/index.html`, "escape-index")
+    Bun.spawnSync(["touch", "-r", `${dirPath}/index.html`, `${outsideDir}/index.html`])
+    const app = createApp().get("/index/*", staticDir(root))
+    expect(await (await app.request("/index/swap-index-dir/")).text()).toBe("inside-index")
+    expect(await (await app.request("/index/swap-index-dir/")).text()).toBe("inside-index")
+
+    Bun.spawnSync(["mv", dirPath, `${outsideDir}/moved`])
+    Bun.spawnSync(["ln", "-s", `${outsideDir}/moved`, dirPath])
+    const moved = await app.request("/index/swap-index-dir/")
+    expect(moved.status).toBe(404)
+    expect(await moved.text()).not.toContain("escape-index")
+
+    const swapRoot = `${base}/swap-root`
+    const swapOutside = `${base}/swap-root-outside`
+    Bun.spawnSync(["mkdir", "-p", swapRoot, swapOutside])
+    await Bun.write(`${swapRoot}/hello.txt`, "inside-data")
+    await Bun.write(`${swapOutside}/hello.txt`, "escape-data")
+    Bun.spawnSync(["touch", "-r", `${swapRoot}/hello.txt`, `${swapOutside}/hello.txt`])
+    const rootApp = createApp().get("/root/*", staticDir(swapRoot))
+    expect(await (await rootApp.request("/root/hello.txt")).text()).toBe("inside-data")
+    Bun.spawnSync(["mv", swapRoot, `${swapOutside}/moved`])
+    Bun.spawnSync(["ln", "-s", `${swapOutside}/moved`, swapRoot])
+    const escaped = await rootApp.request("/root/hello.txt")
+    expect(escaped.status).toBe(404)
+    expect(await escaped.text()).not.toContain("escape-data")
+  })
+
+  test("fallback warm files and directory indexes avoid spawning realpath", async () => {
+    const app = createApp().get("/perf/*", staticDir(root))
+    expect(await (await app.request("/perf/hello.txt")).text()).toBe("hello world")
+    expect(await (await app.request("/perf/")).text()).toBe("<h1>home</h1>")
+    expect(await (await app.request("/perf/dir/")).text()).toBe("<h1>dir index</h1>")
+    const original = Bun.spawnSync
+    let spawns = 0
+    ;(Bun as any).spawnSync = (...args: any[]) => {
+      if (Array.isArray(args[0]) && args[0][0] === "realpath") spawns++
+      return (original as any)(...args)
+    }
+    try {
+      for (let i = 0; i < 3; i++) {
+        const fileRes = await app.request("/perf/hello.txt")
+        expect(fileRes.status).toBe(200)
+        expect(await fileRes.text()).toBe("hello world")
+        const rootIndex = await app.request("/perf/")
+        expect(rootIndex.status).toBe(200)
+        expect(await rootIndex.text()).toBe("<h1>home</h1>")
+        const dirIndex = await app.request("/perf/dir/")
+        expect(dirIndex.status).toBe(200)
+        expect(await dirIndex.text()).toBe("<h1>dir index</h1>")
+      }
+    } finally {
+      ;(Bun as any).spawnSync = original
+    }
+    expect(spawns).toBe(0)
+  })
+
   test("fallback middleware-wrapped route runs middleware and serves content", async () => {
     const app = createApp()
       .use(withHeader)

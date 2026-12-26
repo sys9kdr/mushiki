@@ -534,6 +534,95 @@ describe("serveStatic", () => {
     }
   })
 
+  test("regular files swapped to outside symlinks after warm cache are rejected", async () => {
+    const filePath = `${root}/swap-regular.txt`
+    const outsidePath = `${base}/swap-regular-secret.txt`
+    await Bun.write(filePath, "inside-data")
+    await Bun.write(outsidePath, "escape-data")
+    Bun.spawnSync(["touch", "-r", filePath, outsidePath])
+    const app = makeApp()
+    const warm = await app.request("/static/swap-regular.txt")
+    expect(warm.status).toBe(200)
+    expect(await warm.text()).toBe("inside-data")
+    expect(await (await app.request("/static/swap-regular.txt")).text()).toBe("inside-data")
+
+    Bun.spawnSync(["rm", filePath])
+    Bun.spawnSync(["ln", "-s", outsidePath, filePath])
+    const escaped = await app.request("/static/swap-regular.txt")
+    expect([403, 404]).toContain(escaped.status)
+    expect(await escaped.text()).not.toContain("escape-data")
+  })
+
+  test("Bun.resolveSync cache cannot bypass containment on cold requests", async () => {
+    const filePath = `${root}/cold-resolve-cache.txt`
+    const outsidePath = `${base}/cold-resolve-secret.txt`
+    await Bun.write(filePath, "inside-data")
+    await Bun.write(outsidePath, "escape-data")
+    Bun.spawnSync(["touch", "-r", filePath, outsidePath])
+    expect(Bun.resolveSync(filePath, "/")).toBe(filePath)
+    Bun.spawnSync(["rm", filePath])
+    Bun.spawnSync(["ln", "-s", outsidePath, filePath])
+    const escaped = await makeApp().request("/static/cold-resolve-cache.txt")
+    expect([403, 404]).toContain(escaped.status)
+    expect(await escaped.text()).not.toContain("escape-data")
+  })
+
+  test("ancestor directory swaps after warm cache cannot escape root", async () => {
+    const dirPath = `${root}/swap-ancestor`
+    const outsideDir = `${base}/swap-ancestor-outside`
+    Bun.spawnSync(["mkdir", "-p", dirPath, outsideDir])
+    await Bun.write(`${dirPath}/file.txt`, "inside-data")
+    await Bun.write(`${outsideDir}/file.txt`, "escape-data")
+    Bun.spawnSync(["touch", "-r", `${dirPath}/file.txt`, `${outsideDir}/file.txt`])
+    const app = makeApp()
+    expect(await (await app.request("/static/swap-ancestor/file.txt")).text()).toBe(
+      "inside-data",
+    )
+
+    Bun.spawnSync(["mv", dirPath, `${outsideDir}/moved`])
+    Bun.spawnSync(["ln", "-s", `${outsideDir}/moved`, dirPath])
+    const moved = await app.request("/static/swap-ancestor/file.txt")
+    expect([403, 404]).toContain(moved.status)
+    expect(await moved.text()).not.toContain("escape-data")
+
+    const replacedDir = `${root}/swap-replaced`
+    const replacedOutside = `${base}/swap-replaced-outside`
+    Bun.spawnSync(["mkdir", "-p", replacedDir, replacedOutside])
+    await Bun.write(`${replacedDir}/file.txt`, "inside-data")
+    await Bun.write(`${replacedOutside}/file.txt`, "escape-data")
+    Bun.spawnSync(["touch", "-r", `${replacedDir}/file.txt`, `${replacedOutside}/file.txt`])
+    expect(await (await app.request("/static/swap-replaced/file.txt")).text()).toBe(
+      "inside-data",
+    )
+    Bun.spawnSync(["rm", "-rf", replacedDir])
+    Bun.spawnSync(["ln", "-s", replacedOutside, replacedDir])
+    const replaced = await app.request("/static/swap-replaced/file.txt")
+    expect([403, 404]).toContain(replaced.status)
+    expect(await replaced.text()).not.toContain("escape-data")
+  })
+
+  test("warm static requests avoid spawning realpath", async () => {
+    const app = makeApp()
+    const first = await app.request("/static/hello.txt")
+    expect(await first.text()).toBe("hello world")
+    const original = Bun.spawnSync
+    let spawns = 0
+    ;(Bun as any).spawnSync = (...args: any[]) => {
+      if (Array.isArray(args[0]) && args[0][0] === "realpath") spawns++
+      return (original as any)(...args)
+    }
+    try {
+      for (let i = 0; i < 3; i++) {
+        const res = await app.request("/static/hello.txt")
+        expect(res.status).toBe(200)
+        expect(await res.text()).toBe("hello world")
+      }
+    } finally {
+      ;(Bun as any).spawnSync = original
+    }
+    expect(spawns).toBe(0)
+  })
+
   test("validates options", () => {
     expect(() => serveStatic(null as any)).toThrow(TypeError)
     expect(() => serveStatic({ root: "" })).toThrow(TypeError)

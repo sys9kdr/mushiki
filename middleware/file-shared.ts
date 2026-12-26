@@ -27,30 +27,13 @@ export function canonicalRoot(root: string): string {
   return stripTrailingSlash(real ?? lexical)
 }
 
-export function tryResolveSync(path: string): string | null {
-  try {
-    return stripTrailingSlash(Bun.resolveSync(path, "/"))
-  } catch {
-    return null
-  }
-}
-
 export function realpathFile(path: string): string | null {
-  try {
-    const resolved = Bun.resolveSync(path, "/")
-    if (resolved === path) return stripTrailingSlash(resolved)
-    // Bun's resolver caches symlink targets per process; use the OS realpath
-    // for symlinks so retargets are observed and cannot escape the root.
-    return realpathSpawn(path)
-  } catch {
-    // Bun.resolveSync rejects filenames containing "?" (or missing files);
-    // fall back to the OS realpath for those rare paths.
-    return realpathSpawn(path)
-  }
+  if (path.includes("\0")) return null
+  return realpathSpawn(path)
 }
 
 export function realpathDir(path: string): string | null {
-  return realpathSpawn(path)
+  return realpathFile(path)
 }
 
 function realpathSpawn(path: string): string | null {
@@ -76,6 +59,124 @@ export function stripTrailingSlash(path: string): string {
 export function isInsideRoot(path: string, root: string): boolean {
   if (root === "/") return path.startsWith("/")
   return path === root || path.startsWith(root + "/")
+}
+
+export type StatIdentity = {
+  dev: number
+  ino: number
+  ctimeMs: number
+  size: number
+  mtimeMs: number
+}
+
+export type DirIdentity = {
+  path: string
+  dev: number
+  ino: number
+  ctimeMs: number
+}
+
+export function statIdentity(stat: {
+  dev?: number
+  ino?: number
+  ctimeMs?: number
+  size: number
+  mtimeMs: number
+}): StatIdentity | null {
+  if (
+    typeof stat.dev !== "number" ||
+    typeof stat.ino !== "number" ||
+    typeof stat.ctimeMs !== "number"
+  ) {
+    return null
+  }
+  return {
+    dev: stat.dev,
+    ino: stat.ino,
+    ctimeMs: stat.ctimeMs,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+  }
+}
+
+export function sameStatIdentity(a: StatIdentity, b: StatIdentity): boolean {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.ctimeMs === b.ctimeMs &&
+    a.size === b.size &&
+    a.mtimeMs === b.mtimeMs
+  )
+}
+
+function ancestorPaths(root: string, canonical: string): string[] | null {
+  if (!isInsideRoot(canonical, root)) return null
+  const dirs = [root]
+  let relative: string
+  if (root === "/") relative = canonical === "/" ? "" : canonical.slice(1)
+  else relative = canonical === root ? "" : canonical.slice(root.length + 1)
+  const parts = relative === "" ? [] : relative.split("/")
+  if (parts.length > 0) parts.pop()
+  let current = root
+  for (const part of parts) {
+    if (part === "") continue
+    current = current === "/" ? `/${part}` : `${current}/${part}`
+    dirs.push(current)
+  }
+  return dirs
+}
+
+export async function captureDirIdentities(
+  root: string,
+  canonical: string,
+): Promise<DirIdentity[] | null> {
+  const paths = ancestorPaths(root, canonical)
+  if (paths === null) return null
+  try {
+    const stats = await Promise.all(paths.map((path) => Bun.file(path).stat()))
+    const out: DirIdentity[] = []
+    for (let i = 0; i < paths.length; i++) {
+      const stat = stats[i]!
+      if (!stat.isDirectory()) return null
+      if (
+        typeof stat.dev !== "number" ||
+        typeof stat.ino !== "number" ||
+        typeof stat.ctimeMs !== "number"
+      ) {
+        return null
+      }
+      out.push({
+        path: paths[i]!,
+        dev: stat.dev,
+        ino: stat.ino,
+        ctimeMs: stat.ctimeMs,
+      })
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
+export async function verifyDirIdentities(entries: DirIdentity[]): Promise<boolean> {
+  try {
+    const stats = await Promise.all(entries.map((entry) => Bun.file(entry.path).stat()))
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!
+      const stat = stats[i]!
+      if (
+        !stat.isDirectory() ||
+        stat.dev !== entry.dev ||
+        stat.ino !== entry.ino ||
+        stat.ctimeMs !== entry.ctimeMs
+      ) {
+        return false
+      }
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function isMissingError(error: unknown): boolean {

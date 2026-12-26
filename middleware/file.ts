@@ -13,6 +13,7 @@ import type { TypedResponse } from "./response.ts"
 import { errorResponse } from "./http-error.ts"
 import {
   canonicalRoot,
+  captureDirIdentities,
   isInsideRoot,
   isMissingError,
   makeEtag,
@@ -21,6 +22,11 @@ import {
   prepareFileResponse,
   realpathFile,
   resolveCacheControl,
+  sameStatIdentity,
+  statIdentity,
+  verifyDirIdentities,
+  type DirIdentity,
+  type StatIdentity,
 } from "./file-shared.ts"
 
 export type FileInput = string | Bun.BunFile
@@ -167,7 +173,7 @@ export function file(input: FileInput, options?: FileOptions): FileHandler {
 
   const statSource = async (
     source: Bun.BunFile,
-  ): Promise<{ size: number; mtimeMs: number } | null> => {
+  ): Promise<{ size: number; mtimeMs: number; identity: StatIdentity | null } | null> => {
     if (source instanceof Blob && source.lastModified === MISSING_MTIME) {
       return null
     }
@@ -179,7 +185,11 @@ export function file(input: FileInput, options?: FileOptions): FileHandler {
       throw error
     }
     if (!stat.isFile()) return null
-    return { size: stat.size, mtimeMs: stat.mtimeMs }
+    return {
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      identity: statIdentity(stat),
+    }
   }
 
   const isGetOrHead = (method: string): boolean => method === "GET" || method === "HEAD"
@@ -202,16 +212,40 @@ export function file(input: FileInput, options?: FileOptions): FileHandler {
       }
     }
     const rootDir = root
+    let cached: { canonical: string; identity: StatIdentity; dirs: DirIdentity[] } | null = null
     return async (ctx: Context<any>): Promise<TypedResponse<Blob>> => {
       if (!isGetOrHead(ctx.req.method)) return methodNotAllowed()
       let source = Bun.file(candidate)
       const info = await statSource(source)
       if (info === null) return fail(404)
-      // Untrusted path containment stays runtime: symlink retargets are
-      // re-checked on every request.
-      const canonical = realpathFile(candidate)
-      if (canonical === null || !isInsideRoot(canonical, rootDir)) {
-        return fail(404)
+      // Untrusted path containment stays runtime: cached canonical paths are
+      // reused only while the file and its canonical ancestor chain are
+      // unchanged; otherwise the OS realpath is re-checked.
+      let canonical: string | null = null
+      if (
+        cached !== null &&
+        info.identity !== null &&
+        sameStatIdentity(cached.identity, info.identity) &&
+        (await verifyDirIdentities(cached.dirs))
+      ) {
+        canonical = cached.canonical
+      }
+      if (canonical === null) {
+        canonical = realpathFile(candidate)
+        if (canonical === null || !isInsideRoot(canonical, rootDir)) {
+          cached = null
+          return fail(404)
+        }
+        if (info.identity === null) {
+          cached = null
+        } else {
+          const dirs = await captureDirIdentities(rootDir, canonical)
+          if (dirs === null) {
+            cached = null
+            return fail(404)
+          }
+          cached = { canonical, identity: info.identity, dirs }
+        }
       }
       if (canonical !== candidate) source = Bun.file(canonical)
       return respond(ctx.req, source, info.size, info.mtimeMs)

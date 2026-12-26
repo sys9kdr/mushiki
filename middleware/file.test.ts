@@ -397,6 +397,94 @@ describe("file", () => {
     }
   })
 
+  test("regular files swapped to outside symlinks after warm cache are rejected", async () => {
+    const insidePath = `${root}/swap-file.txt`
+    const outsidePath = `${base}/swap-file-secret.txt`
+    await Bun.write(insidePath, "inside-data")
+    await Bun.write(outsidePath, "escape-data")
+    Bun.spawnSync(["touch", "-r", insidePath, outsidePath])
+    const app = appFor("swap-file.txt", { root })
+    expect(await (await app.request("/f")).text()).toBe("inside-data")
+    expect(await (await app.request("/f")).text()).toBe("inside-data")
+
+    Bun.spawnSync(["rm", insidePath])
+    Bun.spawnSync(["ln", "-s", outsidePath, insidePath])
+    const escaped = await app.request("/f")
+    expect(escaped.status).toBe(404)
+    expect(await escaped.text()).not.toContain("escape-data")
+  })
+
+  test("Bun.resolveSync cache cannot bypass containment on cold requests", async () => {
+    const insidePath = `${root}/cold-file-cache.txt`
+    const outsidePath = `${base}/cold-file-secret.txt`
+    await Bun.write(insidePath, "inside-data")
+    await Bun.write(outsidePath, "escape-data")
+    Bun.spawnSync(["touch", "-r", insidePath, outsidePath])
+    expect(Bun.resolveSync(insidePath, "/")).toBe(insidePath)
+    Bun.spawnSync(["rm", insidePath])
+    Bun.spawnSync(["ln", "-s", outsidePath, insidePath])
+    const escaped = await appFor("cold-file-cache.txt", { root }).request("/f")
+    expect(escaped.status).toBe(404)
+    expect(await escaped.text()).not.toContain("escape-data")
+  })
+
+  test("ancestor directory swaps after warm cache cannot escape root", async () => {
+    const dirPath = `${root}/file-swap-dir`
+    const outsideDir = `${base}/file-swap-outside`
+    Bun.spawnSync(["mkdir", "-p", dirPath, outsideDir])
+    await Bun.write(`${dirPath}/target.txt`, "inside-data")
+    await Bun.write(`${outsideDir}/target.txt`, "escape-data")
+    Bun.spawnSync(["touch", "-r", `${dirPath}/target.txt`, `${outsideDir}/target.txt`])
+    const app = appFor("file-swap-dir/target.txt", { root })
+    expect(await (await app.request("/f")).text()).toBe("inside-data")
+
+    Bun.spawnSync(["mv", dirPath, `${outsideDir}/moved`])
+    Bun.spawnSync(["ln", "-s", `${outsideDir}/moved`, dirPath])
+    const moved = await app.request("/f")
+    expect(moved.status).toBe(404)
+    expect(await moved.text()).not.toContain("escape-data")
+
+    const replacedDir = `${root}/file-replaced-dir`
+    const replacedOutside = `${base}/file-replaced-outside`
+    Bun.spawnSync(["mkdir", "-p", replacedDir, replacedOutside])
+    await Bun.write(`${replacedDir}/target.txt`, "inside-data")
+    await Bun.write(`${replacedOutside}/target.txt`, "escape-data")
+    Bun.spawnSync([
+      "touch",
+      "-r",
+      `${replacedDir}/target.txt`,
+      `${replacedOutside}/target.txt`,
+    ])
+    const replacedApp = appFor("file-replaced-dir/target.txt", { root })
+    expect(await (await replacedApp.request("/f")).text()).toBe("inside-data")
+    Bun.spawnSync(["rm", "-rf", replacedDir])
+    Bun.spawnSync(["ln", "-s", replacedOutside, replacedDir])
+    const replaced = await replacedApp.request("/f")
+    expect(replaced.status).toBe(404)
+    expect(await replaced.text()).not.toContain("escape-data")
+  })
+
+  test("warm file requests avoid spawning realpath", async () => {
+    const app = appFor("hello.txt", { root })
+    expect(await (await app.request("/f")).text()).toBe("hello world")
+    const original = Bun.spawnSync
+    let spawns = 0
+    ;(Bun as any).spawnSync = (...args: any[]) => {
+      if (Array.isArray(args[0]) && args[0][0] === "realpath") spawns++
+      return (original as any)(...args)
+    }
+    try {
+      for (let i = 0; i < 3; i++) {
+        const res = await app.request("/f")
+        expect(res.status).toBe(200)
+        expect(await res.text()).toBe("hello world")
+      }
+    } finally {
+      ;(Bun as any).spawnSync = original
+    }
+    expect(spawns).toBe(0)
+  })
+
   test("validates input, options, root, and conflicting disposition", () => {
     expect(() => file(null as any)).toThrow(TypeError)
     expect(() => file(123 as any)).toThrow(TypeError)
