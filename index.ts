@@ -4518,8 +4518,13 @@ export { helmet } from "./middleware/helmet.ts"
 export type { HelmetOptions } from "./middleware/helmet.ts"
 export { withHeaders } from "./middleware/headers.ts"
 export type { HeaderPatch, HeaderPatchValue } from "./middleware/headers.ts"
-export { html, json, stream, text } from "./middleware/response.ts"
-export type { TypedResponse } from "./middleware/response.ts"
+export { html, json, stream, text, textStream } from "./middleware/response.ts"
+export type {
+  StreamChunk,
+  StreamInit,
+  StreamSource,
+  TypedResponse,
+} from "./middleware/response.ts"
 export { health } from "./middleware/health.ts"
 export type { HealthOptions } from "./middleware/health.ts"
 export { body } from "./middleware/body.ts"
@@ -4807,7 +4812,13 @@ export type {
 } from "./middleware/cron.ts"
 export { idleTimeout } from "./middleware/idle-timeout.ts"
 export { formatSSEEvent, sse } from "./middleware/sse.ts"
-export type { SSEEvent, SSEOptions, SSEStream } from "./middleware/sse.ts"
+export type {
+  SSEEvent,
+  SSEEventSource,
+  SSEOptions,
+  SSEProducer,
+  SSEStream,
+} from "./middleware/sse.ts"
 export { serveStatic } from "./middleware/static.ts"
 export type { ServeStaticHandler, ServeStaticOptions } from "./middleware/static.ts"
 export { staticDir } from "./middleware/static-dir.ts"

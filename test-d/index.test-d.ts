@@ -1009,6 +1009,26 @@ const streamHandler = sse<{ count: number }>((stream, ctx) => {
   void commentAsyncResult
 })
 app.get("/events", streamHandler)
+const iterableHandler = sse(
+  (async function* () {
+    yield { data: "a" }
+    yield "b"
+  })(),
+)
+app.get("/events-iterable", iterableHandler)
+const producerIterableHandler = sse<{ count: number }>(async (stream, ctx) => {
+  const count: number = ctx.state.count
+  return (async function* () {
+    yield { data: String(count) }
+  })()
+})
+app.get("/events-producer-iterable", producerIterableHandler)
+const syncProducerIterableHandler = sse(() =>
+  (async function* () {
+    yield "x"
+  })(),
+)
+app.get("/events-sync-iterable", syncProducerIterableHandler)
 const frame: string = formatSSEEvent({ data: "x" })
 void frame
 

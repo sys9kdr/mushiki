@@ -26,6 +26,14 @@ export type SSEOptions = {
   onClose?: () => void
 }
 
+/** Async iterable source of SSE events (or raw data strings). */
+export type SSEEventSource = AsyncIterable<SSEEvent | string>
+
+export type SSEProducer<State = any> = (
+  stream: SSEStream,
+  ctx: Context<State>,
+) => void | Promise<void> | SSEEventSource | Promise<SSEEventSource>
+
 export type SSEStream = {
   /** True once the stream has closed, disconnected, or failed. */
   readonly closed: boolean
@@ -58,14 +66,28 @@ export type SSEStream = {
  * opening an event stream.
  */
 export function sse<State = any>(
-  producer: (stream: SSEStream, ctx: Context<State>) => void | Promise<void>,
+  producer: SSEProducer<State>,
+  options?: SSEOptions,
+): Handler<State>
+export function sse<State = any>(
+  source: SSEEventSource,
+  options?: SSEOptions,
+): Handler<State>
+export function sse<State = any>(
+  producer: SSEProducer<State> | SSEEventSource,
   options: SSEOptions = {},
 ): Handler<State> {
   if (options === null || typeof options !== "object") {
     throw new TypeError("sse options must be an object")
   }
-  if (typeof producer !== "function") {
-    throw new TypeError("sse producer must be a function")
+  let run: SSEProducer<State>
+  if (typeof producer === "function") {
+    run = producer
+  } else if (isAsyncIterable(producer)) {
+    const source = producer
+    run = (stream) => driveSSE(stream, source)
+  } else {
+    throw new TypeError("sse producer must be a function or async iterable")
   }
   const heartbeatMs = options.heartbeatMs ?? 0
   if (
@@ -284,12 +306,15 @@ export function sse<State = any>(
       stream.write({ retry: options.retry })
     }
 
-    let result: void | Promise<void>
+    let result: void | Promise<void> | SSEEventSource | Promise<SSEEventSource>
     try {
-      result = producer(stream, ctx)
+      result = run(stream, ctx)
     } catch (error) {
       terminate(true)
       throw error
+    }
+    if (isAsyncIterable(result)) {
+      result = driveSSE(stream, result)
     }
 
     if (isThenable(result)) {
@@ -299,7 +324,14 @@ export function sse<State = any>(
       return new Promise<Response>((resolve, reject) => {
         let responded = false
         Promise.resolve(result).then(
-          () => {
+          (value) => {
+            if (isAsyncIterable(value)) {
+              driveSSE(stream, value).then(
+                () => terminate(true),
+                () => terminate(true),
+              )
+              return
+            }
             if (!responded) {
               responded = true
               terminate(true)
@@ -333,6 +365,31 @@ export function sse<State = any>(
     // frames are still delivered before the stream ends.
     terminate(true)
     return makeResponse()
+  }
+}
+
+function isAsyncIterable(value: any): value is SSEEventSource {
+  return typeof value?.[Symbol.asyncIterator] === "function"
+}
+
+async function driveSSE(
+  stream: SSEStream,
+  source: SSEEventSource,
+): Promise<void> {
+  const iterator = source[Symbol.asyncIterator]()
+  const off = stream.onClose(() => {
+    try {
+      void Promise.resolve(iterator.return?.()).catch(() => {})
+    } catch {}
+  })
+  try {
+    while (!stream.closed) {
+      const next = await iterator.next()
+      if (stream.closed || next.done) break
+      if (!(await stream.writeAsync(next.value))) break
+    }
+  } finally {
+    off()
   }
 }
 
