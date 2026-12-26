@@ -212,6 +212,16 @@
       "types": "./dist/middleware/validate.d.ts",
       "bun": "./middleware/validate.ts",
       "default": "./middleware/validate.ts"
+    },
+    "./validate-response": {
+      "types": "./dist/middleware/validate-response.d.ts",
+      "bun": "./middleware/validate-response.ts",
+      "default": "./middleware/validate-response.ts"
+    },
+    "./derive": {
+      "types": "./dist/middleware/derive.d.ts",
+      "bun": "./middleware/derive.ts",
+      "default": "./middleware/derive.ts"
     }
   },
   "files": [

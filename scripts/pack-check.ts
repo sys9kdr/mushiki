@@ -102,6 +102,8 @@ const SUBPATHS: Record<string, string> = {
   testing: "createTestClient",
   timeout: "timeout",
   validate: "validate",
+  "validate-response": "validateResponse",
+  derive: "derive",
 }
 
 /** Entry-point subpaths that are not middleware modules. */

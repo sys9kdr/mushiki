@@ -258,7 +258,7 @@ const MAX_ISSUE_PATH_SEGMENTS = 32
 // included. Extra schema-specific fields (which may contain the raw input or
 // other sensitive values) are dropped. Custom `onError` handlers still receive
 // the original issues array.
-function projectIssues(issues: ReadonlyArray<unknown>): StandardIssue[] {
+export function projectIssues(issues: ReadonlyArray<unknown>): StandardIssue[] {
   const count = issues.length < MAX_VALIDATION_ISSUES ? issues.length : MAX_VALIDATION_ISSUES
   const projected = new Array<StandardIssue>(count)
   for (let i = 0; i < count; i++) {
