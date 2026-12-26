@@ -103,6 +103,17 @@ export function logger(options: LoggerOptions = {}): Middleware<any> {
   if (typeof sink !== "function") {
     throw new TypeError("logger sink must be a function")
   }
+  if (
+    typeof sample !== "number" ||
+    !Number.isFinite(sample) ||
+    sample < 0 ||
+    sample > 1
+  ) {
+    throw new TypeError("logger sample must be a finite number between 0 and 1")
+  }
+  if (typeof sampleErrors !== "boolean") {
+    throw new TypeError("logger sampleErrors must be a boolean")
+  }
   if (typeof write !== "function") {
     throw new TypeError("logger write must be a function")
   }
