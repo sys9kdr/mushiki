@@ -1,5 +1,6 @@
 import { getFinalizeHook, isSingleNext, markSingleNext } from "./internal.ts"
 import { isThenable } from "./thenable.ts"
+import { patternMayMatchScope } from "./scope-match.ts"
 
 export { isThenable } from "./thenable.ts"
 
@@ -140,31 +141,26 @@ export type MergeMiddlewareStates<Ms extends readonly unknown[]> = Ms extends re
 export const EMPTY_INITIAL_STATE = () => ({})
 
 export function resolveInitialState<State>(initialState?: InitialState<State>): () => State {
-  if (typeof initialState === "function") {
-    return initialState as () => State
-  }
-  if (initialState !== undefined) {
-    const nested = Object.values(initialState as object).some(
-      (value) => value !== null && typeof value === "object",
-    )
-    if (nested) {
-      // Nested mutable values must not be shared between requests. Validate
-      // cloneability up front so requests never fail with DataCloneError.
-      try {
-        structuredClone(initialState)
-      } catch (error) {
-        throw new TypeError(
-          "initialState with nested values must be structured-cloneable; pass a factory instead",
-          { cause: error },
-        )
-      }
-      return () => structuredClone(initialState) as State
+  if (typeof initialState === "function") return initialState as () => State
+  if (initialState === undefined) return EMPTY_INITIAL_STATE as () => State
+  const nested = Object.values(initialState as object).some(
+    (value) => value !== null && typeof value === "object",
+  )
+  if (nested) {
+    // Nested mutable values must not be shared between requests. Validate
+    // cloneability up front so requests never fail with DataCloneError.
+    try {
+      structuredClone(initialState)
+    } catch (error) {
+      throw new TypeError(
+        "initialState with nested values must be structured-cloneable; pass a factory instead",
+        { cause: error },
+      )
     }
-    // Flat primitive/function state can be copied safely with a shallow
-    // spread, keeping the common path allocation-cheap.
-    return () => ({ ...initialState })
+    return () => structuredClone(initialState) as State
   }
-  return EMPTY_INITIAL_STATE as () => State
+  // Flat primitive/function state can be copied safely with a shallow spread.
+  return () => ({ ...initialState })
 }
 
 export function assertFunction(value: unknown, who: string): void {
@@ -206,13 +202,7 @@ export function makeErrorHandler<State>(
     try {
       const result = handler(error, ctx)
       if (result instanceof Response) return result
-      if (result instanceof Promise) {
-        return result.then(
-          (response) => assertResponse(response, "error handler"),
-          (handlerError) => defaultErrorHandler(handlerError),
-        )
-      }
-      if (isThenable(result)) {
+      if (result instanceof Promise || isThenable(result)) {
         return Promise.resolve(result).then(
           (response) => assertResponse(response, "error handler"),
           (handlerError) => defaultErrorHandler(handlerError),
@@ -410,8 +400,8 @@ export function compose<State>(
     try {
       const result = next(ctx)
       if (result instanceof Response) return result
-      if (result instanceof Promise) {
-        return result.then(
+      if (result instanceof Promise || isThenable(result)) {
+        return Promise.resolve(result).then(
           (response) => {
             try {
               return assertResponse(response, "handler/middleware", req)
@@ -421,11 +411,6 @@ export function compose<State>(
           },
           (error) => handleError(error, ctx),
         )
-      }
-      if (isThenable(result)) {
-        return Promise.resolve(result)
-          .then((response) => assertResponse(response, "handler/middleware", req))
-          .catch((error) => handleError(error, ctx))
       }
       return assertResponse(result, "handler/middleware", req)
     } catch (error) {
@@ -468,9 +453,9 @@ export function parseRouteArgs<State>(
   path: string,
   args: any[],
 ): {
-  handler: Handler<State> | StaticRouteValue
-  middlewares: Middleware<State>[]
-  finalizers: FinalizeHandler<State>[]
+  h: Handler<State> | StaticRouteValue
+  m: Middleware<State>[]
+  f: FinalizeHandler<State>[]
 } {
   if (typeof path !== "string" || !path.startsWith("/")) {
     throw new TypeError(`route path must start with "/": ${JSON.stringify(path)}`)
@@ -499,7 +484,7 @@ export function parseRouteArgs<State>(
     const hook = getFinalizeHook(middleware)
     if (hook) finalizers.push(hook as FinalizeHandler<State>)
   }
-  return { handler, middlewares, finalizers }
+  return { h: handler, m: middlewares, f: finalizers }
 }
 
 export const PATHNAME = Symbol("mushiki.pathname")
@@ -569,25 +554,6 @@ export function scopeAlwaysMatchesRoute(scope: string, routePath: string): boole
   return true
 }
 
-/**
- * Compile-time pruning: can this route pattern ever match a request path
- * under `scope`? If not, the scoped middleware is left out of the chain
- * entirely; if yes, the runtime check in `scoped()` decides per request.
- */
-export function patternMayMatchScope(scope: string, routePath: string): boolean {
-  if (scope === "/") return true
-  const scopeSegments = scope.split("/").filter(Boolean)
-  const routeSegments = routePath.split("/").filter(Boolean)
-  for (let i = 0; i < scopeSegments.length; i++) {
-    const segment = routeSegments[i]
-    if (segment === undefined) return false
-    if (segment === "*") return true
-    if (segment.startsWith(":")) continue
-    if (segment !== scopeSegments[i]) return false
-  }
-  return true
-}
-
 export function normalizeScope(scope: string): string {
   if (!scope.startsWith("/")) {
     throw new TypeError(`middleware scope must start with "/": ${JSON.stringify(scope)}`)
@@ -644,38 +610,30 @@ export const STATIC_RESPONSE_BODIES = new WeakMap<Response, Uint8Array | Blob>()
 export function staticResponseBody(snapshot: Response): Uint8Array | Blob {
   const cached = STATIC_RESPONSE_BODIES.get(snapshot)
   if (cached !== undefined) return cached
+  let body: Uint8Array | Blob
   if (snapshot.body === null) {
-    const empty = new Uint8Array(0)
-    STATIC_RESPONSE_BODIES.set(snapshot, empty)
-    return empty
+    body = new Uint8Array(0)
+  } else {
+    // Clone so the shared original (which Bun may still serve directly) is
+    // not consumed. Buffered/file-backed Responses resolve synchronously.
+    const blob = Bun.peek(snapshot.clone().blob())
+    if (!(blob instanceof Blob)) {
+      throw new Error(
+        "Static Response routes with streaming bodies cannot be wrapped by middleware/finalize; use a function handler instead",
+      )
+    }
+    const buffer = Bun.peek(blob.arrayBuffer())
+    body = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : blob
   }
-  // Clone so the shared original (which Bun may still serve directly) is not
-  // consumed. Buffered/file-backed Responses resolve synchronously.
-  const blob = Bun.peek(snapshot.clone().blob())
-  if (!(blob instanceof Blob)) {
-    throw new Error(
-      "Static Response routes with streaming bodies cannot be wrapped by middleware/finalize; use a function handler instead",
-    )
-  }
-  const buffer = Bun.peek(blob.arrayBuffer())
-  if (buffer instanceof ArrayBuffer) {
-    const bytes = new Uint8Array(buffer)
-    STATIC_RESPONSE_BODIES.set(snapshot, bytes)
-    return bytes
-  }
-  STATIC_RESPONSE_BODIES.set(snapshot, blob)
-  return blob
+  STATIC_RESPONSE_BODIES.set(snapshot, body)
+  return body
 }
 
 export function responseWithSnapshotBody(
   snapshot: Response,
   body: Uint8Array | Blob | null,
 ): Response {
-  const response = new Response(body, {
-    status: snapshot.status,
-    statusText: snapshot.statusText,
-    headers: snapshot.headers,
-  })
+  const response = new Response(body, snapshot)
   // Constructing from a Blob adds its type as content-type; keep the
   // snapshot's original headers exactly.
   if (!snapshot.headers.has("content-type")) response.headers.delete("content-type")

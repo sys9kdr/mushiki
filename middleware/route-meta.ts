@@ -1,3 +1,4 @@
+import { patternMayMatchScope } from "./scope-match.ts"
 import type { Middleware, Method } from "./core.ts"
 import type { StandardSchemaV1, ValidationSource } from "./validate.ts"
 import type { ValidateResponseParse } from "./validate-response.ts"
@@ -303,35 +304,6 @@ export function resolveOperationMeta(
   return mergeOperationMeta(base, operation)
 }
 
-function recordOperationIds(
-  meta: RouteMeta,
-  methods: readonly Method[],
-  inspection: RouteInspection,
-  operationIds: Map<string, Array<{ inspection: RouteInspection; method: Method }>>,
-): void {
-  const base = meta.operationId
-  for (const method of methods) {
-    const operationId = meta.operations?.[method]?.operationId ?? base
-    if (!operationId) continue
-    let list = operationIds.get(operationId)
-    if (!list) operationIds.set(operationId, (list = []))
-    list.push({ inspection, method })
-  }
-}
-
-function scopeMayMatchRoute(scope: string, routePath: string): boolean {
-  if (scope === "/") return true
-  const scopeSegments = scope.split("/").filter(Boolean)
-  const routeSegments = routePath.split("/").filter(Boolean)
-  for (let i = 0; i < scopeSegments.length; i++) {
-    const segment = routeSegments[i]
-    if (segment === undefined) return false
-    if (segment === "*") return true
-    if (!segment.startsWith(":") && segment !== scopeSegments[i]) return false
-  }
-  return true
-}
-
 function routeShape(path: string): string {
   return path.replace(/\/:[^/]*/g, "/:")
 }
@@ -370,62 +342,44 @@ export function inspectRoutes(options: InspectRoutesOptions): RouteInspection[] 
   >()
 
   for (const route of routes) {
-    const chain: Array<{
-      fn: Middleware<any>
-      origin: "global" | "scoped" | "route"
-      scope?: string
-    }> = []
-    for (const entry of middlewares) {
-      if (entry.scope === undefined) {
-        chain.push({ fn: entry.fn, origin: "global" })
-      } else if (scopeMayMatchRoute(entry.scope, route.path)) {
-        chain.push({ fn: entry.fn, origin: "scoped", scope: entry.scope })
-      }
-    }
-    for (const fn of route.middlewares) chain.push({ fn, origin: "route" })
-
     const middlewareInfos: RouteMiddlewareInfo[] = []
     const validations: RouteValidation[] = []
     const responseValidations: RouteResponseValidation[] = []
-    for (const entry of chain) {
-      const middlewareMeta = getMiddlewareMeta(entry.fn)
+    const add = (
+      fn: Middleware<any>,
+      origin: "global" | "scoped" | "route",
+      scope?: string,
+    ) => {
+      const middlewareMeta = getMiddlewareMeta(fn)
       const validationMeta = middlewareMeta?.validation
       const responseMeta = middlewareMeta?.responseValidation
-      const info: RouteMiddlewareInfo = {
-        name: entry.fn.name || "anonymous",
-        origin: entry.origin,
-      }
-      if (entry.scope !== undefined) info.scope = entry.scope
+      const info: RouteMiddlewareInfo = { name: fn.name || "anonymous", origin }
+      if (scope !== undefined) info.scope = scope
       if (validationMeta) {
         info.validation = validationMeta
-        const validation: RouteValidation = {
-          source: validationMeta.source,
-          stateKey: validationMeta.stateKey,
-          schema: validationMeta.schema,
-          origin: entry.origin,
-        }
-        if (entry.scope !== undefined) validation.scope = entry.scope
-        if (validationMeta.jsonSchema !== undefined) {
-          validation.jsonSchema = validationMeta.jsonSchema
-        }
-        if (validationMeta.responseSchema !== undefined) {
-          validation.responseSchema = validationMeta.responseSchema
-        }
+        const validation: RouteValidation = { ...validationMeta, origin }
+        if (scope !== undefined) validation.scope = scope
         validations.push(validation)
       }
       if (responseMeta) {
         info.responseValidation = responseMeta
         const responseValidation: RouteResponseValidation = {
+          ...responseMeta,
           responses: { ...responseMeta.responses },
-          parse: responseMeta.parse,
-          maxSize: responseMeta.maxSize,
-          origin: entry.origin,
+          origin,
         }
-        if (entry.scope !== undefined) responseValidation.scope = entry.scope
+        if (scope !== undefined) responseValidation.scope = scope
         responseValidations.push(responseValidation)
       }
       middlewareInfos.push(info)
     }
+    for (const entry of middlewares) {
+      if (entry.scope === undefined) add(entry.fn, "global")
+      else if (patternMayMatchScope(entry.scope, route.path)) {
+        add(entry.fn, "scoped", entry.scope)
+      }
+    }
+    for (const fn of route.middlewares) add(fn, "route")
 
     const routeMeta = metaMap?.get(route.path)
     const meta = routeMeta ? cloneMeta(routeMeta) : {}
@@ -456,7 +410,14 @@ export function inspectRoutes(options: InspectRoutesOptions): RouteInspection[] 
     }
     pathSet.add(route.path)
 
-    recordOperationIds(meta, route.methods, inspection, operationIds)
+    const baseOperationId = meta.operationId
+    for (const method of route.methods) {
+      const operationId = meta.operations?.[method]?.operationId ?? baseOperationId
+      if (!operationId) continue
+      let list = operationIds.get(operationId)
+      if (!list) operationIds.set(operationId, (list = []))
+      list.push({ inspection, method })
+    }
   }
 
   for (const inspection of inspections) {
@@ -491,18 +452,15 @@ export function inspectRoutes(options: InspectRoutesOptions): RouteInspection[] 
 
   for (const [operationId, entries] of operationIds) {
     if (entries.length < 2) continue
-    const seen = new Set<RouteInspection>()
-    for (const entry of entries) {
-      if (seen.has(entry.inspection)) continue
-      seen.add(entry.inspection)
+    for (const inspection of new Set(entries.map((entry) => entry.inspection))) {
       pushDiagnostic(
-        entry.inspection,
+        inspection,
         "duplicate_operation_id",
         `operationId "${operationId}" is used by multiple operations`,
         {
           methods: entries
-            .filter((other) => other.inspection === entry.inspection)
-            .map((other) => other.method),
+            .filter((entry) => entry.inspection === inspection)
+            .map((entry) => entry.method),
         },
       )
     }

@@ -2144,7 +2144,11 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
   }
 
   private add(methods: Method[], path: string, args: any[]): this {
-    const { handler, middlewares, finalizers } = parseRouteArgs<State>(path, args)
+    const {
+      h: handler,
+      m: middlewares,
+      f: finalizers,
+    } = parseRouteArgs<State>(path, args)
     const fullPath = joinRoutePath(this.effectivePrefix(), path)
     this.registerRoute(methods, fullPath, handler, middlewares, finalizers)
     return this
