@@ -1,134 +1,427 @@
 {
-  "generatedAt": "2026-12-26T04:54:46.560Z",
+  "generatedAt": "2026-12-26T21:53:25.990Z",
   "bun": "1.5.0",
+  "platform": "linux",
+  "arch": "x64",
+  "cpuCount": 32,
+  "gitSha": "82364942e1a5f7f7b854ca078eb0d36a07456227",
+  "gitDirty": true,
   "scenarios": {
     "dispatch-bare-route": {
-      "nsPerOp": 611,
-      "opsPerSec": 1637525
+      "nsPerOp": 557,
+      "opsPerSec": 1795592,
+      "variancePct": 15.74,
+      "samples": [
+        758.3,
+        535.2,
+        491,
+        575.9,
+        556.9
+      ],
+      "iterations": 55187
     },
     "dispatch-param-route": {
-      "nsPerOp": 729,
-      "opsPerSec": 1371484
+      "nsPerOp": 682,
+      "opsPerSec": 1466231,
+      "variancePct": 15.93,
+      "samples": [
+        937.3,
+        682,
+        617,
+        641.6,
+        712.1
+      ],
+      "iterations": 35103
     },
     "dispatch-wildcard-route": {
-      "nsPerOp": 623,
-      "opsPerSec": 1604323
+      "nsPerOp": 636,
+      "opsPerSec": 1572339,
+      "variancePct": 8.71,
+      "samples": [
+        749.3,
+        589.1,
+        610.6,
+        680.5,
+        636
+      ],
+      "iterations": 82595
     },
     "dispatch-1-middleware": {
-      "nsPerOp": 545,
-      "opsPerSec": 1834035
+      "nsPerOp": 582,
+      "opsPerSec": 1717943,
+      "variancePct": 6.67,
+      "samples": [
+        647.9,
+        602,
+        582.1,
+        527.3,
+        574.7
+      ],
+      "iterations": 99685
     },
     "dispatch-5-middleware": {
-      "nsPerOp": 647,
-      "opsPerSec": 1546199
+      "nsPerOp": 683,
+      "opsPerSec": 1463341,
+      "variancePct": 6.21,
+      "samples": [
+        713.7,
+        692.8,
+        683.4,
+        592,
+        675.1
+      ],
+      "iterations": 78043
     },
     "dispatch-20-middleware": {
-      "nsPerOp": 846,
-      "opsPerSec": 1181471
+      "nsPerOp": 966,
+      "opsPerSec": 1035130,
+      "variancePct": 3.85,
+      "samples": [
+        989.3,
+        1013.9,
+        966.1,
+        959.7,
+        902.3
+      ],
+      "iterations": 26098
     },
     "dispatch-scoped-mw-hit": {
-      "nsPerOp": 688,
-      "opsPerSec": 1453373
+      "nsPerOp": 643,
+      "opsPerSec": 1554580,
+      "variancePct": 5.96,
+      "samples": [
+        712.3,
+        596.3,
+        643.3,
+        664.5,
+        628.5
+      ],
+      "iterations": 89878
     },
     "dispatch-scoped-mw-miss": {
-      "nsPerOp": 637,
-      "opsPerSec": 1570352
+      "nsPerOp": 597,
+      "opsPerSec": 1676376,
+      "variancePct": 10.25,
+      "samples": [
+        736,
+        624.9,
+        578.6,
+        554.1,
+        596.5
+      ],
+      "iterations": 83122
     },
     "dispatch-fallback-404": {
-      "nsPerOp": 1036,
-      "opsPerSec": 965547
+      "nsPerOp": 1144,
+      "opsPerSec": 873910,
+      "variancePct": 8.61,
+      "samples": [
+        1375.3,
+        1300.9,
+        1138.9,
+        1144.3,
+        1111
+      ],
+      "iterations": 29852
     },
     "dispatch-method-not-allowed-405": {
-      "nsPerOp": 1298,
-      "opsPerSec": 770270
+      "nsPerOp": 1296,
+      "opsPerSec": 771790,
+      "variancePct": 3.83,
+      "samples": [
+        1376.9,
+        1246.8,
+        1270.6,
+        1295.7,
+        1358.7
+      ],
+      "iterations": 53500
     },
     "middleware-helmet": {
-      "nsPerOp": 2016,
-      "opsPerSec": 495988
+      "nsPerOp": 2044,
+      "opsPerSec": 489253,
+      "variancePct": 5.5,
+      "samples": [
+        2274.4,
+        2099.4,
+        2043.9,
+        1975.4,
+        1957.6
+      ],
+      "iterations": 21473
     },
     "finalize-response-headers": {
-      "nsPerOp": 1097,
-      "opsPerSec": 911950
+      "nsPerOp": 1080,
+      "opsPerSec": 925771,
+      "variancePct": 3.37,
+      "samples": [
+        1150.6,
+        1110.4,
+        1078.4,
+        1080.2,
+        1040.4
+      ],
+      "iterations": 54692
     },
     "middleware-cors-preflight": {
-      "nsPerOp": 1657,
-      "opsPerSec": 603380
+      "nsPerOp": 2152,
+      "opsPerSec": 464731,
+      "variancePct": 4.2,
+      "samples": [
+        2287.2,
+        2179,
+        2051.3,
+        2043.2,
+        2151.8
+      ],
+      "iterations": 33570
     },
     "middleware-ip-restriction-allow": {
-      "nsPerOp": 682,
-      "opsPerSec": 1467012
+      "nsPerOp": 803,
+      "opsPerSec": 1245025,
+      "variancePct": 10.34,
+      "samples": [
+        991.4,
+        841,
+        733,
+        803.2,
+        799.8
+      ],
+      "iterations": 59597
     },
     "middleware-body-json-parse": {
-      "nsPerOp": 3226,
-      "opsPerSec": 310011
+      "nsPerOp": 3889,
+      "opsPerSec": 257126,
+      "variancePct": 11.01,
+      "samples": [
+        4569.7,
+        4461.6,
+        3797.5,
+        3376.3,
+        3889.1
+      ],
+      "iterations": 14367
     },
     "middleware-server-timing-disabled": {
-      "nsPerOp": 678,
-      "opsPerSec": 1474546
+      "nsPerOp": 795,
+      "opsPerSec": 1258515,
+      "variancePct": 7.39,
+      "samples": [
+        869,
+        806.1,
+        794.6,
+        749.1,
+        696.2
+      ],
+      "iterations": 40049
     },
     "middleware-server-timing-enabled": {
-      "nsPerOp": 1421,
-      "opsPerSec": 703854
+      "nsPerOp": 1814,
+      "opsPerSec": 551418,
+      "variancePct": 10.76,
+      "samples": [
+        2218.4,
+        1827.3,
+        1670.9,
+        1684.5,
+        1813.5
+      ],
+      "iterations": 29615
     },
     "middleware-session-verify": {
-      "nsPerOp": 1806,
-      "opsPerSec": 553598
+      "nsPerOp": 2161,
+      "opsPerSec": 462828,
+      "variancePct": 12.88,
+      "samples": [
+        2537.9,
+        2647.4,
+        2095.4,
+        2160.6,
+        1860.3
+      ],
+      "iterations": 13932
     },
     "auto-head-auth": {
-      "nsPerOp": 1496,
-      "opsPerSec": 668646
+      "nsPerOp": 1805,
+      "opsPerSec": 553878,
+      "variancePct": 4.9,
+      "samples": [
+        1805.5,
+        1758.7,
+        1967.7,
+        1955.5,
+        1773.1
+      ],
+      "iterations": 32921
     },
     "next-double-call": {
-      "nsPerOp": 1697,
-      "opsPerSec": 589196
+      "nsPerOp": 2415,
+      "opsPerSec": 414096,
+      "variancePct": 7.13,
+      "samples": [
+        2719.8,
+        2414.9,
+        2483.8,
+        2361.6,
+        2187.2
+      ],
+      "iterations": 23641
     },
     "undefined-return": {
-      "nsPerOp": 1604,
-      "opsPerSec": 623280
+      "nsPerOp": 2186,
+      "opsPerSec": 457365,
+      "variancePct": 2.95,
+      "samples": [
+        2333,
+        2186.4,
+        2176.4,
+        2214.6,
+        2143.5
+      ],
+      "iterations": 30438
     },
     "compress-stream-and-body": {
-      "nsPerOp": 6537,
-      "opsPerSec": 152973
+      "nsPerOp": 8783,
+      "opsPerSec": 113857,
+      "variancePct": 4.84,
+      "samples": [
+        9316,
+        8075.1,
+        8750.8,
+        9143.5,
+        8782.9
+      ],
+      "iterations": 4753
     },
     "middleware-etag": {
-      "nsPerOp": 4031,
-      "opsPerSec": 248092
+      "nsPerOp": 6238,
+      "opsPerSec": 160320,
+      "variancePct": 5.3,
+      "samples": [
+        6138.3,
+        6469.6,
+        6278.9,
+        6237.5,
+        5514.2
+      ],
+      "iterations": 6309
     },
     "middleware-cache-hit": {
-      "nsPerOp": 1528,
-      "opsPerSec": 654278
+      "nsPerOp": 1966,
+      "opsPerSec": 508686,
+      "variancePct": 5.87,
+      "samples": [
+        2215.3,
+        2095.5,
+        1965.8,
+        1877.5,
+        1961.9
+      ],
+      "iterations": 21376
     },
     "middleware-cache-miss-store": {
-      "nsPerOp": 7180,
-      "opsPerSec": 139284
+      "nsPerOp": 10943,
+      "opsPerSec": 91380,
+      "variancePct": 4.63,
+      "samples": [
+        11252.6,
+        11934.2,
+        10943.3,
+        10434.9,
+        10733.4
+      ],
+      "iterations": 7604
     },
     "cookie-host-injection": {
-      "nsPerOp": 2091,
-      "opsPerSec": 478171
+      "nsPerOp": 3057,
+      "opsPerSec": 327103,
+      "variancePct": 8.92,
+      "samples": [
+        3073,
+        3021.4,
+        2503.7,
+        3057.1,
+        3318.7
+      ],
+      "iterations": 5940
     },
     "rate-limit-xff-store": {
-      "nsPerOp": 2490,
-      "opsPerSec": 401565
+      "nsPerOp": 3252,
+      "opsPerSec": 307492,
+      "variancePct": 10,
+      "samples": [
+        4052.4,
+        3090.8,
+        3477.9,
+        3211.4,
+        3252.1
+      ],
+      "iterations": 19112
     },
     "csrf-origin-null": {
-      "nsPerOp": 1401,
-      "opsPerSec": 713627
+      "nsPerOp": 1941,
+      "opsPerSec": 515188,
+      "variancePct": 8.09,
+      "samples": [
+        2176.1,
+        2207,
+        1871.6,
+        1807.7,
+        1941
+      ],
+      "iterations": 40093
     },
     "csrf-token-header": {
-      "nsPerOp": 1555,
-      "opsPerSec": 643244
+      "nsPerOp": 2205,
+      "opsPerSec": 453524,
+      "variancePct": 5.19,
+      "samples": [
+        2450.7,
+        2114.7,
+        2169.2,
+        2207.5,
+        2205
+      ],
+      "iterations": 30197
     },
     "middleware-validate-query": {
-      "nsPerOp": 1029,
-      "opsPerSec": 971894
+      "nsPerOp": 1648,
+      "opsPerSec": 606784,
+      "variancePct": 8.69,
+      "samples": [
+        1888.2,
+        1521.7,
+        1793,
+        1648,
+        1525.1
+      ],
+      "iterations": 29106
     },
     "middleware-derive-state": {
-      "nsPerOp": 1202,
-      "opsPerSec": 832225
+      "nsPerOp": 1810,
+      "opsPerSec": 552483,
+      "variancePct": 6.52,
+      "samples": [
+        1989.4,
+        1810,
+        1761,
+        1828,
+        1624.5
+      ],
+      "iterations": 32852
     },
     "middleware-validate-response-json": {
-      "nsPerOp": 4472,
-      "opsPerSec": 223611
+      "nsPerOp": 7569,
+      "opsPerSec": 132122,
+      "variancePct": 9.58,
+      "samples": [
+        8461.7,
+        8324,
+        7568.8,
+        6657.9,
+        6902.5
+      ],
+      "iterations": 11269
     }
   }
 }
