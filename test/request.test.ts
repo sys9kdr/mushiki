@@ -202,6 +202,19 @@ describe("app.request matching beyond the generated table", () => {
     expectStatus(await spaced.request("/a%20b"), 404)
   })
 
+  test("single trailing param fast path keeps root, slash, and query semantics", async () => {
+    const app = createApp()
+      .get("/:id", ({ params }) => Response.json(params))
+      .get("/u/:id/", ({ params }) => Response.json(params))
+    await expectJson(await app.request("/42"), { id: "42" })
+    await expectJson(await app.request("/42?x=1"), { id: "42" })
+    expectStatus(await app.request("/"), 404)
+    expectStatus(await app.request("/42/extra"), 404)
+    await expectJson(await app.request("/u/7/"), { id: "7" })
+    expectStatus(await app.request("/u/7"), 404)
+    expectStatus(await app.request("/u/7/extra"), 404)
+  })
+
   test("malformed percent escapes in params stay literal, like Bun 1.5", async () => {
     const app = createApp().get("/u/:id", ({ params }) =>
       Response.json({ id: params.id }),

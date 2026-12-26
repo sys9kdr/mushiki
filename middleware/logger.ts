@@ -142,12 +142,13 @@ export function logger(options: LoggerOptions = {}): Middleware<LoggerState> {
     const sampled = alwaysSample || Math.random() < sample
     const shouldLog = sampled || (sampleErrors && (status >= 400 || failed))
     if (!shouldLog) return false
+    const req = ctx.req
     emit({
       level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
       msg: "request",
       requestId: incoming,
-      method: ctx.req.method,
-      path: safePathname(ctx.req.url),
+      method: req.method,
+      path: safePathname(req.url),
       status,
       ms: Math.round((performance.now() - start) * 100) / 100,
       error: failed ? describeError(error) : undefined,

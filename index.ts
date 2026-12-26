@@ -78,6 +78,7 @@ import {
   cancelScope,
   failRouteRequest,
   finishRouteResponse,
+  finishRouteResponseSync,
   runAppFinalizers,
   signalForContext,
   type LifecycleRuntime,
@@ -614,6 +615,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     routes: Routes
     fetch: RouteHandler
     matcher: RequestMatcher
+    needsPathname: boolean
   }
   private readonly trailingSlashMode: TrailingSlashMode
   private readonly duplicateRouteMode: DuplicateRouteOption
@@ -2765,7 +2767,15 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     let plan = this.requestPlan
     if (!plan) {
       const { routes, fetch } = this.toBun()
-      plan = { routes, fetch, matcher: compileRequestMatcher(routes) }
+      plan = {
+        routes,
+        fetch,
+        matcher: compileRequestMatcher(routes),
+        needsPathname:
+          this.middlewares.length > 0 ||
+          this.responseFinalizers.length > 0 ||
+          this.fallback !== undefined,
+      }
       this.requestPlan = plan
     }
     const { fetch } = plan
@@ -2801,17 +2811,20 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
       pathname = pathname.slice(1)
     }
-    ;(req as Request & { [REQUEST_PATHNAME]?: string })[REQUEST_PATHNAME] =
-      pathname
-    const match = matchCompiledRoute(plan.matcher, req.method, pathname, req)
+    const method = req.method
+    const match = matchCompiledRoute(plan.matcher, method, pathname, req)
+    if (match === undefined || plan.needsPathname) {
+      ;(req as Request & { [REQUEST_PATHNAME]?: string })[REQUEST_PATHNAME] =
+        pathname
+    }
     const result = match
       ? invokeRouteValue(match.handler, req, match.pattern)
       : fetch(req)
     if (result instanceof Promise) {
-      const response = await result
-      return req.method === "HEAD" ? stripHeadBody(response) : response
+      if (method !== "HEAD") return result
+      return stripHeadBody(await result)
     }
-    return req.method === "HEAD" ? stripHeadBody(result) : result
+    return method === "HEAD" ? stripHeadBody(result) : result
   }
 
   private add(methods: Method[], path: string, args: any[]): this {
@@ -3662,11 +3675,12 @@ function wrapBareHandler<State>(
   cloneParams: boolean,
   finalizers?: readonly FinalizeHandler<any>[],
 ): RouteHandler {
+  const hasFinalizers = finalizers !== undefined && finalizers.length > 0
   return (req, server) => {
     if (lifecycle.rejecting() && !allowDuringDrain) {
-      if (finalizers === undefined || finalizers.length === 0) return drainResponse()
+      if (!hasFinalizers) return drainResponse()
       return runAppFinalizers(
-        finalizers,
+        finalizers!,
         makeDrainContext(req, server, route, initialState),
         drainResponse(),
       )
@@ -3703,6 +3717,9 @@ function wrapBareHandler<State>(
         initialState,
       )
     }
+    if (result instanceof Response && !hasFinalizers) {
+      return finishRouteResponseSync(req, lifecycle, route, epoch, result)
+    }
     return completeResponseResult(
       result,
       ctx,
@@ -3734,11 +3751,12 @@ function wrapMiddlewareHandler<State>(
   finalizers?: readonly FinalizeHandler<any>[],
 ): RouteHandler {
   const next = linkMiddlewareChain(handler, chain, restoreReplacedContext)
+  const hasFinalizers = finalizers !== undefined && finalizers.length > 0
   return (req, server) => {
     if (lifecycle.rejecting() && !allowDuringDrain) {
-      if (finalizers === undefined || finalizers.length === 0) return drainResponse()
+      if (!hasFinalizers) return drainResponse()
       return runAppFinalizers(
-        finalizers,
+        finalizers!,
         makeDrainContext(req, server, route, initialState),
         drainResponse(),
       )
@@ -3774,6 +3792,9 @@ function wrapMiddlewareHandler<State>(
         finalizers,
         initialState,
       )
+    }
+    if (result instanceof Response && !hasFinalizers) {
+      return finishRouteResponseSync(req, lifecycle, route, epoch, result)
     }
     return completeResponseResult(
       result,
@@ -4064,6 +4085,10 @@ type CompiledDynamicRoute = CompiledRouteMatch & {
   kinds: SegmentKind[]
   paramNames: Array<string | undefined>
   order: number
+  /** Fast descriptor for routes with a single trailing `:param`. */
+  singleParamName?: string
+  singleParamStart?: number
+  singleParamPrefix?: string
 }
 
 type RequestMatcher = {
@@ -4086,6 +4111,7 @@ function compileRequestMatcher(routes: Routes): RequestMatcher {
     const kinds: SegmentKind[] = []
     const paramNames: Array<string | undefined> = new Array(segments.length)
     let isDynamic = false
+    let paramCount = 0
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i]!
       const isLast = i === segments.length - 1
@@ -4095,12 +4121,26 @@ function compileRequestMatcher(routes: Routes): RequestMatcher {
       } else if (segment.startsWith(":")) {
         kinds.push(1)
         isDynamic = true
+        paramCount++
         const name = segment.slice(1)
         if (name !== "") paramNames[i] = name
       } else {
         kinds.push(0)
       }
     }
+    const lastSegment = segments[segments.length - 1]!
+    const singleParamName =
+      paramCount === 1 &&
+      kinds[kinds.length - 1] === 1 &&
+      paramNames[paramNames.length - 1] !== undefined
+        ? paramNames[paramNames.length - 1]
+        : undefined
+    const singleParamStart =
+      singleParamName !== undefined
+        ? pattern.length - lastSegment.length
+        : undefined
+    const singleParamPrefix =
+      singleParamStart !== undefined ? pattern.slice(0, singleParamStart) : undefined
     for (const method of Object.keys(handlers)) {
       const handler = handlers[method as Method]
       if (handler === undefined) continue
@@ -4118,6 +4158,9 @@ function compileRequestMatcher(routes: Routes): RequestMatcher {
           kinds,
           paramNames,
           order,
+          singleParamName,
+          singleParamStart,
+          singleParamPrefix,
         })
       } else {
         let map = exactByMethod[method]
@@ -4186,6 +4229,22 @@ function buildParams(
   route: CompiledDynamicRoute,
   pathname: string,
 ): Record<string, string> {
+  if (route.singleParamStart !== undefined) {
+    const name = route.singleParamName!
+    const value = decodeParam(pathname.slice(route.singleParamStart))
+    const params: Record<string, string> = {}
+    if (name === "__proto__") {
+      Object.defineProperty(params, name, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    } else {
+      params[name] = value
+    }
+    return params
+  }
   const kinds = route.kinds
   const paramNames = route.paramNames
   const length = kinds.length
@@ -4241,7 +4300,18 @@ function matchCompiledRoute(
   if (dynamic !== undefined) {
     for (let i = 0; i < dynamic.length; i++) {
       const route = dynamic[i]!
-      if (!matchSegments(route.segments, route.kinds, pathname)) continue
+      const start = route.singleParamStart
+      if (start !== undefined) {
+        if (
+          pathname.length <= start ||
+          !pathname.startsWith(route.singleParamPrefix!) ||
+          pathname.indexOf("/", start) !== -1
+        ) {
+          continue
+        }
+      } else if (!matchSegments(route.segments, route.kinds, pathname)) {
+        continue
+      }
       reqWithParams.params = buildParams(route, pathname)
       return route
     }

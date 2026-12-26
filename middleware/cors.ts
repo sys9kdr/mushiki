@@ -127,8 +127,16 @@ export function cors(options: CorsOptions = {}): Middleware {
   // or null when denied. Denial also strips any CORS headers a handler
   // set itself, so the middleware policy cannot be bypassed downstream.
   const applyCommon = (headers: Headers, reqOrigin: string | undefined): string | null => {
-    if (dynamicOrigin) appendVary(headers, "Origin")
-    const value = resolveOrigin(reqOrigin)
+    let value: string | null
+    if (origin === "*") {
+      // Constant non-credentialed wildcard (dynamicOrigin is false here):
+      // skip resolveOrigin's dispatch while still rejecting joined headers.
+      value =
+        reqOrigin !== undefined && /[\s,]/.test(reqOrigin) ? null : "*"
+    } else {
+      if (dynamicOrigin) appendVary(headers, "Origin")
+      value = resolveOrigin(reqOrigin)
+    }
     if (value) {
       headers.set("Access-Control-Allow-Origin", value)
     } else {
@@ -148,6 +156,20 @@ export function cors(options: CorsOptions = {}): Middleware {
   ): Response => {
     try {
       const headers = response.headers
+      if (origin === "*") {
+        if (reqOrigin !== undefined && /[\s,]/.test(reqOrigin)) {
+          headers.delete("Access-Control-Allow-Origin")
+          headers.delete("Access-Control-Allow-Credentials")
+          headers.delete("Access-Control-Expose-Headers")
+        } else {
+          headers.set("Access-Control-Allow-Origin", "*")
+          headers.delete("Access-Control-Allow-Credentials")
+          if (exposedHeadersValue) {
+            headers.set("Access-Control-Expose-Headers", exposedHeadersValue)
+          }
+        }
+        return response
+      }
       const value = applyCommon(headers, reqOrigin)
       if (value && exposedHeadersValue) {
         headers.set("Access-Control-Expose-Headers", exposedHeadersValue)
@@ -176,12 +198,13 @@ export function cors(options: CorsOptions = {}): Middleware {
   }
 
   return markSingleNext((ctx, next) => {
-    const reqHeaders = ctx.req.headers
+    const req = ctx.req
+    const reqHeaders = req.headers
     const reqOrigin = reqHeaders.get("origin") ?? undefined
     // A CORS preflight always carries an Origin header; ACRM alone is
     // just an OPTIONS request and must reach the handler.
     const isPreflight =
-      ctx.req.method === "OPTIONS" &&
+      req.method === "OPTIONS" &&
       reqOrigin !== undefined &&
       reqHeaders.has("access-control-request-method")
 

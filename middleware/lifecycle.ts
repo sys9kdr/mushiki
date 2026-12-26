@@ -415,7 +415,7 @@ function fallbackContext(
   } as unknown as Context<any>
 }
 
-function finishRouteResponseSync(
+export function finishRouteResponseSync(
   req: Request,
   runtime: LifecycleRuntime,
   route: string | undefined,
@@ -428,6 +428,10 @@ function finishRouteResponseSync(
   if (runtime.draining() && !runtime.shutdownSignal().aborted) {
     const scope = createRequestScope(req, runtime, route, epoch)
     return attachResponseBoundary(scope, response)
+  }
+  if (response instanceof Response && response.status < 400) {
+    runtime.endRequest(epoch)
+    return response
   }
   const out = withErrorNoStore(response)
   runtime.endRequest(epoch)
