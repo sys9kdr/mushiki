@@ -22,8 +22,9 @@ is intentionally excluded (overkill for Mushiki's composition model).
 
 Small quick wins: **Implemented** `redirect()` response helper,
 `clearCookie()` / `getCookie()` helpers, standalone `requestId()` middleware,
-and multi-method `app.on([...], path, ...)`. Remaining: trailing-slash
-redirect mode and an opt-in child logger attached to `ctx`.
+multi-method `app.on([...], path, ...)`, and an opt-in child logger attached
+to `ctx` (`logger({ child: true })`). Remaining: trailing-slash redirect
+mode.
 
 ## Do not borrow
 
