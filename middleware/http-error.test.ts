@@ -471,7 +471,9 @@ describe("built-in middleware error envelopes", () => {
     gate.resolve()
     expect((await first).status).toBe(200)
 
-    const upstream = await proxy(testContext(), "http://127.0.0.1:1/unreachable")
+    const upstream = await proxy(testContext(), "http://127.0.0.1:1/unreachable", {
+      fetch: (() => Promise.reject(new TypeError("fetch failed"))) as unknown as typeof fetch,
+    })
     expect(upstream.status).toBe(502)
     expect(await upstream.json()).toEqual({
       error: { code: "bad_gateway", message: "Bad Gateway" },

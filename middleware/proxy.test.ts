@@ -30,6 +30,9 @@ async function withUpstream<T>(
   }
 }
 
+const refusedFetch = (() =>
+  Promise.reject(new TypeError("fetch failed"))) as unknown as typeof fetch
+
 function echoHeaders(headers: Headers): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [name, value] of headers) out[name.toLowerCase()] = value
@@ -558,7 +561,9 @@ describe("proxy", () => {
 
   test("maps upstream failures to 502 and supports custom status/callback", async () => {
     const ctx = testContext()
-    const res = await proxy(ctx, "http://127.0.0.1:1/unreachable")
+    const res = await proxy(ctx, "http://127.0.0.1:1/unreachable", {
+      fetch: refusedFetch,
+    })
     expect(res.status).toBe(502)
     expect(await res.json()).toEqual({
       error: { code: "bad_gateway", message: "Bad Gateway" },
@@ -566,6 +571,7 @@ describe("proxy", () => {
     expect(res.headers.get("cache-control")).toBe("no-store")
 
     const custom = await proxy("http://127.0.0.1:1/", {
+      fetch: refusedFetch,
       errorStatus: 503,
       onError: (error, info) => {
         expect(error).toBeInstanceOf(Error)
@@ -577,12 +583,14 @@ describe("proxy", () => {
     expect(await custom.text()).toBe("custom error")
 
     const asyncCustom = await proxy("http://127.0.0.1:1/", {
+      fetch: refusedFetch,
       onError: async () => new Response("async error", { status: 500 }),
     })
     expect(asyncCustom.status).toBe(500)
     expect(await asyncCustom.text()).toBe("async error")
 
     const fallback = await proxy("http://127.0.0.1:1/", {
+      fetch: refusedFetch,
       errorStatus: 501,
       onError: () => {
         throw new Error("callback failed")
@@ -594,6 +602,7 @@ describe("proxy", () => {
     })
 
     const invalid = await proxy("http://127.0.0.1:1/", {
+      fetch: refusedFetch,
       onError: () => ({}) as unknown as Response,
     })
     expect(invalid.status).toBe(502)
@@ -1128,6 +1137,7 @@ describe("proxyMiddleware", () => {
     const mw = proxyMiddleware({
       target: "http://127.0.0.1:1",
       prefix: "/api",
+      fetch: refusedFetch,
     })
     const fakeReq = (url: string) =>
       ({
@@ -1154,7 +1164,11 @@ describe("proxyMiddleware", () => {
     })
     expect(await queryOnly.response.text()).toBe("next")
 
-    const root = proxyMiddleware({ target: "http://127.0.0.1:1", prefix: "/" })
+    const root = proxyMiddleware({
+      target: "http://127.0.0.1:1",
+      prefix: "/",
+      fetch: refusedFetch,
+    })
     const rootMiss = await runMiddleware(root, {
       req: new Request("http://public.example/anything"),
     })
@@ -1422,11 +1436,13 @@ describe("proxy option validation", () => {
 
   test("fallback responses handle invalid/rejected async callbacks", async () => {
     const invalid = await proxy("http://127.0.0.1:1/", {
+      fetch: refusedFetch,
       onError: async () => ({}) as unknown as Response,
     })
     expect(invalid.status).toBe(502)
 
     const rejected = await proxy("http://127.0.0.1:1/", {
+      fetch: refusedFetch,
       onTimeout: undefined,
       errorStatus: 503,
       onError: async () => {

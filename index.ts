@@ -1069,27 +1069,31 @@ export class App<State = {}> {
     const hasAppFinalizers = appFinalizers !== undefined && appFinalizers.length > 0
     let fetch: RouteHandler
     if (!hasAppFinalizers) {
-      fetch =
-        fetchChain.length === 0
-          ? wrapBareHandler(
-              fetchTerminal,
-              undefined,
-              lifecycle,
-              false,
-              handleError,
-              this.initialState,
-              true,
-            )
-          : wrapMiddlewareHandler(
-              fetchTerminal,
-              fetchChain,
-              handleError,
-              this.initialState,
-              true,
-              undefined,
-              lifecycle,
-              false,
-            )
+      if (fetchChain.length === 0 && fallback === undefined) {
+        fetch = wrapDefaultFallback(routeAllows, lifecycle)
+      } else {
+        fetch =
+          fetchChain.length === 0
+            ? wrapBareHandler(
+                fetchTerminal,
+                undefined,
+                lifecycle,
+                false,
+                handleError,
+                this.initialState,
+                true,
+              )
+            : wrapMiddlewareHandler(
+                fetchTerminal,
+                fetchChain,
+                handleError,
+                this.initialState,
+                true,
+                undefined,
+                lifecycle,
+                false,
+              )
+      }
     } else {
       fetch = wrapRoute(
         compose(
@@ -1214,10 +1218,14 @@ export class App<State = {}> {
     // makeContext() reads params off the request, as Bun's router sets them.
     ;(req as Request & { params?: Record<string, string> }).params =
       match?.params ?? {}
-    const response = await (match
+    const result = match
       ? invokeRouteValue(match.handler, req, match.pattern)
-      : fetch(req))
-    return req.method === "HEAD" ? stripHeadBody(response) : response
+      : fetch(req)
+    if (result instanceof Promise) {
+      const response = await result
+      return req.method === "HEAD" ? stripHeadBody(response) : response
+    }
+    return req.method === "HEAD" ? stripHeadBody(result) : result
   }
 
   private add(methods: Method[], path: string, args: any[]): this {
@@ -1716,6 +1724,38 @@ function finishErrorResult<State>(
     )
   }
   return finishRouteResponse(req, lifecycle, route, epoch, result)
+}
+
+/**
+ * Fast path for the default 404/405 fallback with no middleware, finalizers,
+ * or custom notFound handler: no RequestContext allocation is needed.
+ */
+function wrapDefaultFallback(
+  routeAllows: RouteAllowTable,
+  lifecycle: LifecycleRuntime,
+): RouteHandler {
+  return (req) => {
+    if (lifecycle.rejecting()) return drainResponse()
+    const epoch = lifecycle.beginRequest()
+    let pathname: string
+    const fast = fastPathname(req.url)
+    if (fast !== undefined) {
+      pathname = fast
+    } else {
+      try {
+        pathname = new URL(req.url).pathname
+      } catch {
+        pathname = req.url
+      }
+    }
+    while (pathname.length > 1 && pathname.charCodeAt(1) === 47) {
+      pathname = pathname.slice(1)
+    }
+    const notAllowed = methodNotAllowedForPath(routeAllows, pathname)
+    const response =
+      notAllowed ?? new Response("Not Found", { status: 404 })
+    return finishRouteResponse(req, lifecycle, undefined, epoch, response)
+  }
 }
 
 function handleErrorResult<State>(
