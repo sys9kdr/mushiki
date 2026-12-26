@@ -137,6 +137,36 @@ describe("logger", () => {
     expect(calls).toBe(0)
   })
 
+  test("sample with sampleErrors false draws Math.random once per request", async () => {
+    const entries: LogEntry[] = []
+    const originalRandom = Math.random
+    let calls = 0
+    Math.random = () => {
+      calls++
+      return calls === 1 ? 0.25 : 0.75
+    }
+    try {
+      const app = createApp()
+        .use(
+          logger({
+            sample: 0.5,
+            sampleErrors: false,
+            sink: (entry) => {
+              entries.push(entry)
+            },
+          }),
+        )
+        .get("/x", () => new Response("ok"))
+      const res = await app.request("/x")
+      expect(res.status).toBe(200)
+    } finally {
+      Math.random = originalRandom
+    }
+    expect(calls).toBe(1)
+    expect(entries).toHaveLength(1)
+    expect(entries[0]!.path).toBe("/x")
+  })
+
   test("sampleErrors logs errors even when unsampled", async () => {
     const entries: LogEntry[] = []
     const app = createApp()

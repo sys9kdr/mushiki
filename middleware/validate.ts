@@ -61,6 +61,24 @@ export function getAttachedJsonSchema(value: unknown): JsonSchema | undefined {
 
 export type ValidationSource = "body" | "query" | "params" | "headers" | "cookie"
 
+const SOURCE_STATE_KEYS = {
+  body: "body",
+  query: "body",
+  params: "params",
+  headers: "headers",
+  cookie: "cookies",
+} as const satisfies Record<ValidationSource, string>
+
+const VALIDATION_SOURCES: ReadonlySet<ValidationSource> = new Set<ValidationSource>([
+  "body",
+  "query",
+  "params",
+  "headers",
+  "cookie",
+])
+
+const DANGEROUS_STATE_KEYS = new Set(["__proto__", "constructor", "prototype"])
+
 export type ValidationState<S, K extends PropertyKey = "body"> = {
   [P in K]?: OutputOf<S>
 }
@@ -91,22 +109,20 @@ export type ValidateOptions = {
 }
 
 type DefaultStateKey<Source extends ValidationSource> =
-  Source extends "params"
-    ? "params"
-    : Source extends "headers"
-      ? "headers"
-      : Source extends "cookie"
-        ? "cookies"
-        : "body"
+  (typeof SOURCE_STATE_KEYS)[Source]
 
 type OptionDefaultStateKey<O extends ValidateOptions> = "source" extends keyof O
-  ? DefaultStateKey<Extract<NonNullable<O["source"]>, ValidationSource>>
+  ? [Extract<O["source"], ValidationSource>] extends [never]
+    ? "body"
+    : DefaultStateKey<Extract<O["source"], ValidationSource>> |
+        (undefined extends O["source"] ? "body" : never)
   : "body"
 
 type OptionStateKey<O extends ValidateOptions> = "stateKey" extends keyof O
-  ? [Extract<NonNullable<O["stateKey"]>, string>] extends [never]
+  ? [Extract<O["stateKey"], string>] extends [never]
     ? OptionDefaultStateKey<O>
-    : Extract<NonNullable<O["stateKey"]>, string>
+    : Extract<O["stateKey"], string> |
+        (undefined extends O["stateKey"] ? OptionDefaultStateKey<O> : never)
   : OptionDefaultStateKey<O>
 
 /**
@@ -153,7 +169,7 @@ export function validate(
 
   if (!isStandardSchema(schema)) throw new TypeError("bad validate schema")
   const standard = schema["~standard"]
-  if (!["body", "query", "params", "headers", "cookie"].includes(source)) {
+  if (!VALIDATION_SOURCES.has(source)) {
     throw new TypeError("bad source")
   }
   if (onError !== undefined && typeof onError !== "function") {
@@ -171,14 +187,15 @@ export function validate(
   if (
     typeof stateKey !== "string" ||
     stateKey.length === 0 ||
-    ["__proto__", "constructor", "prototype"].includes(stateKey)
+    DANGEROUS_STATE_KEYS.has(stateKey)
   ) {
     throw new TypeError("bad stateKey")
   }
 
+  const extract = SOURCE_EXTRACTORS[source]
   const middleware = markSingleNext(function validateMiddleware(ctx, next) {
     try {
-      const value = extractSource(source, ctx)
+      const value = extract(ctx)
       const result = standard.validate(value)
       if (result instanceof Promise) {
         return result.then((resolved) =>
@@ -213,25 +230,19 @@ export function validate(
 }
 
 function defaultStateKey(source: ValidationSource): string {
-  return source === "params"
-    ? "params"
-    : source === "headers"
-      ? "headers"
-      : source === "cookie"
-        ? "cookies"
-        : "body"
+  return Object.hasOwn(SOURCE_STATE_KEYS, source)
+    ? SOURCE_STATE_KEYS[source]
+    : "body"
 }
 
-function extractSource(source: ValidationSource, ctx: Context<any>): unknown {
-  return source === "body"
-    ? ctx.state.body
-    : source === "query"
-      ? extractQuery(ctx)
-      : source === "params"
-        ? { ...ctx.params }
-        : source === "headers"
-          ? extractHeaders(ctx)
-          : parseCookies(ctx.req.headers.get("cookie"))
+type SourceExtractor = (ctx: Context<any>) => unknown
+
+const SOURCE_EXTRACTORS: Record<ValidationSource, SourceExtractor> = {
+  body: (ctx) => ctx.state.body,
+  query: (ctx) => extractQuery(ctx),
+  params: (ctx) => ({ ...ctx.params }),
+  headers: (ctx) => extractHeaders(ctx),
+  cookie: (ctx) => parseCookies(ctx.req.headers.get("cookie")),
 }
 
 function finish<State>(
