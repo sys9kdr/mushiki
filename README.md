@@ -42,7 +42,7 @@ import { cors } from "mushiki/cors"
 import { helmet } from "mushiki/helmet"
 ```
 
-Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus helpers such as `accepts` at `mushiki/accepts`, `combine` at `mushiki/combine`, `withHeaders` at `mushiki/headers`, the typed response helpers at `mushiki/response`, and the `definePlugin` helper at `mushiki/plugin`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/openapi-docs`, `mushiki/mcp`, `mushiki/mcp-endpoint`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
+Subpaths are enumerated in `package.json` (`mushiki/<middleware>`, e.g. `cors`, `body`, `logger`, `rate-limit`, `session`, `http-error`, plus helpers such as `accepts` at `mushiki/accepts`, `combine` at `mushiki/combine`, `withHeaders` at `mushiki/headers`, the typed response helpers at `mushiki/response`, the single-file response helper at `mushiki/file`, and the `definePlugin` helper at `mushiki/plugin`), the metadata/API-doc helpers at `mushiki/route-meta`, `mushiki/openapi`, `mushiki/openapi-docs`, `mushiki/mcp`, `mushiki/mcp-endpoint`, and `mushiki/llms`, the type-safe RPC client at `mushiki/client`, the in-memory test client at `mushiki/testing`, the minimal core entry at `mushiki/tiny`, and the server-side JSX runtime at `mushiki/jsx` (with `mushiki/jsx/jsx-runtime` for the automatic JSX transform). Internal helpers are not exported. See [`docs/publishing.md`](docs/publishing.md) for the package and release contract.
 
 ## Minimal bundle: `mushiki/tiny`
 
@@ -785,7 +785,7 @@ app.onError((error, ctx) => {
 
 ## Built-in middleware errors
 
-Built-in middleware failures use the same envelope and preserve their documented status codes and security headers: `authenticate`/`basicAuth`/`apiKey`/`jwt` (`401` with `WWW-Authenticate` where applicable, `403` from `authorize`), `body` (`400` invalid, `413` too large, `415` unsupported encoding), `csrf` (`403`), `rateLimit` (`429` with `Retry-After` and `x-ratelimit-*`), `validate` (`400` with `error.issues`), `validateResponse` (`500` with `error.issues`), `timeout` (`408`), `createOverloadGuard` (`503` with `Retry-After`), `ipRestriction` (`403`), `proxy` (`502`/`504`/`499` and `403`/`404`), and `serveStatic` (`400`/`404`). Each middleware's custom hook (`unauthorized`, `onForbidden`, `onLimit`, `onTimeout`, `onDenied`, `onError`, `notFound`) still overrides the default response. `health()` is a readiness endpoint rather than an error handler and keeps its documented `{ "status": "ok" | "unavailable" }` payload with `503` and `Cache-Control: no-store`; native `staticDir()` routes keep Bun's own `404`, and the app's default unmatched-route fallback remains plain-text `Not Found`.
+Built-in middleware failures use the same envelope and preserve their documented status codes and security headers: `authenticate`/`basicAuth`/`apiKey`/`jwt` (`401` with `WWW-Authenticate` where applicable, `403` from `authorize`), `body` (`400` invalid, `413` too large, `415` unsupported encoding), `csrf` (`403`), `rateLimit` (`429` with `Retry-After` and `x-ratelimit-*`), `validate` (`400` with `error.issues`), `validateResponse` (`500` with `error.issues`), `timeout` (`408`), `createOverloadGuard` (`503` with `Retry-After`), `ipRestriction` (`403`), `proxy` (`502`/`504`/`499` and `403`/`404`), `serveStatic` (`400`/`404`), and `file` (`400`/`404`/`405`/`416`). Each middleware's custom hook (`unauthorized`, `onForbidden`, `onLimit`, `onTimeout`, `onDenied`, `onError`, `notFound`) still overrides the default response. `health()` is a readiness endpoint rather than an error handler and keeps its documented `{ "status": "ok" | "unavailable" }` payload with `503` and `Cache-Control: no-store`; native `staticDir()` routes keep Bun's own `404`, and the app's default unmatched-route fallback remains plain-text `Not Found`.
 
 `HttpError`, `isHttpError`, `errorResponse`, and their types are exported from `mushiki` and `mushiki/http-error`.
 
@@ -808,6 +808,27 @@ app.get("/lines", (ctx) => textStream(ctx, lineGenerator()))
 `json(value, init?)` uses `Response.json` semantics, including serialization and the default `application/json` content type. `text` and `html` default to `text/plain; charset=utf-8` and `text/html; charset=utf-8` only when no `content-type` header is provided. `stream(body, init?)` wraps an existing `ReadableStream<Uint8Array>` without buffering or cloning it (the stream is passed through as-is), accepts `ReadableStream<string>`, and converts `AsyncIterable<string | Uint8Array>` sources to a pull-based `ReadableStream<Uint8Array>` with backpressure; string chunks are encoded as UTF-8. Cancelling the stream or aborting the optional `signal` in `init`/context calls `iterator.return()` and cleans up (already-aborted signals error the body without pulling). `stream(ctx, body, init?)` binds `ctx.signal` and `req.signal` (and `init.signal`) without buffering. `textStream(body, init?)` accepts string streams/async iterables, defaults to `text/plain; charset=utf-8` and `x-content-type-options: nosniff` unless those headers are provided, and supports the same `(ctx, body, init?)` form. All helpers preserve user headers, status, and status text; null-body statuses (`101`, `204`, `205`, `304`) omit the body safely (and `stream`/`textStream` dispose of their source).
 
 Because the helpers return `TypedResponse<T>`, a handler like `() => json({ ok: true })` feeds `{ ok: boolean }` into the app's phantom route map, so `createClient<typeof app>()` and `createTestClient(app)` infer the response body without casting or a separate response schema. Explicit `describe()`/`validate()` response schemas still take precedence.
+
+---
+
+# Single-file responses
+
+`file(input, options?)` (also available as `mushiki/file`, with the `FileInput`, `FileOptions`, and `FileHandler` types exported from both `mushiki` and `mushiki/file`) returns a Mushiki route handler for one file. It serves through `Bun.file()`/`BunFile.slice()` and never buffers, clones, or tee-s the body. The handler returns a `TypedResponse<Blob>` (`Promise<TypedResponse<Blob>>`), so the route map and RPC client infer a `Blob` response body.
+
+```ts
+import { createApp, file } from "mushiki"
+
+const app = createApp()
+  .get("/report", file("report.pdf", { root: "./files", download: true }))
+  .get("/preview", file("logo.png", { root: "./files", inline: "logo.png" }))
+  .get("/generated", file(Bun.file("./generated/export.csv")))
+```
+
+`input` is either a path string or a `BunFile`. String path inputs require `root` for strict containment (relative paths resolve against the canonical `root`); pass `trusted: true` only for constant, developer-controlled paths that should bypass containment. `BunFile` inputs are caller-resolved handles and are treated as trusted; `root` applies to path strings. For path inputs, absolute paths, `.`/`..`/empty segments, backslashes, and NUL bytes return `400`, while missing files, directories, and symlinks resolving outside `root` return `404` without leaking filesystem paths (symlinks inside `root` work, and symlink targets are re-checked on every request). Invalid input/options/root values and setting both `download` and `inline` throw `TypeError` at construction.
+
+Responses include `Content-Type` (Bun's MIME guess or `application/octet-stream`, overridable with `contentType`), `Content-Length`, `Accept-Ranges: bytes`, `Last-Modified`, and `Cache-Control` (`cacheControl` string or `maxAge`/`immutable`, defaulting to `public, max-age=0, must-revalidate`). ETags are enabled by default (`etag: false` disables them) and matching `If-None-Match` requests receive `304` with the entity headers and no body. Single `Range` requests receive `206` slices via `BunFile.slice()`; unsatisfiable ranges receive `416` with `Content-Range: bytes */<size>`, and malformed ranges are ignored (`200`). `HEAD` returns the same headers with no body. `headers` adds or overrides response headers after defaults.
+
+`download` and `inline` accept `true` (use the file's basename) or a filename string and emit a safe `Content-Disposition` header with both an ASCII `filename="..."` fallback and an RFC 5987 `filename*=UTF-8''...` value; `filename` sets a name and implies `inline` when neither disposition option is set. Setting both `download` and `inline` throws `TypeError`. CR/LF, control characters, and path separators in names are sanitized before header emission. Methods other than `GET`/`HEAD` return `405` with `Allow: GET, HEAD`; unexpected stat failures propagate to `onError` rather than returning a partial `200`.
 
 ---
 
@@ -1299,6 +1320,7 @@ More policies ship alongside:
 | `sse()`        | route handler for Server-Sent Events: framing, heartbeat, disconnect cleanup |
 | `serveStatic()` | static files over `Bun.file()` with ETag, Range, and root containment |
 | `staticDir()` | Bun-native directory route value (`{ dir, statCache? }`) for zero-JS static serving |
+| `file()` | zero-copy single-file handler with Range, ETag, `Content-Disposition`, and root containment |
 | `createOverloadGuard()` | concurrency limit + bounded FIFO queue + `503` shedding + `stats()` |
 | `proxy()` / `proxyMiddleware()` | streaming reverse proxy with hop-by-hop stripping, allowlist, timeout/abort, and forwarded headers |
 

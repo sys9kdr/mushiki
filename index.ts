@@ -4823,6 +4823,8 @@ export { serveStatic } from "./middleware/static.ts"
 export type { ServeStaticHandler, ServeStaticOptions } from "./middleware/static.ts"
 export { staticDir } from "./middleware/static-dir.ts"
 export type { StaticDirOptions } from "./middleware/static-dir.ts"
+export { file } from "./middleware/file.ts"
+export type { FileHandler, FileInput, FileOptions } from "./middleware/file.ts"
 export { createOverloadGuard } from "./middleware/overload.ts"
 export type {
   OverloadGuard,
