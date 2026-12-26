@@ -40,6 +40,7 @@ import {
   cors,
   createApp,
   csrf,
+  derive,
   etag,
   helmet,
   ipRestriction,
@@ -50,9 +51,12 @@ import {
   session,
   setCookie,
   setMetric,
+  validate,
+  validateResponse,
   withHeaders,
   type RouteHandler,
   type ServeConfig,
+  type StandardSchemaV1,
 } from "../index.ts"
 
 const ROOT = decodeURIComponent(new URL("..", import.meta.url).pathname).replace(/\/$/, "")
@@ -723,6 +727,87 @@ const SCENARIOS: Scenario[] = [
         dispatch: dispatchFor(app),
         makeRequest: () =>
           req("/mutate", { method: "POST", headers: { "x-csrf-token": token } }),
+      }
+    },
+  },
+  {
+    id: "middleware-validate-query",
+    name: "Query validation middleware overhead",
+    expectStatus: 200,
+    setup: async () => {
+      const schema: StandardSchemaV1<unknown, { q: string }> = {
+        "~standard": {
+          version: 1,
+          vendor: "bench",
+          validate: (value) => {
+            const record = value as { q?: unknown } | null
+            if (record !== null && typeof record === "object" && typeof record.q === "string") {
+              return { value: { q: record.q } }
+            }
+            return { issues: [{ message: "Invalid q", path: ["q"] }] }
+          },
+        },
+      }
+      const app = createApp<{ query?: { q: string } }>()
+        .use(validate(schema, { source: "query", stateKey: "query" }))
+        .get("/search", ({ state }) => new Response(state.query?.q ?? ""))
+      return {
+        dispatch: dispatchFor(app),
+        makeRequest: () => req("/search?q=bench"),
+        verify: async (dispatch) => {
+          const res = await dispatch(req("/search?q=bench"))
+          assert((await res.text()) === "bench", "validated query reaches handler")
+        },
+      }
+    },
+  },
+  {
+    id: "middleware-derive-state",
+    name: "Derive state middleware overhead",
+    expectStatus: 200,
+    setup: async () => {
+      const app = createApp<{ user?: string }>()
+        .use(derive(({ req }) => ({ user: req.headers.get("x-user") ?? "anonymous" })))
+        .get("/me", ({ state }) => new Response(state.user ?? ""))
+      return {
+        dispatch: dispatchFor(app),
+        makeRequest: () => req("/me", { headers: { "x-user": "bench" } }),
+        verify: async (dispatch) => {
+          const res = await dispatch(req("/me", { headers: { "x-user": "bench" } }))
+          assert((await res.text()) === "bench", "derived state reaches handler")
+        },
+      }
+    },
+  },
+  {
+    id: "middleware-validate-response-json",
+    name: "Response validation middleware overhead",
+    expectStatus: 200,
+    setup: async () => {
+      const schema: StandardSchemaV1<unknown, { ok: boolean }> = {
+        "~standard": {
+          version: 1,
+          vendor: "bench",
+          validate: (value) => {
+            const record = value as { ok?: unknown } | null
+            if (record !== null && typeof record === "object" && typeof record.ok === "boolean") {
+              return { value: { ok: record.ok } }
+            }
+            return { issues: [{ message: "Invalid ok", path: ["ok"] }] }
+          },
+        },
+      }
+      const app = createApp()
+        .use(validateResponse(schema))
+        .get("/validated", () => Response.json({ ok: true }))
+      return {
+        dispatch: dispatchFor(app),
+        makeRequest: () => req("/validated"),
+        verify: async (dispatch) => {
+          const res = await dispatch(req("/validated"))
+          const body = (await res.json()) as { ok?: boolean }
+          assert(body.ok === true, "validated response body is preserved")
+        },
       }
     },
   },

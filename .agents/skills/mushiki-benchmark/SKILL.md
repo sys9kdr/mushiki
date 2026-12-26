@@ -19,6 +19,7 @@ bun run bench:handler         # raw Response.json vs compiled Mushiki route hand
 bun run bench:throughput      # loopback HTTP raw Bun.serve vs Mushiki
 bun run bench:compare         # in-process + HTTP vs raw/Hono/Elysia
 bun run bench:compare -- --gate --rounds 1
+bun run bench:compare -- --gate-frameworks --rounds 1
 bun run bench:static-dir      # Bun native { dir } vs serveStatic vs raw Bun.file
 bun run bench/profile.ts [mode]
 ```
@@ -47,6 +48,9 @@ package has zero runtime dependencies.
   middleware or finalizer applies.
 - Check both `bun run bench` (baseline regressions) and
   `bun run bench:compare -- --gate` (relative budgets vs raw/Hono/Elysia).
+  `--gate-frameworks` adds a real-HTTP primary gate against the fastest of
+  Hono/Elysia plus separately bounded in-process direct/routed diagnostics;
+  see `bench/compare.ts` and the README benchmark section for the contract.
 - If a benchmark finds a real regression, fix the source (e.g. avoid double
   header application, cache immutable default envelopes, add a single-handler
   fast path) and add a regression test; do not hide it by refreshing the
