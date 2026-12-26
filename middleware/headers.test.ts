@@ -191,6 +191,61 @@ describe("withHeaders", () => {
     expect(() => validateHeaderPatch({ "bad header": "1" })).toThrow(TypeError)
   })
 
+  test("single-header fast path validates without allocating a Headers instance", () => {
+    const OriginalHeaders = globalThis.Headers
+    let allocations = 0
+    class CountingHeaders extends OriginalHeaders {
+      constructor(init?: ConstructorParameters<typeof Headers>[0]) {
+        super(init)
+        allocations++
+      }
+    }
+    ;(globalThis as any).Headers = CountingHeaders
+    try {
+      const res = new Response("ok", { headers: { "x-old": "1" } })
+      const out = withHeaders(res, { "x-new": "2" })
+      expect(out).toBe(res)
+      expect(out.headers.get("x-new")).toBe("2")
+      expect(allocations).toBe(0)
+    } finally {
+      ;(globalThis as any).Headers = OriginalHeaders
+    }
+  })
+
+  test("validates header names and values like Headers without mutating on error", () => {
+    const res = new Response("ok", { headers: { "x-keep": "1" } })
+    for (const patch of [
+      { "": "v" },
+      { "bad header": "v" },
+      { "x-a": "a\rb" },
+      { "x-a": "a\nb" },
+      { "x-a": "a\0b" },
+      { "x-a": "a\uD800b" },
+    ]) {
+      expect(() => withHeaders(res, patch as any)).toThrow(TypeError)
+    }
+    expect(res.headers.get("x-keep")).toBe("1")
+    expect(res.headers.has("x-a")).toBe(false)
+
+    expect(() => withHeaders(res, { "x-trimmed": " \r\nvalue\r\n " })).not.toThrow()
+    expect(res.headers.get("x-trimmed")).toBe("value")
+    expect(() => withHeaders(res, { "x-empty": "\r\n" })).not.toThrow()
+    expect(res.headers.get("x-empty")).toBe("")
+  })
+
+  test("immutable single-header Set-Cookie fast path preserves and appends cookies", () => {
+    const { response } = immutableResponse({
+      headers: [
+        ["x-keep", "1"],
+        ["set-cookie", "a=1; Path=/"],
+      ],
+    })
+    const out = withHeaders(response, { "set-cookie": "b=2; Path=/" })
+    expect(out).not.toBe(response)
+    expect(out.headers.get("x-keep")).toBe("1")
+    expect(out.headers.getSetCookie()).toEqual(["a=1; Path=/", "b=2; Path=/"])
+  })
+
   test("case-insensitive delete overrides an earlier patch entry and preserves error responses", () => {
     const res = new Response("ok", { headers: { "X-A": "1" } })
     withHeaders(res, { "X-A": "1", "x-a": null })

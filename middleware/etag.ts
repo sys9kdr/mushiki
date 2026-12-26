@@ -127,6 +127,7 @@ function applyEtag(
     if (ifNoneMatch === null || !matchesIfNoneMatch(ifNoneMatch, existing)) {
       return res
     }
+    discardBody(res)
     return new Response(null, {
       status: 304,
       headers: notModifiedHeaders(headers, existing, retained),
@@ -150,17 +151,9 @@ function applyEtag(
     )
   }
 
-  if (knownLength !== undefined) {
-    const bytes = readBytes(res)
-    if (bytes instanceof Promise) {
-      return bytes.then((value) =>
-        finishBytes(ctx, res, value, maxSize, weak, generateDigest, retained),
-      )
-    }
-    return finishBytes(ctx, res, bytes, maxSize, weak, generateDigest, retained)
-  }
-
-  const collected = collectBody(res, maxSize)
+  // A known Content-Length may be a lie; always read through the bounded
+  // collector so an oversized body is passed through instead of buffered.
+  const collected = collectBody(res, maxSize, knownLength !== undefined)
   if (collected instanceof Promise) {
     return collected.then((result) =>
       finishCollected(ctx, res, result, weak, generateDigest, retained),
@@ -169,31 +162,15 @@ function applyEtag(
   return finishCollected(ctx, res, collected, weak, generateDigest, retained)
 }
 
-function readBytes(res: Response): Uint8Array | Promise<Uint8Array> {
-  const promise = res.bytes()
-  const peeked = Bun.peek(promise) as Uint8Array | Promise<Uint8Array>
-  return peeked instanceof Promise ? promise : peeked
-}
-
-function finishBytes(
-  ctx: Context<any>,
-  res: Response,
-  bytes: Uint8Array,
-  maxSize: number,
-  weak: boolean,
-  generateDigest: EtagDigest,
-  retained: readonly string[],
-): Response | Promise<Response> {
-  if (bytes.byteLength > maxSize) {
-    // A lying Content-Length cannot smuggle an over-budget body into the
-    // digest path; return the bytes untouched without an ETag.
-    return new Response(bytes, {
-      status: res.status,
-      statusText: res.statusText,
-      headers: new Headers(res.headers),
-    })
+function discardBody(res: Response): void {
+  const body = res.body
+  if (body === null) return
+  try {
+    const result = body.cancel()
+    if (result instanceof Promise) result.catch(() => {})
+  } catch {
+    // Body already locked/consumed or cancelled.
   }
-  return finalizeGenerated(ctx, res, bytes, true, weak, generateDigest, retained)
 }
 
 type Collected =
@@ -344,7 +321,11 @@ type BodyReader = {
   cancel(reason?: unknown): Promise<void>
 }
 
-function collectBody(res: Response, maxSize: number): Collected | Promise<Collected> {
+function collectBody(
+  res: Response,
+  maxSize: number,
+  waitForFirst = false,
+): Collected | Promise<Collected> {
   const reader = res.body!.getReader() as unknown as BodyReader
   const chunks: Uint8Array[] = []
   let total = 0
@@ -364,7 +345,7 @@ function collectBody(res: Response, maxSize: number): Collected | Promise<Collec
       throw error
     }
     if (peeked instanceof Promise) {
-      if (chunks.length === 0) {
+      if (chunks.length === 0 && !waitForFirst) {
         // No body bytes are immediately available: treat it as streaming
         // and pass the stream through without waiting or buffering it.
         const pending = peeked.then(

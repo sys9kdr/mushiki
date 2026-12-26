@@ -21,6 +21,8 @@ export type MetricsOptions = {
   prefix?: string
   /** Bucket label for requests with no matched route pattern. Default `unmatched`. */
   unmatchedLabel?: string
+  /** Maximum distinct method/route/status series before overflow. Default 1000. */
+  maxEntries?: number
 }
 
 type Entry = {
@@ -47,6 +49,29 @@ export type Metrics = MetricsSink &
   }
 
 const PREFIX_RE = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/
+const DEFAULT_MAX_ENTRIES = 1000
+const OTHER_METHOD = "OTHER"
+const OVERFLOW_ROUTE = "overflow"
+const KNOWN_METHODS = new Set([
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+  "CONNECT",
+  "TRACE",
+])
+
+function normalizeMethod(value: unknown): string {
+  const method = String(value).toUpperCase()
+  return KNOWN_METHODS.has(method) ? method : OTHER_METHOD
+}
+
+function normalizeStatus(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : 0
+}
 
 function escapeLabel(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/"/g, '\\"')
@@ -74,25 +99,46 @@ export function createMetrics(options: MetricsOptions = {}): Metrics {
   if (typeof unmatchedLabel !== "string" || unmatchedLabel.length === 0) {
     throw new TypeError("metrics unmatchedLabel must be a non-empty string")
   }
+  const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES
+  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+    throw new TypeError("metrics maxEntries must be a positive integer")
+  }
+
+  const normalizeRoute = (value: unknown): string =>
+    typeof value === "string" && value.length > 0 ? value : unmatchedLabel
 
   const entries = new Map<string, Entry>()
+  let overflow: Entry | undefined
 
   const entryFor = (method: string, route: string, status: number): Entry => {
     const key = `${method}\u0000${route}\u0000${status}`
     let entry = entries.get(key)
-    if (!entry) {
-      entry = { method, route, status, count: 0, durationSum: 0, durationCount: 0 }
-      entries.set(key, entry)
+    if (entry) return entry
+    if (entries.size >= maxEntries) {
+      if (!overflow) {
+        overflow = {
+          method: OTHER_METHOD,
+          route: OVERFLOW_ROUTE,
+          status: 0,
+          count: 0,
+          durationSum: 0,
+          durationCount: 0,
+        }
+      }
+      return overflow
     }
+    entry = { method, route, status, count: 0, durationSum: 0, durationCount: 0 }
+    entries.set(key, entry)
     return entry
   }
 
   const record = (event: MetricsEvent): void => {
-    const route =
-      typeof event.route === "string" && event.route.length > 0
-        ? event.route
-        : unmatchedLabel
-    const entry = entryFor(String(event.method), route, event.status)
+    const route = normalizeRoute(event.route)
+    const entry = entryFor(
+      normalizeMethod(event.method),
+      route,
+      normalizeStatus(event.status),
+    )
     entry.count += 1
     if (typeof event.durationMs === "number" && Number.isFinite(event.durationMs)) {
       entry.durationSum += Math.max(0, event.durationMs) / 1000
@@ -107,8 +153,11 @@ export function createMetrics(options: MetricsOptions = {}): Metrics {
 
     if (hasScope) {
       onFinalize(ctx, (finalCtx, response) => {
-        const route = finalCtx.route ?? unmatchedLabel
-        entry = entryFor(finalCtx.req.method, route, response.status)
+        entry = entryFor(
+          normalizeMethod(finalCtx.req.method),
+          normalizeRoute(finalCtx.route),
+          normalizeStatus(response.status),
+        )
         entry.count += 1
       })
       onFinish(ctx, () => {
@@ -120,8 +169,11 @@ export function createMetrics(options: MetricsOptions = {}): Metrics {
 
     const recordDirect = (response: Response): Response => {
       if (!entry) {
-        const route = ctx.route ?? unmatchedLabel
-        entry = entryFor(ctx.req.method, route, response.status)
+        entry = entryFor(
+          normalizeMethod(ctx.req.method),
+          normalizeRoute(ctx.route),
+          normalizeStatus(response.status),
+        )
         entry.count += 1
         entry.durationSum += Math.max(0, performance.now() - start) / 1000
         entry.durationCount += 1
@@ -134,8 +186,7 @@ export function createMetrics(options: MetricsOptions = {}): Metrics {
       out = next(ctx)
     } catch (error) {
       if (!hasScope) {
-        const route = ctx.route ?? unmatchedLabel
-        const failure = entryFor(ctx.req.method, route, 500)
+        const failure = entryFor(normalizeMethod(ctx.req.method), normalizeRoute(ctx.route), 500)
         failure.count += 1
         failure.durationSum += Math.max(0, performance.now() - start) / 1000
         failure.durationCount += 1
@@ -155,7 +206,9 @@ export function createMetrics(options: MetricsOptions = {}): Metrics {
     const durationName = `${prefix}_request_duration_seconds`
     lines.push(`# HELP ${counterName} Total HTTP requests by method, route pattern, and final status.`)
     lines.push(`# TYPE ${counterName} counter`)
-    const sorted = [...entries.values()].sort((a, b) => {
+    const sorted = [...entries.values()]
+    if (overflow) sorted.push(overflow)
+    sorted.sort((a, b) => {
       if (a.method !== b.method) return a.method < b.method ? -1 : 1
       if (a.route !== b.route) return a.route < b.route ? -1 : 1
       return a.status - b.status
@@ -201,6 +254,7 @@ export function createMetrics(options: MetricsOptions = {}): Metrics {
   callable.text = render
   callable.reset = () => {
     entries.clear()
+    overflow = undefined
   }
   callable.middleware = middlewareProxy
   callable.handler = handler

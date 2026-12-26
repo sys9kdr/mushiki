@@ -24,6 +24,30 @@ export type ParsedTraceparent = {
 
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const NON_PRINTABLE_ASCII = /[^\x21-\x7e]/
+function validateObserveHeader(name: unknown, option: "header" | "traceHeader"): void {
+  if (typeof name !== "string" || !HEADER_NAME.test(name)) {
+    throw new TypeError(
+      `observe ${option} is not a valid header name: ${JSON.stringify(name)}`,
+    )
+  }
+  const lower = name.toLowerCase()
+  // Reflecting one of these request headers into the response (and state/logs)
+  // would leak credentials or let a client set framing/security headers.
+  if (
+    lower === "authorization" ||
+    lower === "cookie" ||
+    lower === "set-cookie" ||
+    lower === "content-length" ||
+    lower === "transfer-encoding" ||
+    lower === "connection" ||
+    lower === "host" ||
+    lower === "location" ||
+    lower === "content-security-policy" ||
+    lower.startsWith("access-control-")
+  ) {
+    throw new TypeError(`observe ${option} must not be ${JSON.stringify(name)}`)
+  }
+}
 const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/
 const ZERO_TRACE_ID = "0".repeat(32)
 const ZERO_PARENT_ID = "0".repeat(16)
@@ -48,7 +72,11 @@ function sanitizeRequestId(raw: string | null): string {
 export function ensureRequestId<State>(ctx: Context<State>, header = "x-request-id"): string {
   const state = ctx.state as Record<string, unknown>
   const existing = state.requestId
-  if (typeof existing === "string" && existing.length > 0) return existing
+  if (typeof existing === "string" && existing.length > 0) {
+    const id = sanitizeRequestId(existing)
+    if (id !== existing) state.requestId = id
+    return id
+  }
   const id = sanitizeRequestId(ctx.req.headers.get(header))
   state.requestId = id
   return id
@@ -124,14 +152,8 @@ export function observe(options: ObserveOptions = {}): Middleware<ObserveState> 
     traceHeader = "traceparent",
     responseHeaders = true,
   } = options
-  if (typeof header !== "string" || !HEADER_NAME.test(header)) {
-    throw new TypeError(`observe header is not a valid header name: ${JSON.stringify(header)}`)
-  }
-  if (typeof traceHeader !== "string" || !HEADER_NAME.test(traceHeader)) {
-    throw new TypeError(
-      `observe traceHeader is not a valid header name: ${JSON.stringify(traceHeader)}`,
-    )
-  }
+  validateObserveHeader(header, "header")
+  validateObserveHeader(traceHeader, "traceHeader")
 
   if (!responseHeaders) {
     return markSingleNext((ctx, next) => {

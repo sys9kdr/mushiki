@@ -99,6 +99,66 @@ describe("observe", () => {
     expect(() => observe({ traceHeader: "bad:header" })).toThrow(TypeError)
   })
 
+  test("rejects forbidden request-id and trace headers case-insensitively", () => {
+    const forbidden = [
+      "Authorization",
+      "COOKIE",
+      "Set-Cookie",
+      "Content-Length",
+      "Transfer-Encoding",
+      "Connection",
+      "Host",
+      "Location",
+      "Content-Security-Policy",
+      "Access-Control-Allow-Origin",
+      "access-control-foo",
+    ]
+    for (const name of forbidden) {
+      expect(() => observe({ header: name })).toThrow(TypeError)
+      expect(() => observe({ traceHeader: name })).toThrow(TypeError)
+    }
+    expect(() => observe({ header: "x-correlation-id", traceHeader: "x-trace" })).not.toThrow()
+  })
+
+  test("sanitizes pre-set state.requestId and trims valid ids consistently", () => {
+    const makeCtx = (requestId: string, incoming?: string) =>
+      ({
+        req: new Request("http://x/", {
+          headers: incoming === undefined ? undefined : { "x-request-id": incoming },
+        }),
+        params: {},
+        state: { requestId },
+      }) as any
+
+    const trimmed = makeCtx("  trim-me  ")
+    expect(ensureRequestId(trimmed)).toBe("trim-me")
+    expect(trimmed.state.requestId).toBe("trim-me")
+
+    const reused = makeCtx("existing")
+    expect(ensureRequestId(reused)).toBe("existing")
+
+    for (const raw of ["bad\nid", "bad\tid", "with space", "a".repeat(257)]) {
+      const ctx = makeCtx(raw)
+      const id = ensureRequestId(ctx)
+      expect(id).toMatch(UUID_RE)
+      expect(id).not.toBe(raw)
+      expect(ctx.state.requestId).toBe(id)
+    }
+
+    const empty = makeCtx("", "incoming-ok")
+    expect(ensureRequestId(empty)).toBe("incoming-ok")
+    expect(empty.state.requestId).toBe("incoming-ok")
+
+    const app = createApp({ initialState: { requestId: "bad\nid" } })
+      .use(observe())
+      .get("/", ({ state }) => new Response(state.requestId))
+    return app.request("/").then(async (res) => {
+      const id = await res.text()
+      expect(id).toMatch(UUID_RE)
+      expect(res.headers.get("x-request-id")).toBe(id)
+    })
+  })
+
   test("observe handles async downstream, disabled headers, and out-of-range responses", async () => {
     const app = createApp()
       .use(observe({ responseHeaders: false }))
@@ -268,6 +328,50 @@ describe("metrics", () => {
     expect(lines[0]).toContain('status="200"')
     expect(metrics.text()).toBe(text)
     expect(metrics.endpoint()).toBe(metrics.handler)
+  })
+
+  test("normalizes unknown methods and caps cardinality with an overflow bucket", () => {
+    expect(() => createMetrics({ maxEntries: 0 })).toThrow(TypeError)
+    expect(() => createMetrics({ maxEntries: 1.5 })).toThrow(TypeError)
+    expect(() => createMetrics({ maxEntries: Number.NaN })).toThrow(TypeError)
+
+    const metrics = createMetrics({ maxEntries: 2 })
+    metrics.record({ method: "get", route: "/a", status: 200 })
+    metrics.record({ method: "PROPFIND", route: "/b", status: 200 })
+    metrics.record({ method: "BREW", route: "/c", status: 200 })
+    metrics.record({ method: "BREW", route: "/d", status: 201, durationMs: 5 })
+    metrics.record({ method: "GET", route: "/bad-status", status: Number.NaN })
+    const text = metrics.render()
+    expect(text).toContain('method="GET",route="/a",status="200"} 1')
+    expect(text).toContain('method="OTHER",route="/b",status="200"} 1')
+    expect(text).not.toContain("PROPFIND")
+    expect(text).not.toContain("BREW")
+    expect(text).toContain('method="OTHER",route="overflow",status="0"} 3')
+    expect(text).toContain('status="0"} 1')
+    expect(text).toContain(
+      'mushiki_http_request_duration_seconds_count{method="OTHER",route="overflow",status="0"} 1',
+    )
+    const counterLines = text
+      .split("\n")
+      .filter((line) => line.startsWith("mushiki_http_requests_total{"))
+    expect(counterLines.length).toBeLessThanOrEqual(3)
+    metrics.reset()
+    expect(metrics.render()).not.toContain("overflow")
+  })
+
+  test("default cardinality cap keeps rendered series bounded and counts preserved", () => {
+    const metrics = createMetrics()
+    for (let i = 0; i < 1500; i++) {
+      metrics.record({ method: "GET", route: `/r/${i}`, status: 200 })
+    }
+    const lines = metrics
+      .render()
+      .split("\n")
+      .filter((line) => line.startsWith("mushiki_http_requests_total{"))
+    expect(lines.length).toBeLessThanOrEqual(1001)
+    expect(lines.some((line) => line.includes('route="overflow"'))).toBe(true)
+    const total = lines.reduce((sum, line) => sum + Number(line.slice(line.lastIndexOf(" ") + 1)), 0)
+    expect(total).toBe(1500)
   })
 
   test("metrics middleware works directly without a core request scope", async () => {
