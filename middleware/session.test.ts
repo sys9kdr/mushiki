@@ -146,6 +146,34 @@ describe("session", () => {
     expect(await (read as Response).text()).toBe("none")
   })
 
+  test("rebuilds immutable downstream responses when issuing a session cookie", async () => {
+    const mw = session<Data>({ secret: SECRET, cookie: { secure: false } })
+    const response = mw(makeCtx(), (ctx) => {
+      ctx!.state.session!.data.userId = "u1"
+      const res = new Response("ok", { status: 201 })
+      const real = res.headers
+      Object.defineProperty(res, "headers", {
+        value: {
+          append() {
+            throw new TypeError("immutable headers")
+          },
+          set() {
+            throw new TypeError("immutable headers")
+          },
+          get: (name: string) => real.get(name),
+          has: (name: string) => real.has(name),
+          [Symbol.iterator]: () => real[Symbol.iterator](),
+        },
+      })
+      return res
+    })
+    expect(response).toBeInstanceOf(Response)
+    const out = response as Response
+    expect(out.status).toBe(201)
+    expect(await out.text()).toBe("ok")
+    expect(out.headers.getSetCookie()[0]).toContain("sid=")
+  })
+
   test("works together with csrf for cookie-authenticated POSTs", async () => {
     const app = createApp<SessionState<Data>>()
       .use(session<Data>({ secret: SECRET, cookie: { secure: false } }))

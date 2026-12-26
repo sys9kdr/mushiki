@@ -258,7 +258,6 @@ function streamImpl(
   ctx: StreamContext | undefined,
   body: StreamSource,
   init: StreamInit | undefined,
-  encodeStream = false,
 ): TypedResponse<ReadableStream<Uint8Array>> {
   const status = statusOf(init)
   if (NULL_BODY_STATUSES.has(status)) {
@@ -269,7 +268,7 @@ function streamImpl(
   }
   const signal = streamSignal(ctx, init)
   let streamBody: ReadableStream<Uint8Array>
-  if (body instanceof ReadableStream && !encodeStream) {
+  if (body instanceof ReadableStream) {
     if (signal?.aborted) {
       disposeStreamSource(body, signal.reason)
       streamBody = errorStream(abortReason(signal))
@@ -284,8 +283,27 @@ function streamImpl(
       streamBody = body as unknown as ReadableStream<Uint8Array>
     }
   } else {
-    streamBody = iterableToStream(body as AsyncIterable<StreamChunk>, signal)
+    streamBody = iterableToStream(body, signal)
   }
+  return new Response(streamBody, init) as TypedResponse<
+    ReadableStream<Uint8Array>
+  >
+}
+
+function encodedStreamImpl(
+  ctx: StreamContext | undefined,
+  body: StreamSource,
+  init: StreamInit | undefined,
+): TypedResponse<ReadableStream<Uint8Array>> {
+  const status = statusOf(init)
+  if (NULL_BODY_STATUSES.has(status)) {
+    disposeStreamSource(body)
+    return new Response(null, { ...init, status }) as TypedResponse<
+      ReadableStream<Uint8Array>
+    >
+  }
+  const signal = streamSignal(ctx, init)
+  const streamBody = iterableToStream(body as AsyncIterable<StreamChunk>, signal)
   return new Response(streamBody, init) as TypedResponse<
     ReadableStream<Uint8Array>
   >
@@ -368,5 +386,5 @@ export function textStream(
   if (!headers.has("x-content-type-options")) {
     headers.set("x-content-type-options", "nosniff")
   }
-  return streamImpl(ctx, body, { ...init, headers }, true)
+  return encodedStreamImpl(ctx, body, { ...init, headers })
 }

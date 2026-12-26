@@ -118,6 +118,27 @@ describe("observe", () => {
     expect(err.status).toBe(0)
   })
 
+  test("responseHeaders false still populates state and leaves responses untouched", async () => {
+    const valid = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    let stateId = ""
+    let stateTrace = ""
+    const app = createApp()
+      .use(observe({ responseHeaders: false }))
+      .get("/", (ctx) => {
+        stateId = ctx.state.requestId
+        stateTrace = ctx.state.trace
+        return new Response("ok")
+      })
+    const res = await app.request("/", {
+      headers: { "x-request-id": "corr-disabled", traceparent: valid },
+    })
+    expect(await res.text()).toBe("ok")
+    expect(stateId).toBe("corr-disabled")
+    expect(stateTrace).toBe(valid)
+    expect(res.headers.get("x-request-id")).toBeNull()
+    expect(res.headers.get("traceparent")).toBeNull()
+  })
+
   test("replaces immutable response headers when adding trace headers", async () => {
     const app = createApp()
       .use(observe())

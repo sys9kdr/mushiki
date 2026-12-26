@@ -123,6 +123,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
   }
 
   const root = canonicalRoot(options.root)
+  const rootPrefix = root === "/" ? "" : root
   const useEtag = options.etag ?? true
   const maxAge = options.maxAge
   const immutable = options.immutable ?? false
@@ -158,114 +159,141 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     cache.set(candidate, meta)
   }
 
-  const cacheControlFor = (relativePath: string): string =>
+  const cacheControlFor: (relativePath: string) => string =
     typeof cacheControlOption === "function"
-      ? cacheControlOption(relativePath)
-      : resolveCacheControl(cacheControlOption, maxAge, immutable)
+      ? cacheControlOption
+      : (() => {
+          const value = resolveCacheControl(cacheControlOption, maxAge, immutable)
+          return () => value
+        })()
 
-  const notFoundResponse = (): Response => {
-    if (notFoundOption) {
-      const response = notFoundOption()
-      if (!(response instanceof Response)) {
-        throw new TypeError("serveStatic notFound must return a Response")
+  const notFoundResponse: () => Response = notFoundOption
+    ? () => {
+        const response = notFoundOption()
+        if (!(response instanceof Response)) {
+          throw new TypeError("serveStatic notFound must return a Response")
+        }
+        return response
       }
-      return response
-    }
-    return errorResponse(404, "Not Found")
-  }
+    : () => errorResponse(404, "Not Found")
 
   const badRequest = (): Response => errorResponse(400, "Bad Request")
 
-  const miss = (ctx: Context<any>, next: Next<any> | undefined): Response | Promise<Response> => {
-    if (next && fallthrough) return next(ctx)
-    return notFoundResponse()
-  }
+  const passOrNotFound = (
+    ctx: Context<any>,
+    next: Next<any> | undefined,
+  ): Response | Promise<Response> => (next ? next(ctx) : notFoundResponse())
+
+  const miss: (
+    ctx: Context<any>,
+    next: Next<any> | undefined,
+  ) => Response | Promise<Response> = fallthrough
+    ? passOrNotFound
+    : () => notFoundResponse()
 
   const dynamicCacheControl = typeof cacheControlOption === "function"
   const dynamicExtraHeaders = typeof headersOption === "function"
-  const staticExtraHeaders = dynamicExtraHeaders ? null : headersOption
+  const hasStaticResolvers = !dynamicCacheControl && !dynamicExtraHeaders
 
-  const applyExtraHeaders = (headers: Headers, relativePath: string): void => {
-    const extra = dynamicExtraHeaders
-      ? (headersOption as (path: string) => Record<string, string> | undefined)(relativePath)
-      : staticExtraHeaders
-    if (extra) {
-      for (const [name, value] of Object.entries(extra)) headers.set(name, value)
-    }
-  }
+  const applyExtraHeaders: (headers: Headers, relativePath: string) => void = dynamicExtraHeaders
+    ? (headers, relativePath) => {
+        const extra = (headersOption as (path: string) => Record<string, string> | undefined)(
+          relativePath,
+        )
+        if (extra) {
+          for (const [name, value] of Object.entries(extra)) headers.set(name, value)
+        }
+      }
+    : headersOption === undefined
+      ? () => {}
+      : (() => {
+          const entries = Object.entries(headersOption as Record<string, string>)
+          return (headers: Headers) => {
+            for (const [name, value] of entries) headers.set(name, value)
+          }
+        })()
 
-  // Returns the full header set. With static resolvers this is a shared,
-  // prebuilt Headers instance that must not be mutated (Response copies it);
-  // with function resolvers a fresh instance is built for each request.
-  const fullHeaders = (meta: StaticMeta, relativePath: string): Headers => {
-    if (meta.headers !== null) return meta.headers
-    const headers = new Headers(meta.baseHeaders!)
-    headers.set("cache-control", cacheControlFor(relativePath))
-    applyExtraHeaders(headers, relativePath)
-    return headers
-  }
-
-  const prepare = (
+  // With static resolvers meta.headers is a shared, prebuilt Headers instance
+  // that must not be mutated (Response copies it); with function resolvers a
+  // fresh instance is built for each request.
+  const prepare: (
     ctx: Context<any>,
-    _method: string,
     meta: StaticMeta,
     relativePath: string,
-  ): Prepared =>
-    prepareFileResponse(
-      ctx.req,
-      meta.size,
-      meta.etag,
-      fullHeaders(meta, relativePath),
-      (headers) => (meta.headers !== null ? new Headers(headers) : headers),
-    )
+  ) => Prepared = hasStaticResolvers
+    ? (ctx, meta, _relativePath) =>
+        prepareFileResponse(
+          ctx.req,
+          meta.size,
+          meta.etag,
+          meta.headers!,
+          (headers) => new Headers(headers),
+        )
+    : (ctx, meta, relativePath) => {
+        const headers = new Headers(meta.baseHeaders!)
+        headers.set("cache-control", cacheControlFor(relativePath))
+        applyExtraHeaders(headers, relativePath)
+        return prepareFileResponse(
+          ctx.req,
+          meta.size,
+          meta.etag,
+          headers,
+          (value) => value,
+        )
+      }
 
-  const makeMeta = (
+  type MakeMeta = (
     canonical: string,
     size: number,
     mtimeMs: number,
     contentType: string,
     needsRealpath: boolean,
     relativePath: string,
-  ): StaticMeta => {
-    const lastModified = new Date(mtimeMs).toUTCString()
-    const etag = useEtag ? makeEtag(size, mtimeMs) : null
-    if (!dynamicCacheControl && !dynamicExtraHeaders) {
-      const headers = new Headers()
-      headers.set("content-type", contentType)
-      headers.set("content-length", String(size))
-      headers.set("accept-ranges", "bytes")
-      headers.set("cache-control", cacheControlFor(relativePath))
-      headers.set("last-modified", lastModified)
-      if (etag !== null) headers.set("etag", etag)
-      applyExtraHeaders(headers, relativePath)
-      return {
-        canonical,
-        size,
-        mtimeMs: Math.floor(mtimeMs),
-        etag,
-        needsRealpath,
-        opened: false,
-        headers,
-        baseHeaders: null,
+  ) => StaticMeta
+
+  const makeMeta: MakeMeta = hasStaticResolvers
+    ? (canonical, size, mtimeMs, contentType, needsRealpath, relativePath) => {
+        const lastModified = new Date(mtimeMs).toUTCString()
+        const etag = useEtag ? makeEtag(size, mtimeMs) : null
+        const headers = new Headers()
+        headers.set("content-type", contentType)
+        headers.set("content-length", String(size))
+        headers.set("accept-ranges", "bytes")
+        headers.set("cache-control", cacheControlFor(relativePath))
+        headers.set("last-modified", lastModified)
+        if (etag !== null) headers.set("etag", etag)
+        applyExtraHeaders(headers, relativePath)
+        return {
+          canonical,
+          size,
+          mtimeMs: Math.floor(mtimeMs),
+          etag,
+          needsRealpath,
+          opened: false,
+          headers,
+          baseHeaders: null,
+        }
       }
-    }
-    const baseHeaders = new Headers()
-    baseHeaders.set("content-type", contentType)
-    baseHeaders.set("content-length", String(size))
-    baseHeaders.set("accept-ranges", "bytes")
-    baseHeaders.set("last-modified", lastModified)
-    if (etag !== null) baseHeaders.set("etag", etag)
-    return {
-      canonical,
-      size,
-      mtimeMs: Math.floor(mtimeMs),
-      etag,
-      needsRealpath,
-      opened: false,
-      headers: null,
-      baseHeaders,
-    }
-  }
+    : (canonical, size, mtimeMs, contentType, needsRealpath) => {
+        const lastModified = new Date(mtimeMs).toUTCString()
+        const etag = useEtag ? makeEtag(size, mtimeMs) : null
+        const baseHeaders = new Headers()
+        baseHeaders.set("content-type", contentType)
+        baseHeaders.set("content-length", String(size))
+        baseHeaders.set("accept-ranges", "bytes")
+        baseHeaders.set("last-modified", lastModified)
+        if (etag !== null) baseHeaders.set("etag", etag)
+        return {
+          canonical,
+          size,
+          mtimeMs: Math.floor(mtimeMs),
+          etag,
+          needsRealpath,
+          opened: false,
+          headers: null,
+          baseHeaders,
+        }
+      }
 
   const serveWarm = (
     ctx: Context<any>,
@@ -306,7 +334,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     if (!meta.opened && method !== "HEAD") return null
 
     const servedFile = canonical === candidate ? file : Bun.file(canonical)
-    const prepared = prepare(ctx, method, meta, relativePath)
+    const prepared = prepare(ctx, meta, relativePath)
     if (prepared instanceof Response) return prepared
     const bodyFile =
       prepared.range !== null
@@ -370,7 +398,7 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
       needsRealpath,
       relativePath,
     )
-    const prepared = prepare(ctx, method, meta, relativePath)
+    const prepared = prepare(ctx, meta, relativePath)
     if (prepared instanceof Response) {
       if (native) remember(candidate, meta)
       return prepared
@@ -394,6 +422,40 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     return new Response(body, { status: prepared.status, headers: prepared.headers })
   }
 
+  const stripPrefix: (pathname: string) => string | null =
+    prefix === "/"
+      ? (pathname) => (pathname.startsWith("/") ? pathname.slice(1) : null)
+      : (() => {
+          const prefixSlash = prefix + "/"
+          const prefixLength = prefix.length + 1
+          return (pathname: string) => {
+            if (pathname === prefix) return ""
+            if (pathname.startsWith(prefixSlash)) return pathname.slice(prefixLength)
+            return null
+          }
+        })()
+
+  const dotfileResponse:
+    | ((ctx: Context<any>, next: Next<any> | undefined) => Response | Promise<Response>)
+    | null =
+    dotfiles === "allow"
+      ? null
+      : dotfiles === "deny"
+        ? () => notFoundResponse()
+        : (ctx, next) => miss(ctx, next)
+
+  const applyIndex: ((parts: string[]) => void) | null =
+    indexParts === null
+      ? null
+      : (() => {
+          const partsToAppend = indexParts
+          return (parts: string[]) => {
+            for (let i = 0; i < partsToAppend.length; i++) {
+              parts.push(partsToAppend[i]!)
+            }
+          }
+        })()
+
   const middleware = ((ctx: Context<any>, next?: Next<any>) => {
     const method = ctx.req.method
     if (method !== "GET" && method !== "HEAD") {
@@ -401,30 +463,24 @@ function buildStatic(options: ServeStaticOptions): ServeStaticHandler {
     }
     const pathname = requestPathname(ctx.req)
     if (pathname === null) return badRequest()
-    const relativeRaw = relativeUnderPrefix(pathname, prefix)
+    const relativeRaw = stripPrefix(pathname)
     if (relativeRaw === null) {
       return next ? next(ctx) : notFoundResponse()
     }
     const decoded = decodeRelative(relativeRaw)
     if (decoded === null) return badRequest()
     const { parts, directory, hasDotfile } = decoded
-    if (hasDotfile) {
-      if (dotfiles === "allow") {
-        // continue
-      } else if (dotfiles === "deny") {
-        return notFoundResponse()
-      } else {
-        return miss(ctx, next)
-      }
+    if (hasDotfile && dotfileResponse !== null) {
+      return dotfileResponse(ctx, next)
     }
     if (directory) {
-      if (indexParts === null) return miss(ctx, next)
-      parts.push(...indexParts)
+      if (applyIndex === null) return miss(ctx, next)
+      applyIndex(parts)
     }
     if (parts.length === 0) return miss(ctx, next)
 
     const relativePath = parts.join("/")
-    const candidate = root === "/" ? `/${relativePath}` : `${root}/${relativePath}`
+    const candidate = `${rootPrefix}/${relativePath}`
     const warm = serveWarm(ctx, next, method, relativePath, candidate)
     if (warm !== null) return warm
     return serveCold(ctx, next, method, relativePath, candidate)
@@ -497,13 +553,6 @@ function fastPathname(url: string): string | null {
   let sliceStart = pathStart
   while (end - sliceStart > 1 && url.charCodeAt(sliceStart + 1) === 47) sliceStart++
   return url.slice(sliceStart, end)
-}
-
-function relativeUnderPrefix(pathname: string, prefix: string): string | null {
-  if (prefix === "/") return pathname.startsWith("/") ? pathname.slice(1) : null
-  if (pathname === prefix) return ""
-  if (pathname.startsWith(prefix + "/")) return pathname.slice(prefix.length + 1)
-  return null
 }
 
 function decodeRelative(

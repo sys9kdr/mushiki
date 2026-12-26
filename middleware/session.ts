@@ -1,6 +1,6 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
-import { getCookie, setCookie, type SetCookieOptions } from "./cookie.ts"
+import { getCookie, prepareCookie, type CookieWriter } from "./cookie.ts"
 
 export type SessionData = Record<string, unknown>
 
@@ -229,16 +229,15 @@ export function session<Data extends SessionData = SessionData>(
   }
   const memoryInternals = memoryStoreInternals.get(store)
 
-  const cookieOptions: SetCookieOptions = {
+  // Validate cookie attributes once at construction (SameSite=None without
+  // Secure, __Host-/__Secure- prefixes) and precompute the static suffix.
+  const writeCookie = prepareCookie(name, {
     secure: options.cookie?.secure ?? true,
     httpOnly: options.cookie?.httpOnly ?? true,
     sameSite: options.cookie?.sameSite ?? "lax",
     path: options.cookie?.path ?? "/",
     domain: options.cookie?.domain,
-  }
-  // Fail fast on attribute combinations setCookie() would reject per
-  // request (SameSite=None without Secure, __Host-/__Secure- prefixes).
-  setCookie(new Response(null), name, "probe", cookieOptions)
+  })
 
   // Pre-keyed SHA-256 HMAC hashers. copy() gives each sign/verify its own
   // state without re-importing the key; output is identical to WebCrypto
@@ -325,10 +324,12 @@ export function session<Data extends SessionData = SessionData>(
   const finishSaved = (st: RequestState, response: Response): Response => {
     const issueCookie = st.isNew || st.regenerated || rolling || st.verifiedUnderOldSecret
     if (!issueCookie) return response
-    return appendCookie(response, name, sign(st.id), {
-      ...cookieOptions,
-      maxAge: Math.max(0, Math.ceil((st.expiresAt - Date.now()) / 1000)),
-    })
+    return appendCookie(
+      response,
+      writeCookie,
+      sign(st.id),
+      Math.max(0, Math.ceil((st.expiresAt - Date.now()) / 1000)),
+    )
   }
 
   const finish = (st: RequestState, response: unknown): Response | Promise<Response> => {
@@ -337,7 +338,7 @@ export function session<Data extends SessionData = SessionData>(
     }
 
     if (st.destroyed) {
-      return appendCookie(response, name, "", { ...cookieOptions, maxAge: 0 })
+      return appendCookie(response, writeCookie, "", 0)
     }
 
     const shouldSave =
@@ -347,10 +348,12 @@ export function session<Data extends SessionData = SessionData>(
     if (!shouldSave) {
       // Still migrate a cookie signed under a rotated-out secret.
       if (st.verifiedUnderOldSecret) {
-        return appendCookie(response, name, sign(st.id), {
-          ...cookieOptions,
-          maxAge: Math.max(0, Math.ceil((st.expiresAt - Date.now()) / 1000)),
-        })
+        return appendCookie(
+          response,
+          writeCookie,
+          sign(st.id),
+          Math.max(0, Math.ceil((st.expiresAt - Date.now()) / 1000)),
+        )
       }
       return response
     }
@@ -358,7 +361,7 @@ export function session<Data extends SessionData = SessionData>(
     if (isTombstoned(st.id)) {
       // Invalidated by a concurrent regenerate()/destroy() while this
       // request was in flight: do not resurrect the id, clear the cookie.
-      return appendCookie(response, name, "", { ...cookieOptions, maxAge: 0 })
+      return appendCookie(response, writeCookie, "", 0)
     }
     if (rolling && !st.isNew) st.expiresAt = Date.now() + maxAge * 1000
     const setResult = store.set(
@@ -702,19 +705,18 @@ function deepEqual(
 
 function appendCookie(
   response: Response,
-  name: string,
+  writeCookie: CookieWriter,
   value: string,
-  options: SetCookieOptions,
+  maxAge?: number,
 ): Response {
-  if (response.status >= 200 && response.status <= 599) {
-    return setCookie(response, name, value, options)
-  }
-  // Out-of-range statuses (Response.error() is 0) cannot be rebuilt by
-  // setCookie's fallback; mutate in place, and if even that fails return
-  // the response untouched rather than masking it with a throw.
+  const outOfRange = response.status < 200 || response.status > 599
   try {
-    return setCookie(response, name, value, options)
-  } catch {
-    return response
+    return writeCookie(response, value, maxAge)
+  } catch (error) {
+    // Out-of-range statuses (Response.error() is 0) cannot be rebuilt by
+    // the immutable-header fallback; mutate in place, and if even that fails
+    // return the response untouched rather than masking it with a throw.
+    if (outOfRange) return response
+    throw error
   }
 }

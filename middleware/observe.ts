@@ -133,14 +133,22 @@ export function observe(options: ObserveOptions = {}): Middleware<ObserveState> 
     )
   }
 
+  if (!responseHeaders) {
+    return markSingleNext((ctx, next) => {
+      ensureRequestId(ctx, header)
+      ensureTrace(ctx, traceHeader)
+      return next(ctx)
+    })
+  }
+
   return markSingleNext((ctx, next) => {
     const requestId = ensureRequestId(ctx, header)
     const trace = ensureTrace(ctx, traceHeader)
     const out = next(ctx)
     if (out instanceof Promise) {
-      return out.then((res) => applyHeaders(res, header, requestId, traceHeader, trace, responseHeaders))
+      return out.then((res) => applyHeaders(res, header, requestId, traceHeader, trace))
     }
-    return applyHeaders(out, header, requestId, traceHeader, trace, responseHeaders)
+    return applyHeaders(out, header, requestId, traceHeader, trace)
   })
 }
 
@@ -150,9 +158,8 @@ function applyHeaders(
   requestId: string,
   traceHeader: string,
   trace: string,
-  enabled: boolean,
 ): Response {
-  if (!enabled || !(response instanceof Response)) return response
+  if (!(response instanceof Response)) return response
   try {
     response.headers.set(header, requestId)
     response.headers.set(traceHeader, trace)
