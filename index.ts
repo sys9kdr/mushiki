@@ -5040,3 +5040,14 @@ export type {
   TimingMetric,
   TimingState,
 } from "./middleware/server-timing.ts"
+export type { CronScheduleFn } from "./middleware/cron.ts"
+export type { CanonicalResponseStatusKey } from "./middleware/route-meta.ts"
+export type { InspectableApp } from "./middleware/openapi.ts"
+export type { IdentifiedOpenApiDocsPlugin } from "./middleware/openapi-docs.ts"
+export type {
+  CookieJar,
+  FollowRedirectsOptions,
+  TestClient,
+  TestClientOptions,
+  TestableApp,
+} from "./middleware/testing.ts"

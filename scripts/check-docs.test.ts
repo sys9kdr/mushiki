@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test"
 import {
   ALLOWED_UNEXPORTED_SUBPATH_REFS,
   checkCodeFences,
+  checkCommandRefs,
   checkDocsAtRoot,
   checkEnglishOnly,
   checkLocalFileReferences,
   checkMarkdownLinks,
   checkPackageMetadata,
+  checkRootImports,
   checkSubpathRefs,
   checkTestCounts,
   collectDocFiles,
@@ -180,6 +182,63 @@ describe("docs drift check", () => {
     expect(ALLOWED_UNEXPORTED_SUBPATH_REFS["docs/publishing.md:mushiki/internal"]).toBeDefined()
   })
 
+  test("checks root imports use only core runtime exports", () => {
+    const ok = [
+      'import { createApp } from "mushiki"',
+      'import { createApp, type Middleware } from "mushiki"',
+      'import { onFinish as done, bindSignal } from "mushiki"',
+      'import type { TypedResponse } from "mushiki"',
+      'import * as root from "mushiki"',
+      'import "mushiki"',
+    ].join("\n")
+    expect(checkRootImports("README.md", ok)).toEqual([])
+
+    const bad = [
+      'import { createApp } from "mushiki"',
+      'import { cors } from "mushiki"',
+      'import { createApp, helmet } from "mushiki"',
+      'import { definePlugin as plugin } from "mushiki"',
+    ].join("\n")
+    const issues = checkRootImports("README.md", bad)
+    expect(issues.map((issue) => issue.line)).toEqual([2, 3, 4])
+    expect(issues.every((issue) => issue.rule === "root-import")).toBe(true)
+    expect(issues[0]!.message).toContain("mushiki/<subpath>")
+  })
+
+  test("checks bun run command names against package.json scripts", () => {
+    const scripts = new Set(["verify", "test:types", "new:middleware"])
+    const text = [
+      "bun run verify",
+      "`bun run test:types`",
+      "bun run new:middleware cors --dry-run",
+      "bun run missing-script",
+      "bun run test:types:missing",
+      "bun run -- --flag",
+    ].join("\n")
+    const issues = checkCommandRefs("docs/publishing.md", text, scripts)
+    expect(issues.map((issue) => issue.line)).toEqual([4, 5])
+    expect(issues.every((issue) => issue.rule === "command")).toBe(true)
+    expect(issues[0]!.message).toContain("missing-script")
+  })
+
+  test("checks local links against an explicit available-files set", async () => {
+    const dir = await makeTempDir("mushiki-docs-available")
+    try {
+      await Bun.write(`${dir}/README.md`, "# Root\n")
+      await Bun.write(`${dir}/docs/guide.md`, "# Guide\n")
+      const text = ["[ok](docs/guide.md)", "[missing](docs/missing.md)"].join("\n")
+      const issues = await checkMarkdownLinks(
+        "README.md",
+        text,
+        dir,
+        new Set(["README.md", "docs/guide.md"]),
+      )
+      expect(issues.map((issue) => issue.line)).toEqual([2])
+    } finally {
+      await removeTempDir(dir)
+    }
+  })
+
   test("checks package name, version, tarball, and release tag metadata", () => {
     const pkg = { name: "mushiki", version: "0.2.0" }
     const ok = [
@@ -273,6 +332,7 @@ describe("docs drift check", () => {
           name: "mushiki",
           version: "0.2.0",
           exports: { ".": "./index.ts", "./cors": "./middleware/cors.ts" },
+          scripts: { verify: "true" },
         }),
       )
       await Bun.write(`${dir}/README.md`, "# Root\n[guide](docs/guide.md)\n`package.json`\n")

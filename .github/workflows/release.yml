@@ -1,9 +1,10 @@
 name: release
 
-# Guarded manual release skeleton. Defaults to a dry run; set publish=true to
-# run `npm publish` from the protected `npm` environment. Maintainers must
-# configure npm trusted publishing or an NPM_TOKEN secret and required
-# reviewers on the `npm` environment before enabling a real publish.
+# Guarded manual release workflow. Defaults to a dry run; set publish=true to
+# run `npm publish` from the protected `npm` environment. Trusted publishing
+# (OIDC) needs no secret; configure an NPM_TOKEN secret in the `npm`
+# environment only as a token fallback. Require reviewers on `npm` before
+# enabling a real publish.
 
 on:
   workflow_dispatch:
@@ -65,6 +66,8 @@ jobs:
         if: ${{ inputs.publish }}
         run: npm publish --access public --provenance
         env:
+          # Optional token fallback; npm detects GitHub OIDC first when a
+          # trusted publisher is configured.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Pack GitHub Release tarball
         if: ${{ inputs.github_release }}
