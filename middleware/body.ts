@@ -1,5 +1,6 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { isJsonEssence as essenceIsJson } from "./content-type.ts"
 import { errorResponse } from "./http-error.ts"
 import { parseMultipart } from "./multipart.ts"
 
@@ -837,10 +838,6 @@ function parseText(text: string, essence: string): unknown {
   if (essenceIsJson(essence)) return JSON.parse(text)
   if (essence === "application/x-www-form-urlencoded") return parseFormText(text)
   return text
-}
-
-function essenceIsJson(essence: string): boolean {
-  return essence === "application/json" || essence.endsWith("+json")
 }
 
 function parseFormText(text: string): Record<string, string | string[]> {

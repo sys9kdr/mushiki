@@ -1,5 +1,6 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { contentTypeEssence } from "./content-type.ts"
 
 export type CompressOptions = {
   threshold?: number
@@ -58,8 +59,7 @@ function compressResponse(
   if (hasNoTransform(res.headers.get("cache-control"))) return res
 
   const contentType = res.headers.get("content-type") ?? ""
-  const semi = contentType.indexOf(";")
-  const essence = (semi === -1 ? contentType : contentType.slice(0, semi)).trim().toLowerCase()
+  const essence = contentTypeEssence(contentType)
   // SSE must flush incrementally; buffering it would hang the client.
   if (essence === "text/event-stream") return res
   if (!types.test(contentType)) return res

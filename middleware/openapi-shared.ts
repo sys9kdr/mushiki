@@ -8,6 +8,7 @@ import {
   type RouteResponseValidation,
   type RouteValidation,
 } from "./route-meta.ts"
+import { isJsonSchema } from "./json-schema.ts"
 import { getAttachedJsonSchema, type StandardSchemaV1 } from "./validate.ts"
 
 export const FALLBACK_OBJECT_SCHEMA: JsonSchema = { type: "object" }
@@ -15,13 +16,6 @@ export const FALLBACK_RESPONSE_SCHEMA: JsonSchema = {}
 
 export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
   return typeof (value as StandardSchemaV1 | undefined)?.["~standard"]?.validate === "function"
-}
-
-export function isJsonSchema(value: unknown): value is JsonSchema {
-  return (
-    typeof value === "boolean" ||
-    (!!value && typeof value === "object" && !Array.isArray(value))
-  )
 }
 
 export function toJsonSchema(

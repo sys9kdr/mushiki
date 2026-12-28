@@ -1,5 +1,6 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { parseIpv4, parseIpv4Range } from "./ipv4.ts"
 
 /**
  * How much of `X-Forwarded-For` to trust:
@@ -182,7 +183,7 @@ function canonicalHost(value: string): string | undefined {
     if (!validPortSuffix(lower.slice(colon))) return undefined
   }
   if (hostname.length === 0 || hostname.length > 253) return undefined
-  if (isValidIpv4(hostname)) return lower
+  if (parseIpv4(hostname) !== null) return lower
   if (hostname.endsWith(".")) hostname = hostname.slice(0, -1)
   if (hostname.length === 0) return undefined
   const labels = hostname.split(".")
@@ -304,7 +305,7 @@ function canonicalIp(value: string): string | null {
 }
 
 function canonicalIpUncached(value: string): string | null {
-  if (!value.includes(":")) return isValidIpv4(value) ? value : null
+  if (!value.includes(":")) return parseIpv4(value) !== null ? value : null
   const lower = value.toLowerCase()
   if (!isValidIpv6(lower)) return null
 
@@ -357,39 +358,7 @@ function assertTrustProxy(trustProxy: unknown): asserts trustProxy is TrustProxy
 }
 
 function isValidIp(value: string): boolean {
-  return value.includes(":") ? isValidIpv6(value) : isValidIpv4(value)
-}
-
-function isValidIpv4(value: string): boolean {
-  return isValidIpv4Range(value, 0, value.length)
-}
-
-function isValidIpv4Range(value: string, start: number, end: number): boolean {
-  let i = start
-  for (let part = 0; part < 4; part++) {
-    if (part > 0) {
-      if (i >= end || value.charCodeAt(i) !== 46) return false
-      i++
-    }
-    if (i >= end) return false
-    const first = value.charCodeAt(i)
-    if (first < 48 || first > 57) return false
-    let n = first - 48
-    i++
-    // No leading zeros: "010.0.0.1" is octal to some parsers, decimal to
-    // others — an ambiguity an attacker can use to split buckets.
-    if (first !== 48) {
-      while (i < end) {
-        const c = value.charCodeAt(i)
-        if (c < 48 || c > 57) break
-        n = n * 10 + (c - 48)
-        i++
-        if (n > 255) return false
-      }
-    }
-    if (n > 255) return false
-  }
-  return i === end
+  return value.includes(":") ? isValidIpv6(value) : parseIpv4(value) !== null
 }
 
 function isValidIpv6(value: string): boolean {
@@ -416,7 +385,7 @@ function isValidIpv6(value: string): boolean {
       if (j === i) return null
       if (hasDot) {
         // Embedded IPv4 is only legal as the final group and counts as two.
-        if (!allowEmbeddedV4 || j !== len || !isValidIpv4Range(part, i, j)) return null
+        if (!allowEmbeddedV4 || j !== len || parseIpv4Range(part, i, j) === null) return null
         count += 2
       } else {
         if (j - i > 4) return null

@@ -3,6 +3,7 @@ import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
 import { parseCookies } from "./cookie.ts"
 import { markValidationMeta, type JsonSchema } from "./route-meta.ts"
+import { isJsonSchema } from "./json-schema.ts"
 import { isThenable } from "./thenable.ts"
 
 export interface StandardSchemaV1<Input = unknown, Output = Input> {
@@ -49,12 +50,7 @@ export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
   return standard?.version === 1 && typeof standard.validate === "function"
 }
 
-export function isJsonSchema(value: unknown): value is JsonSchema {
-  return (
-    typeof value === "boolean" ||
-    (value !== null && typeof value === "object" && !Array.isArray(value))
-  )
-}
+export { isJsonSchema }
 
 export function getAttachedJsonSchema(value: unknown): JsonSchema | undefined {
   return (value as Record<PropertyKey, JsonSchema> | null | undefined)?.[JSON_SCHEMA_META]

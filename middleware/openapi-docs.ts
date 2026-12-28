@@ -2,11 +2,8 @@ import type { Handler } from "./core.ts"
 import type { OpenApiDocument, OpenApiOptions } from "./openapi.ts"
 import { generateOpenApi } from "./openapi.ts"
 import { inspectionRevision } from "./openapi-shared.ts"
-import {
-  combineRoutePrefixes,
-  expandRoutePaths,
-  joinRoutePath,
-} from "./internal.ts"
+import { expandRoutePaths } from "./internal.ts"
+import { plannedRoutePath } from "./route-prefix.ts"
 import type { RouteInspection, RouteMeta } from "./route-meta.ts"
 
 /** App surface required by the OpenAPI docs plugin. */
@@ -364,15 +361,6 @@ function expandedPaths(
     for (const path of expandRoutePaths(inspection.path, mode)) paths.add(path)
   }
   return paths
-}
-
-function plannedRoutePath(app: OpenApiDocsApp, path: string): string {
-  const internals = app as OpenApiDocsApp & AppInternals
-  const basePath =
-    typeof internals.basePathPrefix === "string" ? internals.basePathPrefix : ""
-  const groupPath =
-    typeof internals.groupPrefix === "string" ? internals.groupPrefix : ""
-  return joinRoutePath(combineRoutePrefixes(basePath, groupPath), path)
 }
 
 function routeCount(app: OpenApiDocsApp): number | undefined {

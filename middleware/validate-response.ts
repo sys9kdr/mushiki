@@ -1,5 +1,6 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { contentTypeEssence, isJsonEssence } from "./content-type.ts"
 import { errorResponse } from "./http-error.ts"
 import { markResponseValidationMeta, type JsonSchema } from "./route-meta.ts"
 import {
@@ -762,18 +763,12 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true
 }
 
-function contentTypeEssence(value: string | null): string {
-  if (!value) return ""
-  const semi = value.indexOf(";")
-  return (semi === -1 ? value : value.slice(0, semi)).trim().toLowerCase()
-}
-
 function resolveParseMode(
   parse: ValidateResponseParse,
   essence: string,
 ): "json" | "text" | undefined {
   if (parse !== "auto") return parse
-  if (essence === "application/json" || essence.endsWith("+json")) return "json"
+  if (isJsonEssence(essence)) return "json"
   if (essence === "" || essence.startsWith("text/")) return "text"
   return undefined
 }
