@@ -53,7 +53,7 @@ const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const EMPTY_BYTES = new Uint8Array(0)
 
 const defaultGenerateDigest: EtagDigest = (body) =>
-  new Bun.CryptoHasher("sha256").update(body).digest("hex")
+  Bun.CryptoHasher.hash("sha256", body, "hex")
 
 /**
  * Conditional GET middleware. Generates strong (or weak, with `weak: true`)
@@ -146,7 +146,8 @@ function applyEtag(
   const knownLength = parseContentLength(headers)
   if (knownLength !== undefined && knownLength > maxSize) return res
 
-  if (res.body === null) {
+  const body = res.body
+  if (body === null) {
     return finalizeGenerated(
       ctx,
       res,
@@ -160,7 +161,7 @@ function applyEtag(
 
   // A known Content-Length may be a lie; always read through the bounded
   // collector so an oversized body is passed through instead of buffered.
-  const collected = collectResponseBody(res, maxSize, knownLength !== undefined)
+  const collected = collectResponseBody(res, maxSize, knownLength !== undefined, body)
   if (collected instanceof Promise) {
     return collected.then((result) =>
       finishCollected(ctx, res, result, weak, generateDigest, retained),
@@ -192,7 +193,7 @@ function finishCollected(
     return new Response(collected.stream, {
       status: res.status,
       statusText: res.statusText,
-      headers: new Headers(res.headers),
+      headers: res.headers,
     })
   }
   return finalizeGenerated(

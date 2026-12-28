@@ -402,7 +402,8 @@ function validateResponseValue(
     )
   }
 
-  if (res.body === null) {
+  const body = res.body
+  if (body === null) {
     return validateCollected(
       { kind: "complete", bytes: EMPTY_BYTES, hadBody: false },
       schema,
@@ -413,7 +414,7 @@ function validateResponseValue(
       onError,
     )
   }
-  const collected = collectBody(res.body, maxSize)
+  const collected = collectBody(body, maxSize)
   if (isThenable(collected)) {
     return Promise.resolve(
       collected as unknown as PromiseLike<Collected>,
@@ -445,7 +446,7 @@ function validateCollected(
     return new Response(collected.stream, {
       status,
       statusText: res.statusText,
-      headers: new Headers(res.headers),
+      headers: res.headers,
     })
   }
   if (collected.kind === "too-large") {
