@@ -5,6 +5,8 @@ import type {
   RouteValidation,
 } from "./route-meta.ts"
 import { resolveOperationMeta } from "./route-meta.ts"
+import { contentTypeEssence, isJsonEssence } from "./content-type.ts"
+import { plannedRoutePath } from "./route-prefix.ts"
 import type { McpTool, McpToolsOptions } from "./mcp.ts"
 import { generateMcpTools } from "./mcp.ts"
 import type { ResolvedRequestBody } from "./openapi-shared.ts"
@@ -868,18 +870,6 @@ function matchRoutePattern(pattern: string, pathname: string): boolean {
   return match(0, 0)
 }
 
-function responseEssence(contentType: string | null): string | undefined {
-  if (!contentType) return undefined
-  const semicolon = contentType.indexOf(";")
-  return (semicolon === -1 ? contentType : contentType.slice(0, semicolon))
-    .trim()
-    .toLowerCase()
-}
-
-function isJsonEssence(essence: string | undefined): boolean {
-  return essence === "application/json" || (essence?.endsWith("+json") ?? false)
-}
-
 function toolErrorResult(code: string, message: string): Record<string, unknown> {
   return {
     isError: true,
@@ -911,7 +901,7 @@ async function responseToToolResult(
     return toolErrorResult("response_read_failed", "Failed to read response body")
   }
 
-  const essence = responseEssence(response.headers.get("content-type"))
+  const essence = contentTypeEssence(response.headers.get("content-type"))
   let parsed: unknown
   let isJson = false
   if (isJsonEssence(essence) && read.text.trim().length > 0) {
@@ -1190,7 +1180,7 @@ async function callTool(
   let bodyText: string | undefined
   if (hasBody && allowsBody && bodyValue !== undefined) {
     const contentType = bodyMeta?.contentType ?? "application/json"
-    const essence = responseEssence(contentType)
+    const essence = contentType ? contentTypeEssence(contentType) : undefined
     if (isJsonEssence(essence) || essence === undefined) {
       const serialized = JSON.stringify(bodyValue)
       if (serialized === undefined) {
@@ -1488,15 +1478,6 @@ type AppInternals = {
   basePathPrefix?: unknown
   groupPrefix?: unknown
   trailingSlashMode?: unknown
-}
-
-function plannedRoutePath(app: App<any>, path: string): string {
-  const internals = app as unknown as AppInternals
-  const base = typeof internals.basePathPrefix === "string" ? internals.basePathPrefix : ""
-  const group = typeof internals.groupPrefix === "string" ? internals.groupPrefix : ""
-  const prefix = base + group
-  if (prefix === "") return path
-  return path === "/" ? prefix : prefix + path
 }
 
 function expandOptionalPaths(path: string): string[] {

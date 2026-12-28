@@ -1,5 +1,6 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { contentTypeEssence } from "./content-type.ts"
 import { errorResponse } from "./http-error.ts"
 
 export type CsrfMode = "origin" | "token" | "both"
@@ -557,13 +558,6 @@ function tokenFromParsedBody(body: unknown, field: string): string | undefined {
   return ownFieldToken(body, field)
 }
 
-function contentTypeEssence(req: Request): string {
-  const value = req.headers.get("content-type")
-  if (value === null) return ""
-  const semi = value.indexOf(";")
-  return (semi === -1 ? value : value.slice(0, semi)).trim().toLowerCase()
-}
-
 function cancelReader(reader: { cancel(): Promise<unknown> }): void {
   try {
     reader.cancel().catch(() => {})
@@ -637,7 +631,7 @@ function readRawBodyToken(
   limit: number,
 ): Promise<string | undefined> | undefined {
   const req = ctx.req
-  const essence = contentTypeEssence(req)
+  const essence = contentTypeEssence(req.headers.get("content-type"))
   if (
     essence !== "application/x-www-form-urlencoded" &&
     essence !== "multipart/form-data"

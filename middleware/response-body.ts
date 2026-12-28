@@ -1,3 +1,5 @@
+import { contentTypeEssence } from "./content-type.ts"
+
 const EMPTY_BYTES = new Uint8Array(0)
 
 export type BodyRead = { done: boolean; value?: Uint8Array }
@@ -23,11 +25,7 @@ export function parseContentLength(headers: Headers): number | undefined {
 
 export function isStreamingResponse(headers: Headers): boolean {
   if (headers.has("transfer-encoding")) return true
-  const contentType = headers.get("content-type")
-  if (contentType === null) return false
-  const semi = contentType.indexOf(";")
-  const essence = (semi === -1 ? contentType : contentType.slice(0, semi)).trim().toLowerCase()
-  return essence === "text/event-stream"
+  return contentTypeEssence(headers.get("content-type")) === "text/event-stream"
 }
 
 export function hasUnsafeEncoding(headers: Headers): boolean {

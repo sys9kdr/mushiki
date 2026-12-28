@@ -1,5 +1,6 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import { parseIpv4 } from "./ipv4.ts"
 import { errorResponse } from "./http-error.ts"
 
 export type IpRestrictionOptions = {
@@ -251,41 +252,6 @@ function matches(rules: RuleSet, ip: ParsedIp): boolean {
     }
   }
   return false
-}
-
-function parseIpv4(value: string): number | null {
-  let result = 0
-  let part = 0
-  let digits = 0
-  let first = 0
-  let n = 0
-  const length = value.length
-  for (let i = 0; i < length; i++) {
-    const code = value.charCodeAt(i)
-    if (code === 46) {
-      if (digits === 0) return null
-      result = result * 256 + n
-      part++
-      if (part === 4) return null
-      n = 0
-      digits = 0
-      continue
-    }
-    if (code < 48 || code > 57) return null
-    if (digits === 0) {
-      first = code
-      // No leading zeros: "010.0.0.1" is octal to some parsers, decimal to
-      // others; keep the same strict rule as clientIp().
-      if (first === 48 && i + 1 < length && value.charCodeAt(i + 1) !== 46) {
-        return null
-      }
-    }
-    n = n * 10 + (code - 48)
-    if (n > 255) return null
-    digits++
-  }
-  if (digits === 0 || part !== 3) return null
-  return (result * 256 + n) >>> 0
 }
 
 function parseIpv6(value: string): [number, number, number, number] | null {
