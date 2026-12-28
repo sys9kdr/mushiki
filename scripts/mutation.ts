@@ -2352,7 +2352,6 @@ function copyTree(): string {
       ROOT,
       "--exclude=node_modules",
       "--exclude=.git",
-      "--exclude=.github",
       "-cf",
       "-",
       ".",
