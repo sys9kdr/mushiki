@@ -1,4 +1,5 @@
 import type { Handler } from "./core.ts"
+import { createBuiltInPlugin, type GenericIdentifiedPlugin } from "./plugin.ts"
 import type { OpenApiDocument, OpenApiOptions } from "./openapi.ts"
 import { generateOpenApi } from "./openapi.ts"
 import { inspectionRevision } from "./openapi-shared.ts"
@@ -85,6 +86,12 @@ export type OpenApiDocsOptions = OpenApiOptions & {
 
 /** Plugin returned by `openApiDocs()`, usable with `app.plugin(...)`. */
 export type OpenApiDocsPlugin = (app: OpenApiDocsApp) => void
+
+/** Identified form returned by `openApiDocs()` (stable id `mushiki/openapi-docs`). */
+export type IdentifiedOpenApiDocsPlugin = GenericIdentifiedPlugin<
+  OpenApiDocsApp,
+  "mushiki/openapi-docs"
+>
 
 const DEFAULT_SCALAR_URL = "https://cdn.jsdelivr.net/npm/@scalar/api-reference"
 const DEFAULT_SWAGGER_URL =
@@ -432,7 +439,9 @@ function inferPrefix(resolved: string, configured: string): string | undefined {
  * `scalarUrl`/`swaggerUrl`/`swaggerCssUrl` at self-hosted assets. A custom
  * `render(context)` callback can return HTML text or a complete `Response`.
  */
-export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin {
+export function openApiDocs(
+  options: OpenApiDocsOptions = {},
+): IdentifiedOpenApiDocsPlugin {
   assertOptionsObject(options, "openApiDocs options")
   const path = validateDocsPath(options.path ?? "/docs", "path")
   const jsonPath = validateDocsPath(options.jsonPath ?? "/openapi.json", "jsonPath")
@@ -468,7 +477,7 @@ export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin
 
   const render = options.render
 
-  return (app) => {
+  const fn = (app: OpenApiDocsApp) => {
     const existing = app.inspect()
     const existingPaths = expandedPaths(app, existing)
     const plannedPath = plannedRoutePath(app, path)
@@ -564,4 +573,8 @@ export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin
       throw error
     }
   }
+  return createBuiltInPlugin<OpenApiDocsApp, "mushiki/openapi-docs">(
+    "mushiki/openapi-docs",
+    fn,
+  )
 }

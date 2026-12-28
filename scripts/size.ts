@@ -79,7 +79,7 @@ export const BUDGETS: Record<string, Budget> = {
   cron: { min: 3400, gzip: 1400 },
   "http-error": { min: 5000, gzip: 2200 },
   "static-dir": { min: 9300, gzip: 3400 },
-  "route-meta": { min: 5500, gzip: 2300 },
+  "route-meta": { min: 5700, gzip: 2350 },
   openapi: { min: 9800, gzip: 3700 },
   "openapi-docs": { min: 20200, gzip: 7100 },
   mcp: { min: 6300, gzip: 2550 },

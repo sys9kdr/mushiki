@@ -2,8 +2,9 @@ import type { App } from "../index.ts"
 import { isThenable } from "./thenable.ts"
 
 /**
- * An application-definition extension. Plugins mutate the app synchronously;
- * anonymous plugins keep the original `(app) => void` shape.
+ * An application-definition extension. Plugins mutate the app synchronously
+ * through the public `App` API during definition time; anonymous plugins keep
+ * the original `(app) => void` shape.
  */
 export type Plugin<State = {}> = (app: App<State>) => void
 
@@ -15,13 +16,17 @@ export type PluginDefinition<
   Id extends string = string,
   R = void,
 > = {
-  /** Stable identity used for duplicate detection on an App. */
+  /**
+   * Stable app-wide identity used for duplicate detection and dependency
+   * resolution. Identity is this string alone, independent of module copy or
+   * `version`; built-ins reserve the `mushiki/` prefix.
+   */
   id: Id
-  /** Optional informational version. Identity is the `id` alone. */
+  /** Optional informational version. Same `id` with another version is a duplicate. */
   version?: string
   /** Plugin ids that must already be registered on the same App. */
   dependsOn?: readonly string[]
-  /** Synchronous plugin body. */
+  /** Synchronous definition-time plugin body. Returning a thenable throws. */
   fn: (app: App<State>) => R
 }
 
@@ -59,12 +64,30 @@ export type GenericIdentifiedPlugin<
   readonly dependsOn: readonly string[]
 }
 
-const PLUGIN_META = Symbol()
+// `Symbol.for` keeps plugin identity working across duplicated module copies
+// (for example a bundled plugin and a separately imported mushiki runtime).
+const PLUGIN_META = Symbol.for("mushiki.plugin")
+
+/**
+ * Internal hook implemented by `App` to snapshot/restore all definition-time
+ * registration state for transactional plugin rollback. Exported only so
+ * `index.ts` and `middleware/plugin.ts` share the same global symbol.
+ * @internal
+ */
+export const PLUGIN_SAVEPOINT: unique symbol = Symbol.for(
+  "mushiki.pluginSavepoint",
+) as any
+
+type PluginSavepoint = () => void
+
+type TransactionalApp = {
+  [PLUGIN_SAVEPOINT]?: () => PluginSavepoint
+}
 
 type PluginMetadata = {
-  i: string
-  l: string
-  d: readonly string[]
+  readonly i: string
+  readonly l: string
+  readonly d: readonly string[]
 }
 
 /**
@@ -97,12 +120,51 @@ export function createDefinedPlugin<AppT, Id extends string, R = void>(
   const metadata: PluginMetadata = Object.freeze({ i: id, l: label, d: dependencies })
   const plugin = ((app: AppT) => fn(app)) as GenericIdentifiedPlugin<AppT, Id, R>
   Object.defineProperties(plugin, {
+    id: { value: id, enumerable: true, writable: false, configurable: false },
+    version: { value: version, enumerable: true, writable: false, configurable: false },
+    dependsOn: { value: dependencies, enumerable: true, writable: false, configurable: false },
+    [PLUGIN_META]: { value: metadata, writable: false, configurable: false },
+  })
+  return plugin
+}
+
+/**
+ * Internal lightweight constructor for built-in plugins that validate their
+ * own options. Produces the same read-only metadata as `definePlugin()`.
+ * @internal
+ */
+export function createBuiltInPlugin<AppT, Id extends string>(
+  id: Id,
+  fn: (app: AppT) => void,
+): GenericIdentifiedPlugin<AppT, Id> {
+  const dependencies = Object.freeze([] as string[])
+  const metadata: PluginMetadata = Object.freeze({ i: id, l: id, d: dependencies })
+  const plugin = ((app: AppT) => fn(app)) as GenericIdentifiedPlugin<AppT, Id>
+  Object.defineProperties(plugin, {
     id: { value: id, enumerable: true },
-    version: { value: version, enumerable: true },
+    version: { value: undefined, enumerable: true },
     dependsOn: { value: dependencies, enumerable: true },
     [PLUGIN_META]: { value: metadata },
   })
   return plugin
+}
+
+function readPluginMetadata(plugin: Function): PluginMetadata | undefined {
+  const raw = (plugin as unknown as Record<PropertyKey, unknown>)[PLUGIN_META]
+  if (raw === undefined) return undefined
+  const candidate = raw as Partial<PluginMetadata> | null
+  if (
+    candidate === null ||
+    typeof candidate !== "object" ||
+    typeof candidate.i !== "string" ||
+    candidate.i.length === 0 ||
+    typeof candidate.l !== "string" ||
+    !Array.isArray(candidate.d) ||
+    candidate.d.some((dependency) => typeof dependency !== "string" || dependency.length === 0)
+  ) {
+    throw new TypeError("invalid plugin metadata")
+  }
+  return candidate as PluginMetadata
 }
 
 /**
@@ -139,15 +201,36 @@ export class PluginRegistry {
     const mode = duplicatePlugins ?? "skip"
     const registered = new Map<string, PluginMetadata>()
     const active: string[] = []
+    const savepointFor = (app: unknown): PluginSavepoint | undefined => {
+      const capture = (app as TransactionalApp)[PLUGIN_SAVEPOINT]
+      return typeof capture === "function" ? capture.call(app) : undefined
+    }
+    const restoreRegistered = (snapshot: Map<string, PluginMetadata>) => {
+      registered.clear()
+      for (const [key, value] of snapshot) registered.set(key, value)
+    }
     const invoke = (app: unknown, plugin: (app: any) => unknown) => {
       const result = plugin(app)
-      if (isThenable(result)) throw new TypeError("plugins must be synchronous")
+      if (isThenable(result)) {
+        // The body is rejected either way; observe a rejected promise so an
+        // async body's failure cannot become an unhandled rejection.
+        Promise.resolve(result).catch(() => {})
+        throw new TypeError("plugins must be synchronous")
+      }
     }
     this.run = (app, plugin) => {
       if (typeof plugin !== "function") throw new TypeError("plugin must be a function")
-      const meta = (plugin as { [PLUGIN_META]?: PluginMetadata })[PLUGIN_META]
+      const meta = readPluginMetadata(plugin)
       if (!meta) {
-        invoke(app, plugin)
+        const savepoint = savepointFor(app)
+        const registeredBefore = new Map(registered)
+        try {
+          invoke(app, plugin)
+        } catch (error) {
+          restoreRegistered(registeredBefore)
+          if (savepoint) savepoint()
+          throw error
+        }
         return
       }
 
@@ -182,13 +265,19 @@ export class PluginRegistry {
         }
       }
 
+      const savepoint = savepointFor(app)
+      const registeredBefore = new Map(registered)
       active.push(id)
       try {
         invoke(app, plugin)
+        registered.set(id, meta)
+      } catch (error) {
+        restoreRegistered(registeredBefore)
+        if (savepoint) savepoint()
+        throw error
       } finally {
         active.pop()
       }
-      registered.set(id, meta)
     }
   }
 }

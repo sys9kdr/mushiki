@@ -1,12 +1,15 @@
 import type { App } from "../index.ts"
 import { markAllowDuringDrain } from "./internal.ts"
+import { createBuiltInPlugin, type GenericIdentifiedPlugin } from "./plugin.ts"
 
 export type HealthOptions = {
   path?: string
   readiness?: () => boolean | Promise<boolean>
 }
 
-export function health(options: HealthOptions = {}): (app: App<any>) => void {
+export function health(
+  options: HealthOptions = {},
+): GenericIdentifiedPlugin<App<any>, "mushiki/health"> {
   if (options === null || typeof options !== "object") {
     throw new TypeError("health options must be an object")
   }
@@ -18,7 +21,7 @@ export function health(options: HealthOptions = {}): (app: App<any>) => void {
     throw new TypeError("health readiness must be a function")
   }
 
-  return (app) => {
+  const fn = (app: App<any>) => {
     // Per-app state: the same health() plugin applied to two apps must not
     // share the shutdown flag.
     let shuttingDown = false
@@ -51,4 +54,5 @@ export function health(options: HealthOptions = {}): (app: App<any>) => void {
     })
     app.get(path, handler)
   }
+  return createBuiltInPlugin<App<any>, "mushiki/health">("mushiki/health", fn)
 }

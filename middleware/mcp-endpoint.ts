@@ -1,4 +1,5 @@
 import type { App } from "../index.ts"
+import { createBuiltInPlugin, type GenericIdentifiedPlugin } from "./plugin.ts"
 import type {
   RouteInspection,
   RouteOperationMeta,
@@ -1481,9 +1482,9 @@ function collisionError(path: string, existing?: string): TypeError {
  */
 export function mcpEndpoint(
   options: McpEndpointOptions = {},
-): (app: App<any>) => void {
+): GenericIdentifiedPlugin<App<any>, "mushiki/mcp-endpoint"> {
   const resolved = resolveOptions(options)
-  return (app) => {
+  const fn = (app: App<any>) => {
     const existing = app.inspect()
     const internals = app as unknown as AppInternals
     const mode =
@@ -1549,4 +1550,8 @@ export function mcpEndpoint(
     }
     for (const target of planned) register(target.configured, target.path)
   }
+  return createBuiltInPlugin<App<any>, "mushiki/mcp-endpoint">(
+    "mushiki/mcp-endpoint",
+    fn,
+  )
 }

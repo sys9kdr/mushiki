@@ -21,9 +21,12 @@ import { csrf, csrfToken } from "../middleware/csrf.ts"
 import { derive } from "../middleware/derive.ts"
 import { etag } from "../middleware/etag.ts"
 import { withHeaders } from "../middleware/headers.ts"
+import { health } from "../middleware/health.ts"
 import { errorResponse, HttpError, isHttpError } from "../middleware/http-error.ts"
 import { ipRestriction } from "../middleware/ip-restriction.ts"
 import { createJwtVerifier, jwt, verifyJwt } from "../middleware/jwt.ts"
+import { mcpEndpoint } from "../middleware/mcp-endpoint.ts"
+import { openApiDocs } from "../middleware/openapi-docs.ts"
 import { createOverloadGuard } from "../middleware/overload.ts"
 import { definePlugin } from "../middleware/plugin.ts"
 import { proxy, proxyMiddleware } from "../middleware/proxy.ts"
@@ -526,6 +529,29 @@ const pluginOptions: AppOptions<{ count: number }> = {
 const pluginPolicy: DuplicatePluginOption = "skip"
 app.plugin(typedPlugin)
 
+// Plugin identity metadata is read-only at the type level too.
+// @ts-expect-error plugin id is read-only
+typedPlugin.id = "other"
+// @ts-expect-error plugin version is read-only
+typedPlugin.version = "2.0.0"
+// @ts-expect-error plugin dependsOn is read-only
+typedPlugin.dependsOn = []
+// @ts-expect-error plugin dependsOn array is readonly
+typedPlugin.dependsOn.push("other")
+const readonlyDepsPlugin = definePlugin({
+  id: "readonly-deps",
+  dependsOn: ["base"] as const,
+  fn: () => {},
+})
+type _ReadonlyDepsPluginId = Expect<Equal<typeof readonlyDepsPlugin.id, "readonly-deps">>
+const healthPluginId: "mushiki/health" = health().id
+const openApiDocsPluginId: "mushiki/openapi-docs" = openApiDocs().id
+const mcpEndpointPluginId: "mushiki/mcp-endpoint" = mcpEndpoint().id
+void healthPluginId
+void openApiDocsPluginId
+void mcpEndpointPluginId
+void readonlyDepsPlugin
+
 // definePlugin preserves expression-returning plugin types for route-map widening.
 const expressionPlugin = definePlugin({
   id: "expression-plugin",
@@ -693,6 +719,8 @@ definePlugin({ fn: () => {} })
 definePlugin({ id: "missing-fn" })
 // @ts-expect-error dependsOn entries must be strings
 definePlugin({ id: "bad-deps", dependsOn: [1], fn: () => {} })
+// @ts-expect-error version must be a string
+definePlugin({ id: "bad-version", version: 1, fn: () => {} })
 
 // --- state widening -------------------------------------------------------
 

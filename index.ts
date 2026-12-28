@@ -104,12 +104,14 @@ import {
 import {
   currentInspectionRevision,
   inspectRoutes,
+  pluginRouteMetaSavepoint,
   setRouteMeta,
   type CanonicalResponseStatusKey,
   type RouteInspection,
   type RouteMeta,
 } from "./middleware/route-meta.ts"
 import {
+  PLUGIN_SAVEPOINT,
   PluginRegistry,
   type DuplicatePluginOption,
   type Plugin,
@@ -737,9 +739,9 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
   private readonly trailingSlashMode: TrailingSlashMode
   private readonly duplicateRouteMode: DuplicateRouteOption
   private readonly pluginRegistry: PluginRegistry
-  private readonly duplicateRouteDiagnostics: DuplicateRouteDiagnostic[] = []
-  private readonly routeMethodIndex = new Map<string, Map<Method, string>>()
-  private readonly routePatterns = new Map<string, RoutePatternMeta>()
+  private duplicateRouteDiagnostics: DuplicateRouteDiagnostic[] = []
+  private routeMethodIndex = new Map<string, Map<Method, string>>()
+  private routePatterns = new Map<string, RoutePatternMeta>()
   private basePathPrefix = ""
   private groupPrefix = ""
   private readonly lifecycle: LifecycleRuntime = {
@@ -2521,6 +2523,57 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
   plugin(plugin: (app: any) => any): any {
     this.pluginRegistry.run(this, plugin)
     return this
+  }
+
+  /**
+   * Capture every mutable definition-time registration field so a failing
+   * plugin body can be rolled back atomically. Request-time runtime state is
+   * intentionally excluded.
+   */
+  private [PLUGIN_SAVEPOINT](): () => void {
+    const routes = this.routes.slice()
+    const middlewares = this.middlewares.slice()
+    const responseFinalizers = this.responseFinalizers.slice()
+    const errorHandler = this.errorHandler
+    const fallback = this.fallback
+    const wsHandler = this.wsHandler
+    const startHooks = this.startHooks.slice()
+    const shutdownHooks = this.shutdownHooks.slice()
+    const waitUntilErrorHandler = this.waitUntilErrorHandler
+    const basePathPrefix = this.basePathPrefix
+    const groupPrefix = this.groupPrefix
+    const duplicateRouteDiagnostics = this.duplicateRouteDiagnostics.slice()
+    const routePatterns = new Map(this.routePatterns)
+    const routeMethodIndex = new Map(
+      [...this.routeMethodIndex].map(([path, methods]) => [path, new Map(methods)]),
+    )
+    const restoreRouteMeta = pluginRouteMetaSavepoint(this)
+    const cron = this.cronScheduler as unknown as {
+      entries: unknown[]
+      errorHandler: unknown
+    }
+    const cronEntries = cron.entries.slice()
+    const cronErrorHandler = cron.errorHandler
+    return () => {
+      this.routes = routes
+      this.middlewares = middlewares
+      this.responseFinalizers = responseFinalizers
+      this.errorHandler = errorHandler
+      this.fallback = fallback
+      this.wsHandler = wsHandler
+      this.startHooks = startHooks
+      this.shutdownHooks = shutdownHooks
+      this.waitUntilErrorHandler = waitUntilErrorHandler
+      this.basePathPrefix = basePathPrefix
+      this.groupPrefix = groupPrefix
+      this.duplicateRouteDiagnostics = duplicateRouteDiagnostics
+      this.routePatterns = routePatterns
+      this.routeMethodIndex = routeMethodIndex
+      restoreRouteMeta()
+      cron.entries = cronEntries
+      cron.errorHandler = cronErrorHandler
+      this.requestPlan = undefined
+    }
   }
 
   onStart(hook: LifecycleHook): this {
