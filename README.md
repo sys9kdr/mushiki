@@ -1457,6 +1457,27 @@ The framework provides composition.
 
 The ecosystem provides policies.
 
+### Adding a middleware subpath
+
+Scaffold a new public middleware subpath with:
+
+```sh
+bun run new:middleware <name> --dry-run
+bun run new:middleware <name>
+```
+
+`<name>` is lowercase kebab-case. The generator creates
+`middleware/<name>.ts` and `middleware/<name>.test.ts` and updates
+`scripts/manifest.ts`, `package.json#exports`, the root `index.ts` export, and
+the `scripts/size.ts` budget without overwriting existing files. Then finish
+the checklist printed by the command: document the subpath in this README,
+add type tests under `test-d/` (and `test-d/tsconfig.json`) when public types
+change, add a bench scenario for hot-path middleware, and run
+`bun run verify:coverage`. `scripts/pack-check.ts` and `scripts/size.ts`
+derive their subpath lists from `scripts/manifest.ts`; see
+[`docs/publishing.md`](docs/publishing.md#adding-a-middleware-subpath) for
+the full workflow.
+
 ---
 
 # What Mushiki Is Not

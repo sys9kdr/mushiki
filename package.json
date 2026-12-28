@@ -304,6 +304,7 @@
   },
   "scripts": {
     "dev": "bun run examples/dev.ts",
+    "new:middleware": "bun scripts/new-middleware.ts",
     "lint": "bun scripts/lint.ts",
     "test": "bun test --parallel",
     "typecheck": "tsc --noEmit",
