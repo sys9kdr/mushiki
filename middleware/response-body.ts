@@ -98,8 +98,9 @@ export function collectResponseBody(
   res: Response,
   maxSize: number,
   waitForFirst = false,
+  body: ReadableStream<Uint8Array> = res.body!,
 ): CollectedBody | Promise<CollectedBody> {
-  const reader = res.body!.getReader() as unknown as BodyReader
+  const reader = body.getReader() as unknown as BodyReader
   const chunks: Uint8Array[] = []
   let total = 0
   while (true) {

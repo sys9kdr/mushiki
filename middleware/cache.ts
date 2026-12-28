@@ -111,6 +111,7 @@ const DEFAULT_MAX_ENTRIES = 1000
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 const EMPTY_BYTES = new Uint8Array(0)
+const EMPTY_VARY: string[] = []
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
 export function memoryCacheStore(options: MemoryCacheStoreOptions = {}): MemoryCacheStore {
@@ -532,37 +533,64 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     return finish(result)
   }
 
-  // Immutable per-entry Headers template for repeated hits. Response copies
-  // the template, so it is never mutated or shared across responses.
-  const headerTemplates = new WeakMap<CacheEntry, Headers>()
+  // Immutable per-entry Response templates for repeated hits. Constructing a
+  // Response from a cached Response init copies status/headers directly in
+  // Bun and avoids re-reading or rebuilding Headers on every hit.
+  const getTemplates = new WeakMap<CacheEntry, Response>()
+  const headTemplates = new WeakMap<CacheEntry, Response>()
+
+  const buildHeaders = (entries: readonly [string, string][]): Headers => {
+    const headers = new Headers()
+    for (const [name, value] of entries) headers.append(name, value)
+    return headers
+  }
+
+  const buildGetTemplate = (entry: CacheEntry): Response =>
+    new Response(null, {
+      status: entry.status,
+      statusText: entry.statusText,
+      headers: entry.headers.length === 0 ? undefined : buildHeaders(entry.headers),
+    })
+
+  const buildHeadTemplate = (entry: CacheEntry): Response => {
+    const headers = buildHeaders(entry.headers)
+    if (!headers.has("content-length")) {
+      headers.set("content-length", String(entry.body.byteLength))
+    }
+    return new Response(null, {
+      status: entry.status,
+      statusText: entry.statusText,
+      headers,
+    })
+  }
 
   const buildResponse = (
     entry: CacheEntry,
     isHead: boolean,
     cacheTemplate = false,
   ): Response => {
-    let template = cacheTemplate ? headerTemplates.get(entry) : undefined
-    if (template === undefined) {
-      template = new Headers()
-      for (const [name, value] of entry.headers) template.append(name, value)
-      if (cacheTemplate && !isHead) headerTemplates.set(entry, template)
-    } else if (isHead) {
-      template = new Headers(template)
+    if (cacheTemplate) {
+      const templates = isHead ? headTemplates : getTemplates
+      let template = templates.get(entry)
+      if (template === undefined) {
+        template = isHead ? buildHeadTemplate(entry) : buildGetTemplate(entry)
+        templates.set(entry, template)
+      }
+      return new Response(isHead ? null : entry.body, template)
     }
     if (isHead) {
-      if (!template.has("content-length")) {
-        template.set("content-length", String(entry.body.byteLength))
-      }
-      return new Response(null, {
+      return new Response(null, buildHeadTemplate(entry))
+    }
+    if (entry.headers.length === 0) {
+      return new Response(entry.body, {
         status: entry.status,
         statusText: entry.statusText,
-        headers: template,
       })
     }
     return new Response(entry.body, {
       status: entry.status,
       statusText: entry.statusText,
-      headers: template,
+      headers: buildHeaders(entry.headers),
     })
   }
 
@@ -589,19 +617,26 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
       settle(null)
       return res
     }
-    if (!isStorableResponse(res)) {
+    const status = res.status
+    const statusText = res.statusText
+    const headers = res.headers
+    if (!isStorableResponse(status, headers)) {
       settle(null)
       return res
     }
-    const knownLength = parseContentLength(res.headers)
+    const knownLength = parseContentLength(headers)
     if (knownLength !== undefined && knownLength > maxBodyBytes) {
       settle(null)
       return res
     }
-    if (res.body === null) {
+    const body = res.body
+    if (body === null) {
       return storeResponse(
         ctx,
         res,
+        status,
+        statusText,
+        headers,
         EMPTY_BYTES,
         rawKey,
         lookupKey,
@@ -612,7 +647,7 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     }
     let collected: CollectedBody | Promise<CollectedBody>
     try {
-      collected = collectResponseBody(res, maxBodyBytes)
+      collected = collectResponseBody(res, maxBodyBytes, false, body)
     } catch (error) {
       fail(error)
       throw error
@@ -623,6 +658,9 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
           finishCollected(
             ctx,
             res,
+            status,
+            statusText,
+            headers,
             result,
             rawKey,
             lookupKey,
@@ -639,6 +677,9 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     return finishCollected(
       ctx,
       res,
+      status,
+      statusText,
+      headers,
       collected,
       rawKey,
       lookupKey,
@@ -651,6 +692,9 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
   const finishCollected = (
     ctx: Context<any>,
     res: Response,
+    status: number,
+    statusText: string,
+    headers: Headers,
     collected: CollectedBody,
     rawKey: string,
     lookupKey: string,
@@ -661,14 +705,17 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     if (collected.kind === "stream") {
       settle(null)
       return new Response(collected.stream, {
-        status: res.status,
-        statusText: res.statusText,
-        headers: new Headers(res.headers),
+        status,
+        statusText,
+        headers,
       })
     }
     return storeResponse(
       ctx,
       res,
+      status,
+      statusText,
+      headers,
       collected.bytes,
       rawKey,
       lookupKey,
@@ -681,6 +728,9 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
   const storeResponse = (
     ctx: Context<any>,
     res: Response,
+    status: number,
+    statusText: string,
+    headers: Headers,
     bytes: Uint8Array,
     rawKey: string,
     lookupKey: string,
@@ -695,13 +745,13 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     try {
       const req = ctx.req
       // isStorableResponse already rejected `Vary: *`, so null cannot occur.
-      const responseVary = parseVary(res.headers) ?? []
-      const extraVary = responseVary.filter((name) => !configuredVarySet.has(name))
+      const responseVary = parseVary(headers) ?? EMPTY_VARY
       fullKey = lookupKey
-      if (extraVary.length > 0) {
-        fullKey = lookupKey + "\0rv" + varySuffix(req, responseVary)
-      }
       if (responseVary.length > 0) {
+        const extraVary = responseVary.filter((name) => !configuredVarySet.has(name))
+        if (extraVary.length > 0) {
+          fullKey = lookupKey + "\0rv" + varySuffix(req, responseVary)
+        }
         varyRecord = responseVary.map((name) => [name, req.headers.get(name)])
       }
       if (typeof tagsOption === "function") {
@@ -721,9 +771,9 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
         tags = [...tagsOption]
       }
       entry = {
-        status: res.status,
-        statusText: res.statusText,
-        headers: snapshotHeaders(res.headers),
+        status,
+        statusText,
+        headers: snapshotHeaders(headers),
         body: bytes,
         expiresAt: Date.now() + ttlMs,
         tags,
@@ -929,7 +979,7 @@ function varySuffix(req: Request, names: readonly string[]): string {
 
 function parseVary(headers: Headers): string[] | null {
   const raw = headers.get("vary")
-  if (raw === null) return []
+  if (raw === null) return EMPTY_VARY
   const names: string[] = []
   const seen = new Set<string>()
   for (const part of raw.split(",")) {
@@ -952,11 +1002,9 @@ function hasCacheDirective(header: string, directive: string): boolean {
   return false
 }
 
-function isStorableResponse(res: Response): boolean {
-  const status = res.status
+function isStorableResponse(status: number, headers: Headers): boolean {
   if (status < 200 || status > 299) return false
   if (status === 204 || status === 205 || status === 206) return false
-  const headers = res.headers
   if (headers.has("content-range")) return false
   if (headers.has("set-cookie")) return false
   const cacheControl = headers.get("cache-control")
@@ -975,8 +1023,8 @@ function isStorableResponse(res: Response): boolean {
 
 function snapshotHeaders(headers: Headers): [string, string][] {
   const entries: [string, string][] = []
-  headers.forEach((value, name) => {
+  for (const [name, value] of headers) {
     entries.push([name, value])
-  })
+  }
   return entries
 }
