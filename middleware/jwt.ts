@@ -705,11 +705,11 @@ function createJwksManager(
     kid: string | undefined,
     signingInput: Uint8Array,
     signature: Uint8Array,
-  ): Promise<{ found: boolean; valid: boolean }> => {
-    if (cache === null) return { found: false, valid: false }
-    if (nowMs() - cache.fetchedAt >= cacheTtlMs) return { found: false, valid: false }
+  ): Promise<{ found: false } | { found: true; valid: boolean }> => {
+    if (cache === null) return { found: false }
+    if (nowMs() - cache.fetchedAt >= cacheTtlMs) return { found: false }
     const candidates = selectEntries(cache.entries, alg, kid)
-    if (candidates.length === 0) return { found: false, valid: false }
+    if (candidates.length === 0) return { found: false }
     const valid = await verifyEntries(candidates, alg, signingInput, signature)
     return { found: true, valid }
   }

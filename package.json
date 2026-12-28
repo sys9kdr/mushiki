@@ -307,9 +307,9 @@
     "new:middleware": "bun scripts/new-middleware.ts",
     "lint": "bun scripts/lint.ts",
     "test": "bun test --parallel",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "smoke": "bun run examples/smoke.ts",
-    "test:types": "tsc --noEmit -p test-d/tsconfig.json",
+    "test:types": "bun check -p test-d/tsconfig.json",
     "test:fc": "bun test test/fast-check test/security-property.test.ts",
     "test:fc:nightly": "MUSHIKI_FC_RUNS=1000 bun test test/fast-check test/security-property.test.ts",
     "test:test262": "bun scripts/test262.ts",
@@ -350,7 +350,7 @@
     "elysia": "1.4.34",
     "fast-check": "4.11.1",
     "hono": "5.0.5",
-    "typescript": "^7"
+    "typescript": "^7.1.2"
   },
   "peerDependencies": {
     "@types/bun": ">=1.0.0"

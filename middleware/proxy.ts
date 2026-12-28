@@ -1,6 +1,6 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { isSecure } from "./client-ip.ts"
-import { markSingleNext } from "./internal.ts"
+import { assertNever, markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
 
 /**
@@ -1074,12 +1074,21 @@ function prepareHeaders(extra: ProxyHeaders | undefined): PreparedHeaders | unde
   }
   let mayIntroduceHopByHop = false
   for (const op of ops) {
-    if (op.kind === "delete") continue
-    const lower = op.name.toLowerCase()
-    if (HOP_BY_HOP.has(lower) || lower.startsWith("proxy-")) {
-      mayIntroduceHopByHop = true
-      break
+    switch (op.kind) {
+      case "delete":
+        continue
+      case "set":
+      case "append": {
+        const lower = op.name.toLowerCase()
+        if (HOP_BY_HOP.has(lower) || lower.startsWith("proxy-")) {
+          mayIntroduceHopByHop = true
+        }
+        break
+      }
+      default:
+        assertNever(op, "unexpected proxy header op")
     }
+    if (mayIntroduceHopByHop) break
   }
   return {
     mayIntroduceHopByHop,
@@ -1087,9 +1096,19 @@ function prepareHeaders(extra: ProxyHeaders | undefined): PreparedHeaders | unde
       for (let i = 0; i < ops.length; i++) {
         const op = ops[i]
         if (op === undefined) continue
-        if (op.kind === "delete") headers.delete(op.name)
-        else if (op.kind === "set") headers.set(op.name, op.value)
-        else headers.append(op.name, op.value)
+        switch (op.kind) {
+          case "delete":
+            headers.delete(op.name)
+            break
+          case "set":
+            headers.set(op.name, op.value)
+            break
+          case "append":
+            headers.append(op.name, op.value)
+            break
+          default:
+            assertNever(op, "unexpected proxy header op")
+        }
       }
     },
   }

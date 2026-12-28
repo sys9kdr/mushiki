@@ -1,5 +1,5 @@
 import type { Context, Middleware } from "../index.ts"
-import { markSingleNext } from "./internal.ts"
+import { assertNever, markSingleNext } from "./internal.ts"
 import {
   collectResponseBody,
   isStreamingResponse,
@@ -702,27 +702,31 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     settle: (entry: CacheEntry | null) => void,
     fail: (error: unknown) => void,
   ): Response | Promise<Response> => {
-    if (collected.kind === "stream") {
-      settle(null)
-      return new Response(collected.stream, {
-        status,
-        statusText,
-        headers,
-      })
+    switch (collected.kind) {
+      case "stream":
+        settle(null)
+        return new Response(collected.stream, {
+          status,
+          statusText,
+          headers,
+        })
+      case "complete":
+        return storeResponse(
+          ctx,
+          res,
+          status,
+          statusText,
+          headers,
+          collected.bytes,
+          rawKey,
+          lookupKey,
+          isHead,
+          settle,
+          fail,
+        )
+      default:
+        return assertNever(collected, "unexpected cache body result")
     }
-    return storeResponse(
-      ctx,
-      res,
-      status,
-      statusText,
-      headers,
-      collected.bytes,
-      rawKey,
-      lookupKey,
-      isHead,
-      settle,
-      fail,
-    )
   }
 
   const storeResponse = (
@@ -819,11 +823,19 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     if (existing) {
       const req = ctx.req
       return existing.then((result) => {
-        if (result.kind === "error") throw result.error
-        if (result.kind === "entry" && isUsable(result.entry, req)) {
-          return serveHit(ctx, result.entry, rawKey, isHead)
+        switch (result.kind) {
+          case "error":
+            throw result.error
+          case "entry":
+            if (isUsable(result.entry, req)) {
+              return serveHit(ctx, result.entry, rawKey, isHead)
+            }
+            return next()
+          case "miss":
+            return next()
+          default:
+            return assertNever(result, "unexpected cache flight result")
         }
-        return next()
       })
     }
 

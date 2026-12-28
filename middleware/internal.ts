@@ -84,6 +84,15 @@ export function assertFunction(value: unknown, who: string): void {
   }
 }
 
+/**
+ * Exhaustiveness helper for discriminated unions. Reaching this at runtime
+ * means an unhandled variant escaped; adding a variant without handling it
+ * fails to typecheck at the call site.
+ */
+export function assertNever(value: never, context = "unexpected value"): never {
+  throw new TypeError(`${context}: ${String(value)}`)
+}
+
 /** Append a Vary token unless already present (case-insensitive, "*" wins). */
 export function appendVary(headers: Headers, value: string): void {
   const existing = headers.get("vary")
