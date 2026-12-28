@@ -1,16 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  cron,
-  definePlugin,
-  getRouteMeta,
-  getRouteMetaMap,
-  health,
-  mcpEndpoint,
-  openApiDocs,
-  type App,
-  type Plugin,
-} from "../index.ts"
+import { createApp, type App, type Plugin } from "../index.ts"
+import { cron } from "./cron.ts"
+import { health } from "./health.ts"
+import { mcpEndpoint } from "./mcp-endpoint.ts"
+import { openApiDocs } from "./openapi-docs.ts"
+import { definePlugin } from "./plugin.ts"
+import { getRouteMeta, getRouteMetaMap } from "./route-meta.ts"
 import { send } from "../test/helpers.ts"
 
 const PLUGIN_META = Symbol.for("mushiki.plugin")
@@ -183,8 +178,8 @@ describe("plugin transactional rollback", () => {
         pluginApp.onShutdown(() => {})
         pluginApp.describe("/existing", { summary: "changed" })
         pluginApp.describe("/only-meta", { summary: "new" })
-        pluginApp.cron("* * * * *", () => {}, { unref: true, name: "failed-job" })
-        pluginApp.onCronError(() => {})
+        pluginApp.plugin(cron("* * * * *", () => {}, { unref: true, name: "failed-job" }))
+        pluginApp.plugin(cron.onError(() => {}))
         pluginApp.onError(() => new Response("custom-error", { status: 500 }))
         pluginApp.notFound(() => new Response("custom-404", { status: 404 }))
         pluginApp.websocket({ open() {} } as any)
@@ -209,8 +204,6 @@ describe("plugin transactional rollback", () => {
     expect(getRouteMeta(app, "/only-meta")).toBeUndefined()
     expect(getRouteMetaMap(app)).toEqual(beforeMeta)
     expect(app.diagnostics()).toEqual(beforeDiagnostics)
-    expect((app as any).cronScheduler.entries).toHaveLength(0)
-    expect((app as any).cronScheduler.errorHandler).toBeUndefined()
     expect((app as any).startHooks).toHaveLength(0)
     expect((app as any).shutdownHooks).toHaveLength(0)
     expect((app as any).wsHandler).toBeUndefined()
@@ -235,6 +228,73 @@ describe("plugin transactional rollback", () => {
     app.plugin(nested)
     expect(nestedRuns).toBe(2)
     expect((await send(app, "/nested")).status).toBe(200)
+  })
+
+  test("rolls back cron registrations and error handlers on plugin failure", () => {
+    const app = createApp()
+    const calls: Array<{ schedule: string; handler: () => unknown }> = []
+    const originalCron = Bun.cron
+    ;(Bun as any).cron = Object.assign(
+      (schedule: string, handler: () => unknown) => {
+        const job = {
+          cron: schedule,
+          handler,
+          stop() {
+            return job
+          },
+          ref() {
+            return job
+          },
+          unref() {
+            return job
+          },
+          [Symbol.dispose]() {},
+        }
+        calls.push({ schedule, handler })
+        return job
+      },
+      { parse: originalCron.parse },
+    )
+    const errors: unknown[][] = []
+    const originalError = console.error
+    try {
+      expect(() =>
+        app.plugin(
+          definePlugin({
+            id: "cron-fail",
+            fn: (pluginApp) => {
+              pluginApp.plugin(cron("* * * * *", () => {}, { name: "failed" }))
+              pluginApp.plugin(cron.onError(() => {}))
+              throw new Error("cron-boom")
+            },
+          }),
+        ),
+      ).toThrow("cron-boom")
+      expect((app as any).startHooks).toHaveLength(0)
+      expect((app as any).shutdownHooks).toHaveLength(0)
+
+      app.plugin(
+        cron(
+          "* * * * *",
+          () => {
+            throw new Error("new-job")
+          },
+          { name: "new" },
+        ),
+      )
+      expect((app as any).startHooks).toHaveLength(1)
+      ;(app as any).startHooks[0](undefined)
+      expect(calls).toHaveLength(1)
+      console.error = (...args: unknown[]) => {
+        errors.push(args)
+      }
+      calls[0]!.handler()
+      expect(errors.some((args) => String(args[0]).includes("cron job failed"))).toBe(true)
+      ;(app as any).shutdownHooks[0](undefined)
+    } finally {
+      console.error = originalError
+      ;(Bun as any).cron = originalCron
+    }
   })
 
   test("rolls back anonymous plugin failures and restores route indexes", async () => {
@@ -566,9 +626,37 @@ describe("built-in plugin identity policy", () => {
       .plugin(first)
       .plugin(second)
       .plugin(first)
-    expect(
-      (app as any).cronScheduler.entries.map((entry: any) => entry.options.name),
-    ).toEqual(["first-job", "second-job", "first-job"])
+    expect((app as any).startHooks).toHaveLength(1)
+    expect((app as any).shutdownHooks).toHaveLength(1)
+    const schedules: string[] = []
+    const original = Bun.cron
+    ;(Bun as any).cron = Object.assign(
+      (schedule: string) => {
+        schedules.push(schedule)
+        const job = {
+          cron: schedule,
+          stop() {
+            return job
+          },
+          ref() {
+            return job
+          },
+          unref() {
+            return job
+          },
+          [Symbol.dispose]() {},
+        }
+        return job
+      },
+      { parse: original.parse },
+    )
+    try {
+      ;(app as any).startHooks[0](undefined)
+      expect(schedules).toEqual(["* * * * *", "* * * * *", "* * * * *"])
+      ;(app as any).shutdownHooks[0](undefined)
+    } finally {
+      ;(Bun as any).cron = original
+    }
   })
 })
 

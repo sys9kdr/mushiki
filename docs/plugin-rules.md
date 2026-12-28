@@ -25,8 +25,10 @@ callback), not from a plugin wrapper or registration option.
 
 Plugins are definition-time only. They should mutate the app through the public
 definition-time `App` API (`get`, `post`, `use`, `finalize`, `describe`,
-`onStart`, `onShutdown`, `cron`, `onCronError`, `onError`, `notFound`,
-`websocket`, `basePath`, `group`, nested `plugin`, and similar methods).
+`onStart`, `onShutdown`, `onError`, `notFound`, `websocket`, `basePath`,
+`group`, nested `plugin`, and similar methods; cron jobs are registered through
+the optional plugin API `app.plugin(cron(...))` / `app.plugin(cron.onError(...))`
+from `mushiki/cron`).
 Calling request-time or lifecycle APIs such as `app.request()`, `app.start()`,
 or `app.stop()` from a plugin body is outside the transaction contract: those
 side effects are not rolled back.
@@ -168,7 +170,8 @@ state is restored exactly to its value before that invocation:
 - middleware and response finalizer registrations;
 - start and shutdown lifecycle hooks;
 - per-app route metadata (including merged metadata on existing paths);
-- cron scheduler entries and the app cron error handler;
+- optional cron plugin scheduler registrations and cron error handlers,
+  captured through the app feature-savepoint registry;
 - the waitUntil error handler, error handler, notFound fallback, and global
   WebSocket handler;
 - `basePathPrefix` and `groupPrefix`;
@@ -202,7 +205,7 @@ guarded. A plugin that calls runtime lifecycle APIs has the same boundary.
 | `health()` | `"mushiki/health"` | Single instance per app; `"skip"` skips a second instance, `"error"` throws a duplicate id error |
 | `openApiDocs()` | `"mushiki/openapi-docs"` | Single instance per app; same duplicate policy |
 | `mcpEndpoint()` | `"mushiki/mcp-endpoint"` | Single instance per app; same duplicate policy |
-| `cron()` | anonymous | Multi-instance; every registration adds a schedule even under `duplicatePlugins: "error"` |
+| `cron()` / `cron.onError()` | anonymous | Multi-instance; every registration adds a schedule or error handler even under `duplicatePlugins: "error"` |
 
 Built-ins use the same read-only metadata shape as `definePlugin()`. Because
 they are identified, registering `health()` twice on one app under the default
@@ -415,7 +418,7 @@ Behavioral changes to note:
   same app keeps the first and skips the second; use `duplicatePlugins: "error"`
   to catch accidental duplicates. Register them on separate apps or compose
   custom routes if multiple endpoints are required.
-- `cron()` remains anonymous, so multiple schedules are unaffected.
+- `cron()` is registered through the optional plugin API (`app.plugin(cron(...))`, `cron.onError(...)`) and remains anonymous, so multiple schedules are unaffected.
 - Metadata under `Symbol.for("mushiki.plugin")` from another module copy is now
   recognized for identity; malformed metadata throws.
 - Internal-only helpers (`PLUGIN_SAVEPOINT`, `createBuiltInPlugin`,

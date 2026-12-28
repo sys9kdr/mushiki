@@ -78,7 +78,7 @@ export const PLUGIN_SAVEPOINT: unique symbol = Symbol.for(
   "mushiki.pluginSavepoint",
 ) as any
 
-type PluginSavepoint = () => void
+type PluginSavepoint = { commit(): void; rollback(): void }
 
 type TransactionalApp = {
   [PLUGIN_SAVEPOINT]?: () => PluginSavepoint
@@ -226,9 +226,10 @@ export class PluginRegistry {
         const registeredBefore = new Map(registered)
         try {
           invoke(app, plugin)
+          savepoint?.commit()
         } catch (error) {
           restoreRegistered(registeredBefore)
-          if (savepoint) savepoint()
+          savepoint?.rollback()
           throw error
         }
         return
@@ -271,9 +272,10 @@ export class PluginRegistry {
       try {
         invoke(app, plugin)
         registered.set(id, meta)
+        savepoint?.commit()
       } catch (error) {
         restoreRegistered(registeredBefore)
-        if (savepoint) savepoint()
+        savepoint?.rollback()
         throw error
       } finally {
         active.pop()

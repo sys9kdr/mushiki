@@ -34,3 +34,76 @@ export function registerStaticDirHandler(handler: StaticDirHandler): void {
 export function getStaticDirHandler(): StaticDirHandler | undefined {
   return staticDirHandler
 }
+
+
+type FeatureSavepoint = () => () => void
+type FeatureTransaction = { restores: Array<() => void>; done: boolean }
+
+const appFeatureSavepoints = new WeakMap<object, Set<FeatureSavepoint>>()
+const activeFeatureTransactions = new WeakMap<object, FeatureTransaction[]>()
+
+/**
+ * Register an optional feature's definition-time state savepoint for an app.
+ * If a plugin transaction is already active, the provider is snapshotted
+ * immediately so mutations made during the current plugin body roll back too.
+ * @internal
+ */
+export function registerAppFeatureSavepoint(
+  app: object,
+  savepoint: FeatureSavepoint,
+): void {
+  let set = appFeatureSavepoints.get(app)
+  if (set === undefined) {
+    set = new Set()
+    appFeatureSavepoints.set(app, set)
+  } else if (set.has(savepoint)) {
+    return
+  }
+  set.add(savepoint)
+  const stack = activeFeatureTransactions.get(app)
+  if (stack !== undefined) {
+    for (const transaction of stack) {
+      if (!transaction.done) transaction.restores.push(savepoint())
+    }
+  }
+}
+
+/**
+ * Capture all registered optional feature state for one plugin transaction.
+ * Call `commit()` on success or `rollback()` on failure.
+ * @internal
+ */
+export function captureAppFeatureSavepoints(app: object): {
+  commit(): void
+  rollback(): void
+} {
+  const transaction: FeatureTransaction = { restores: [], done: false }
+  let stack = activeFeatureTransactions.get(app)
+  if (stack === undefined) {
+    stack = []
+    activeFeatureTransactions.set(app, stack)
+  }
+  stack.push(transaction)
+  const set = appFeatureSavepoints.get(app)
+  if (set !== undefined) {
+    for (const savepoint of set) transaction.restores.push(savepoint())
+  }
+  const finish = () => {
+    transaction.done = true
+    const index = stack.indexOf(transaction)
+    if (index >= 0) stack.splice(index, 1)
+    if (stack.length === 0) activeFeatureTransactions.delete(app)
+  }
+  return {
+    commit() {
+      finish()
+    },
+    rollback() {
+      if (transaction.done) return
+      finish()
+      for (let index = transaction.restores.length - 1; index >= 0; index--) {
+        transaction.restores[index]!()
+      }
+    },
+  }
+}

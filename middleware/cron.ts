@@ -1,6 +1,7 @@
 import type { App, Plugin } from "../index.ts"
 import { isThenable } from "./thenable.ts"
 import { assertFunction } from "./internal.ts"
+import { registerAppFeatureSavepoint } from "./symbols.ts"
 
 /** A cron schedule: a 5-field expression or nickname (e.g. `"@hourly"`). */
 export type CronSchedule = Bun.CronWithAutocomplete
@@ -97,7 +98,21 @@ type CronEntry = {
  * `start()` registers the Bun jobs and `stop()` cancels them. Both are
  * idempotent and safe to call repeatedly across start/stop/restart cycles.
  */
+const CRON_SAVEPOINT: unique symbol = Symbol("mushiki.cronSavepoint")
+
 export class CronScheduler {
+  [CRON_SAVEPOINT](): () => void {
+    const entries = this.entries.slice()
+    const errorHandler = this.errorHandler
+    const active = this.active
+    return () => {
+      this.entries.length = 0
+      this.entries.push(...entries)
+      this.errorHandler = errorHandler
+      this.active = active
+    }
+  }
+
   private readonly entries: CronEntry[] = []
   private errorHandler: CronErrorHandler | undefined
   private active = false
@@ -289,8 +304,17 @@ const cronAppStates = new WeakMap<object, CronAppState>()
 function cronStateFor<State>(app: App<State>): CronAppState {
   let state = cronAppStates.get(app)
   if (state === undefined) {
-    state = { scheduler: new CronScheduler(), hooksInstalled: false }
-    cronAppStates.set(app, state)
+    const created: CronAppState = { scheduler: new CronScheduler(), hooksInstalled: false }
+    state = created
+    cronAppStates.set(app, created)
+    registerAppFeatureSavepoint(app, () => {
+      const restoreScheduler = created.scheduler[CRON_SAVEPOINT]()
+      const hooksInstalled = created.hooksInstalled
+      return () => {
+        restoreScheduler()
+        created.hooksInstalled = hooksInstalled
+      }
+    })
   }
   return state
 }

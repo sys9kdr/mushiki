@@ -74,6 +74,7 @@ import {
   normalizeRoutePrefix,
 } from "./middleware/internal.ts"
 import {
+  captureAppFeatureSavepoints,
   getStaticDirHandler,
   HTTP_ERROR_RESPONSE,
   LIFECYCLE_EPOCH,
@@ -2530,7 +2531,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
    * plugin body can be rolled back atomically. Request-time runtime state is
    * intentionally excluded.
    */
-  private [PLUGIN_SAVEPOINT](): () => void {
+  private [PLUGIN_SAVEPOINT](): { commit(): void; rollback(): void } {
     const routes = this.routes.slice()
     const middlewares = this.middlewares.slice()
     const responseFinalizers = this.responseFinalizers.slice()
@@ -2548,31 +2549,30 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       [...this.routeMethodIndex].map(([path, methods]) => [path, new Map(methods)]),
     )
     const restoreRouteMeta = pluginRouteMetaSavepoint(this)
-    const cron = this.cronScheduler as unknown as {
-      entries: unknown[]
-      errorHandler: unknown
-    }
-    const cronEntries = cron.entries.slice()
-    const cronErrorHandler = cron.errorHandler
-    return () => {
-      this.routes = routes
-      this.middlewares = middlewares
-      this.responseFinalizers = responseFinalizers
-      this.errorHandler = errorHandler
-      this.fallback = fallback
-      this.wsHandler = wsHandler
-      this.startHooks = startHooks
-      this.shutdownHooks = shutdownHooks
-      this.waitUntilErrorHandler = waitUntilErrorHandler
-      this.basePathPrefix = basePathPrefix
-      this.groupPrefix = groupPrefix
-      this.duplicateRouteDiagnostics = duplicateRouteDiagnostics
-      this.routePatterns = routePatterns
-      this.routeMethodIndex = routeMethodIndex
-      restoreRouteMeta()
-      cron.entries = cronEntries
-      cron.errorHandler = cronErrorHandler
-      this.requestPlan = undefined
+    const featureTransaction = captureAppFeatureSavepoints(this)
+    return {
+      commit: () => {
+        featureTransaction.commit()
+      },
+      rollback: () => {
+        this.routes = routes
+        this.middlewares = middlewares
+        this.responseFinalizers = responseFinalizers
+        this.errorHandler = errorHandler
+        this.fallback = fallback
+        this.wsHandler = wsHandler
+        this.startHooks = startHooks
+        this.shutdownHooks = shutdownHooks
+        this.waitUntilErrorHandler = waitUntilErrorHandler
+        this.basePathPrefix = basePathPrefix
+        this.groupPrefix = groupPrefix
+        this.duplicateRouteDiagnostics = duplicateRouteDiagnostics
+        this.routePatterns = routePatterns
+        this.routeMethodIndex = routeMethodIndex
+        restoreRouteMeta()
+        featureTransaction.rollback()
+        this.requestPlan = undefined
+      },
     }
   }
 

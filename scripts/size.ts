@@ -76,7 +76,7 @@ export const BUDGETS: Record<string, Budget> = {
   "server-timing": { min: 8200, gzip: 3100 },
   "cache-policy": { min: 1900, gzip: 900 },
   "idle-timeout": { min: 700, gzip: 500 },
-  cron: { min: 3400, gzip: 1400 },
+  cron: { min: 3700, gzip: 1400 },
   "http-error": { min: 5000, gzip: 2200 },
   "static-dir": { min: 9300, gzip: 3400 },
   "route-meta": { min: 5700, gzip: 2350 },

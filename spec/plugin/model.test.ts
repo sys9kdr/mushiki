@@ -1,11 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import fc from "fast-check"
-import {
-  createApp,
-  definePlugin,
-  getRouteMetaMap,
-  type Plugin,
-} from "../../index.ts"
+import { createApp, type Plugin } from "../../index.ts"
+import { cron } from "../../middleware/cron.ts"
+import { definePlugin } from "../../middleware/plugin.ts"
+import { getRouteMetaMap } from "../../middleware/route-meta.ts"
 import { FC, check } from "../../test/fast-check/support.ts"
 import {
   emptyModelState,
@@ -122,7 +120,11 @@ const scenarioArb: fc.Arbitrary<Scenario> = fc
     }))
   })
 
-function buildRealPlugins(specs: readonly PluginSpec[], runs: number[]): Plugin<any>[] {
+function buildRealPlugins(
+  specs: readonly PluginSpec[],
+  runs: number[],
+  cronObserved: string[],
+): Plugin<any>[] {
   const real: Plugin<any>[] = []
   specs.forEach((spec, index) => {
     const body = (app: any): unknown => {
@@ -162,7 +164,15 @@ function buildRealPlugins(specs: readonly PluginSpec[], runs: number[]): Plugin<
             app.describe(action.path, { summary: action.summary })
             break
           case "cron":
-            app.cron("* * * * *", () => {}, { unref: true, name: action.name })
+            app.plugin(
+              cron(
+                "* * * * *",
+                (ctx: { name?: string }) => {
+                  if (ctx.name !== undefined) cronObserved.push(ctx.name)
+                },
+                { unref: true, name: action.name },
+              ),
+            )
             break
           case "basePath":
             app.basePath(action.prefix)
@@ -223,6 +233,7 @@ async function assertStateMatches(
   state: ModelState,
   specs: readonly PluginSpec[],
   runs: number[],
+  cronObserved: string[],
 ): Promise<void> {
   const inspections = app.inspect()
   const expectedPaths = state.routes
@@ -249,15 +260,45 @@ async function assertStateMatches(
     JSON.stringify(stableObject(actualMeta)) === JSON.stringify(stableObject(state.metadata)),
     `route metadata ${JSON.stringify(actualMeta)} != ${JSON.stringify(state.metadata)}`,
   )
-  const hookNames = app.startHooks.map((hook: any) => hook.name)
+  const hookNames = app.startHooks
+    .map((hook: any) => hook.name)
+    .filter((name: string) => name !== "")
   check(
     JSON.stringify(hookNames) === JSON.stringify(state.hooks),
     `start hooks ${JSON.stringify(hookNames)} != ${JSON.stringify(state.hooks)}`,
   )
-  const cronNames = app.cronScheduler.entries.map((entry: any) => entry.options.name)
+  cronObserved.length = 0
+  const originalCron = Bun.cron
+  const startedHandlers: Array<() => unknown> = []
+  ;(Bun as any).cron = Object.assign(
+    (_schedule: string, handler: () => unknown) => {
+      startedHandlers.push(handler)
+      const job = {
+        stop() {
+          return job
+        },
+        ref() {
+          return job
+        },
+        unref() {
+          return job
+        },
+        [Symbol.dispose]() {},
+      }
+      return job
+    },
+    { parse: originalCron.parse },
+  )
+  try {
+    for (const hook of app.startHooks) hook(undefined)
+    for (const handler of startedHandlers) handler()
+    for (const hook of app.shutdownHooks) hook(undefined)
+  } finally {
+    ;(Bun as any).cron = originalCron
+  }
   check(
-    JSON.stringify(cronNames) === JSON.stringify(state.cron),
-    `cron entries ${JSON.stringify(cronNames)} != ${JSON.stringify(state.cron)}`,
+    JSON.stringify(cronObserved) === JSON.stringify(state.cron),
+    `cron entries ${JSON.stringify(cronObserved)} != ${JSON.stringify(state.cron)}`,
   )
   check(
     app.basePathPrefix === state.basePath,
@@ -288,7 +329,8 @@ describe("plugin registration state-machine model", () => {
         const app: any = createApp({ duplicateRoutes: "ignore", duplicatePlugins: scenario.mode })
         app.get("/base", () => new Response("base"))
         const runs: number[] = []
-        const realPlugins = buildRealPlugins(scenario.specs, runs)
+        const cronObserved: string[] = []
+        const realPlugins = buildRealPlugins(scenario.specs, runs, cronObserved)
 
         for (const pluginIndex of scenario.ops) {
           const before = structuredClone(state)
@@ -319,7 +361,7 @@ describe("plugin registration state-machine model", () => {
               "failed registration did not roll back model state exactly",
             )
           }
-          await assertStateMatches(app, state, scenario.specs, runs)
+          await assertStateMatches(app, state, scenario.specs, runs, cronObserved)
         }
       }),
       { ...FC, numRuns: 80 },
