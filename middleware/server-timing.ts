@@ -48,33 +48,72 @@ export type ServerTimingOptions = {
   timingAllowOrigin?: ServerTimingCrossOrigin
 }
 
-const TOKEN_CHAR = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]$/
 const HEADER_VALUE_CHAR = /^[\x21-\x7e]+$/
+
+function isTokenChar(code: number): boolean {
+  if (code >= 48 && code <= 57) return true
+  if (code >= 65 && code <= 90) return true
+  if (code >= 97 && code <= 122) return true
+  switch (code) {
+    case 33: // !
+    case 35: // #
+    case 36: // $
+    case 37: // %
+    case 38: // &
+    case 39: // '
+    case 42: // *
+    case 43: // +
+    case 45: // -
+    case 46: // .
+    case 94: // ^
+    case 95: // _
+    case 96: // `
+    case 124: // |
+    case 126: // ~
+      return true
+    default:
+      return false
+  }
+}
 
 function sanitizeMetricName(value: unknown): string {
   if (typeof value !== "string") return ""
-  let out = ""
-  for (const char of value) {
-    if (TOKEN_CHAR.test(char)) out += char
+  const length = value.length
+  let i = 0
+  while (i < length && isTokenChar(value.charCodeAt(i))) i++
+  if (i === length) return value
+  let out = value.slice(0, i)
+  for (; i < length; i++) {
+    if (isTokenChar(value.charCodeAt(i))) out += value[i]
   }
   return out
 }
 
 function sanitizeDescription(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined
+  const length = value.length
+  if (length === 0) return undefined
   let out = ""
-  for (let i = 0; i < value.length; i++) {
+  let changed = false
+  for (let i = 0; i < length; i++) {
     const code = value.charCodeAt(i)
+    if (code >= 0x20 && code <= 0x7e && code !== 0x22 && code !== 0x5c) {
+      if (changed) out += value[i]
+      continue
+    }
+    if (!changed) {
+      changed = true
+      out = value.slice(0, i)
+    }
     if (code === 0x22 || code === 0x5c) {
       // Escape `"` and `\` for the quoted-string parameter.
       out += `\\${value[i]}`
     } else if (code === 0x09 || code === 0x0a || code === 0x0d) {
       out += " "
-    } else if (code >= 0x20 && code <= 0x7e) {
-      out += value[i]
     }
     // Other control characters and non-ASCII bytes are dropped.
   }
+  if (!changed) return value
   return out.length === 0 ? undefined : out
 }
 
@@ -94,10 +133,22 @@ function formatMetricFields(
   if (name.length === 0) return undefined
   const duration = formatDuration(rawDuration)
   if (duration === undefined) return undefined
-  let out = `${name};dur=${duration}`
   const description = sanitizeDescription(rawDescription)
-  if (description !== undefined) out += `;desc="${description}"`
-  return out
+  return description === undefined
+    ? `${name};dur=${duration}`
+    : `${name};dur=${duration};desc="${description}"`
+}
+
+function formatPreparedMetricFields(
+  name: string,
+  rawDuration: number,
+  description: string | undefined,
+): string | undefined {
+  const duration = formatDuration(rawDuration)
+  if (duration === undefined) return undefined
+  return description === undefined
+    ? `${name};dur=${duration}`
+    : `${name};dur=${duration};desc="${description}"`
 }
 
 function formatMetric(metric: TimingMetric): string | undefined {
@@ -292,7 +343,7 @@ function buildTimingValue(
     const elapsed = performance.now() - start
     if (Number.isFinite(elapsed)) {
       const duration = elapsed < 0 ? 0 : elapsed
-      const formatted = formatMetricFields(totalName, duration, description)
+      const formatted = formatPreparedMetricFields(totalName, duration, description)
       if (formatted !== undefined) out = out.length === 0 ? formatted : `${out}, ${formatted}`
     }
   }
@@ -308,14 +359,15 @@ function applyTimingHeaders(
   value: string,
   crossOrigin: string | undefined,
 ): Response {
-  const merged = mergeServerTiming(response.headers.get("server-timing"), value)
+  const source = response.headers
+  const merged = mergeServerTiming(source.get("server-timing"), value)
   try {
-    response.headers.set("server-timing", merged)
-    if (crossOrigin !== undefined) response.headers.set("timing-allow-origin", crossOrigin)
+    source.set("server-timing", merged)
+    if (crossOrigin !== undefined) source.set("timing-allow-origin", crossOrigin)
     return response
   } catch {
     try {
-      const headers = new Headers(response.headers)
+      const headers = new Headers(source)
       headers.set("server-timing", merged)
       if (crossOrigin !== undefined) headers.set("timing-allow-origin", crossOrigin)
       return new Response(response.body, {
@@ -399,7 +451,7 @@ export function serverTiming(options: ServerTimingOptions = {}): Middleware<Timi
   if (rawDescription !== undefined && typeof rawDescription !== "string") {
     throw new TypeError("serverTiming description must be a string")
   }
-  const description = rawDescription
+  const description = sanitizeDescription(rawDescription)
   const crossOrigin = resolveCrossOrigin(options.crossOrigin ?? options.timingAllowOrigin)
 
   const finalize = (ctx: Context<any>, response: Response, start: number | undefined): Response => {
