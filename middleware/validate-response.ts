@@ -726,7 +726,8 @@ function handleBodyRead(
   reader: BodyReader,
 ): Collected | undefined {
   if (peeked.done) {
-    releaseReader(reader)
+    // The collected response is rebuilt into a fresh Response, so the
+    // consumed source reader is discarded; skip the costly lock release.
     return { kind: "complete", bytes: concatChunks(state.chunks, state.total), hadBody: true }
   }
   const chunk = peeked.value

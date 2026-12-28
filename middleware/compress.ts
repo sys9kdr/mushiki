@@ -112,13 +112,19 @@ async function compressBody(
   while (!done) {
     if (knownLength !== undefined && total >= threshold) break
     if (total > maxSize) break
-    const chunk = await reader.read()
-    if (chunk.done) {
+    // In-memory bodies resolve their reads synchronously; avoid an await
+    // microtask for every chunk while still awaiting genuinely async streams.
+    type ChunkRead = { done: boolean; value?: Uint8Array }
+    const pending = reader.read()
+    let peeked = Bun.peek(pending) as ChunkRead | Promise<ChunkRead>
+    if (peeked instanceof Promise) peeked = await pending
+    if (peeked.done) {
       done = true
       break
     }
-    buffered.push(chunk.value)
-    total += chunk.value.byteLength
+    const value = peeked.value!
+    buffered.push(value)
+    total += value.byteLength
   }
 
   if (total > maxSize) {
