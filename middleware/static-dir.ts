@@ -10,6 +10,7 @@
  */
 
 import {
+  MISSING_MTIME,
   captureDirIdentities,
   isInsideRoot,
   isMissingError,
@@ -20,7 +21,6 @@ import {
   realpathFile,
   sameStatIdentity,
   statIdentity,
-  stripTrailingSlash,
   verifyDirIdentities,
   type DirIdentity,
   type StatIdentity,
@@ -71,8 +71,8 @@ type CanonicalDirMeta = {
   dirs: DirIdentity[]
 }
 
-const MISSING_MTIME = 4503599627370495
 const MAX_CACHE_ENTRIES = 1024
+const LITERAL_PATH_BYTE = /^[A-Za-z0-9\-._~!$&'()*+,;=:@]$/
 const META_CACHE = new WeakMap<object, Map<string, DirMeta>>()
 const DIR_CACHE = new WeakMap<object, Map<string, CanonicalDirMeta>>()
 
@@ -411,7 +411,7 @@ function isCanonicalEncoding(raw: string): boolean {
     if (hi < 0 || lo < 0) return false
     const byte = (hi << 4) | lo
     if (byte === 0x2f || byte === 0x5c || byte === 0x00) return false
-    if (isLiteralPathByte(byte)) return false
+    if (LITERAL_PATH_BYTE.test(String.fromCharCode(byte))) return false
     i += 2
   }
   return true
@@ -422,34 +422,6 @@ function hexValue(code: number): number {
   if (code >= 65 && code <= 70) return code - 55
   if (code >= 97 && code <= 102) return code - 87
   return -1
-}
-
-function isLiteralPathByte(byte: number): boolean {
-  if (byte >= 48 && byte <= 57) return true
-  if (byte >= 65 && byte <= 90) return true
-  if (byte >= 97 && byte <= 122) return true
-  switch (byte) {
-    case 0x2d: // -
-    case 0x2e: // .
-    case 0x5f: // _
-    case 0x7e: // ~
-    case 0x21: // !
-    case 0x24: // $
-    case 0x26: // &
-    case 0x27: // '
-    case 0x28: // (
-    case 0x29: // )
-    case 0x2a: // *
-    case 0x2b: // +
-    case 0x2c: // ,
-    case 0x3b: // ;
-    case 0x3d: // =
-    case 0x3a: // :
-    case 0x40: // @
-      return true
-    default:
-      return false
-  }
 }
 
 function notModified(req: Request, etag: string, mtimeMs: number): boolean {
@@ -487,10 +459,7 @@ function canonicalRootForRoute(route: Bun.Serve.DirectoryRouteOptions): string |
 }
 
 function canonicalRoot(dir: string): string | null {
-  const lexical = normalizeAbsolute(dir)
-  const real = realpathDir(lexical)
-  if (real === null) return null
-  return stripTrailingSlash(real)
+  return realpathDir(normalizeAbsolute(dir))
 }
 
 function joinPath(root: string, relative: string): string {

@@ -603,6 +603,36 @@ describe("staticDir app.request() fallback", () => {
     expect(await retargeted.text()).toBe("other-data")
   })
 
+  test("fallback rejects percent-encoded literal path bytes but serves them literally", async () => {
+    const literal =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()*+,;=:@"
+    await Bun.write(`${root}/${literal}`, "literal")
+    const app = createApp().get("/assets/*", staticDir(root))
+    const direct = await app.request(`/assets/${literal}`)
+    expect(direct.status).toBe(200)
+    expect(await direct.text()).toBe("literal")
+    for (let code = 0x21; code <= 0x7e; code++) {
+      const char = String.fromCharCode(code)
+      if (!literal.includes(char)) continue
+      const hex = code.toString(16).padStart(2, "0")
+      const encoded = await app.request(`/assets/%${hex}hello.txt`)
+      expect(encoded.status).toBe(404)
+    }
+  })
+
+  test("fallback returns 404 for missing paths without throwing", async () => {
+    const app = createApp().get("/assets/*", staticDir(root))
+    for (const path of [
+      "/assets/missing-sentinel.txt",
+      "/assets/missing-dir/file.txt",
+      "/assets/missing-dir/",
+    ]) {
+      const res = await app.request(path)
+      expect(res.status).toBe(404)
+      expect(await res.text()).toBe("")
+    }
+  })
+
   test("fallback handles missing roots and defensive non-matching requests", async () => {
     const missingRoot = createApp().get("/gone/*", staticDir(`${base}/does-not-exist`))
     expect((await missingRoot.request("/gone/file.txt")).status).toBe(404)
