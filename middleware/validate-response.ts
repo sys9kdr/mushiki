@@ -12,6 +12,15 @@ import {
   type StandardSchemaV1,
 } from "./validate.ts"
 import { isThenable } from "./thenable.ts"
+import {
+  concatChunks,
+  hasUnsafeEncoding,
+  parseContentLength,
+  releaseReader,
+  resumeStream,
+  type BodyRead,
+  type BodyReader,
+} from "./response-body.ts"
 
 type CaseVariants<S extends string> = S extends `${infer C}${infer Rest}`
   ? `${Lowercase<C> | Uppercase<C>}${CaseVariants<Rest>}`
@@ -130,7 +139,6 @@ const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true })
 const EXACT_STATUS_KEY_RE = /^[1-5][0-9]{2}$/
 const STATUS_KEY_RE = /^(?:[1-5]xx|default)$/
 const JSON_SCHEMA_STATUS_KEY_RE = /^(?:[0-9]{3}|[0-9]xx|default)$/i
-const CONTENT_LENGTH_RE = /^\d+$/
 const STALE_BODY_HEADERS = [
   "etag",
   "content-digest",
@@ -628,14 +636,6 @@ function assertOnErrorResponse(value: unknown): Response {
   return value
 }
 
-type BodyRead = { done: boolean; value?: Uint8Array }
-
-type BodyReader = {
-  read(): Promise<BodyRead>
-  releaseLock(): void
-  cancel(reason?: unknown): Promise<void>
-}
-
 type CollectState = { chunks: Uint8Array[]; total: number }
 
 function collectBody(
@@ -745,68 +745,6 @@ function handleBodyRead(
   return undefined
 }
 
-function resumeStream(
-  prefix: Uint8Array[],
-  reader: BodyReader,
-  first: Promise<BodyRead>,
-): ReadableStream<Uint8Array> {
-  let index = 0
-  let pending: Promise<BodyRead> | undefined = first
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      if (index < prefix.length) {
-        controller.enqueue(prefix[index++]!)
-        return
-      }
-      try {
-        let result: BodyRead
-        if (pending !== undefined) {
-          result = await pending
-          pending = undefined
-        } else {
-          result = await reader.read()
-        }
-        if (result.done) {
-          releaseReader(reader)
-          controller.close()
-          return
-        }
-        if (result.value !== undefined) controller.enqueue(result.value)
-      } catch (error) {
-        releaseReader(reader)
-        controller.error(error)
-      }
-    },
-    cancel(reason) {
-      try {
-        return reader.cancel(reason).finally(() => releaseReader(reader))
-      } catch {
-        releaseReader(reader)
-        return undefined
-      }
-    },
-  })
-}
-
-function releaseReader(reader: BodyReader): void {
-  try {
-    reader.releaseLock()
-  } catch {
-    // Already released or errored.
-  }
-}
-
-function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
-  if (chunks.length < 2) return chunks[0] ?? EMPTY_BYTES
-  const bytes = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return bytes
-}
-
 function cancelBody(res: Response): void {
   if (!res.body || res.bodyUsed) return
   try {
@@ -824,13 +762,6 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true
 }
 
-function hasUnsafeEncoding(headers: Headers): boolean {
-  const encoding = headers.get("content-encoding")
-  if (!encoding) return false
-  const normalized = encoding.trim().toLowerCase()
-  return !!normalized && normalized !== "identity"
-}
-
 function contentTypeEssence(value: string | null): string {
   if (!value) return ""
   const semi = value.indexOf(";")
@@ -845,13 +776,4 @@ function resolveParseMode(
   if (essence === "application/json" || essence.endsWith("+json")) return "json"
   if (essence === "" || essence.startsWith("text/")) return "text"
   return undefined
-}
-
-function parseContentLength(headers: Headers): number | undefined {
-  const raw = headers.get("content-length")
-  if (!raw) return undefined
-  const trimmed = raw.trim()
-  if (!CONTENT_LENGTH_RE.test(trimmed)) return undefined
-  const value = Number(trimmed)
-  return Number.isSafeInteger(value) ? value : undefined
 }

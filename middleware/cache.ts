@@ -1,5 +1,11 @@
 import type { Context, Middleware } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
+import {
+  collectResponseBody,
+  isStreamingResponse,
+  parseContentLength,
+  type CollectedBody,
+} from "./response-body.ts"
 
 /** A stored response variant. Treat entries as immutable values. */
 export type CacheEntry = {
@@ -590,9 +596,9 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
         fail,
       )
     }
-    let collected: Collected | Promise<Collected>
+    let collected: CollectedBody | Promise<CollectedBody>
     try {
-      collected = collectBody(res, maxBodyBytes)
+      collected = collectResponseBody(res, maxBodyBytes)
     } catch (error) {
       fail(error)
       throw error
@@ -631,7 +637,7 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
   const finishCollected = (
     ctx: Context<any>,
     res: Response,
-    collected: Collected,
+    collected: CollectedBody,
     rawKey: string,
     lookupKey: string,
     isHead: boolean,
@@ -953,188 +959,10 @@ function isStorableResponse(res: Response): boolean {
   return true
 }
 
-function isStreamingResponse(headers: Headers): boolean {
-  const contentType = headers.get("content-type")
-  if (contentType === null) return false
-  const semi = contentType.indexOf(";")
-  const essence = (semi === -1 ? contentType : contentType.slice(0, semi)).trim().toLowerCase()
-  return essence === "text/event-stream"
-}
-
-function parseContentLength(headers: Headers): number | undefined {
-  const raw = headers.get("content-length")
-  if (raw === null) return undefined
-  const trimmed = raw.trim()
-  if (!/^\d+$/.test(trimmed)) return undefined
-  const value = Number(trimmed)
-  return Number.isSafeInteger(value) ? value : undefined
-}
-
 function snapshotHeaders(headers: Headers): [string, string][] {
   const entries: [string, string][] = []
   headers.forEach((value, name) => {
     entries.push([name, value])
   })
   return entries
-}
-
-type Collected =
-  | { kind: "complete"; bytes: Uint8Array }
-  | { kind: "stream"; stream: ReadableStream<Uint8Array> }
-
-type BodyRead = { done: boolean; value?: Uint8Array }
-
-type BodyReader = {
-  read(): Promise<BodyRead>
-  releaseLock(): void
-  cancel(reason?: unknown): Promise<void>
-}
-
-function collectBody(res: Response, maxSize: number): Collected | Promise<Collected> {
-  const reader = res.body!.getReader() as unknown as BodyReader
-  const chunks: Uint8Array[] = []
-  let total = 0
-  while (true) {
-    let promise: Promise<BodyRead>
-    try {
-      promise = reader.read()
-    } catch (error) {
-      releaseReader(reader)
-      throw error
-    }
-    let peeked: BodyRead | Promise<BodyRead>
-    try {
-      peeked = Bun.peek(promise) as BodyRead | Promise<BodyRead>
-    } catch (error) {
-      releaseReader(reader)
-      throw error
-    }
-    if (peeked instanceof Promise) {
-      if (chunks.length === 0) {
-        // No body bytes are immediately available: treat it as streaming and
-        // pass through without waiting or buffering it.
-        const pending = peeked.then(
-          (value) => ({ ok: true as const, value }),
-          (error) => ({ ok: false as const, error }),
-        )
-        return { kind: "stream", stream: resumeStream(chunks, reader, pending) }
-      }
-      return drainBody(reader, chunks, total, peeked, maxSize)
-    }
-    if (peeked.done) {
-      releaseReader(reader)
-      return { kind: "complete", bytes: concatChunks(chunks, total) }
-    }
-    const chunk = peeked.value
-    if (chunk !== undefined) {
-      chunks.push(chunk)
-      total += chunk.byteLength
-      if (total > maxSize) {
-        return { kind: "stream", stream: resumeStream(chunks, reader) }
-      }
-    }
-  }
-}
-
-async function drainBody(
-  reader: BodyReader,
-  chunks: Uint8Array[],
-  total: number,
-  first: Promise<BodyRead>,
-  maxSize: number,
-): Promise<Collected> {
-  try {
-    let current = await first
-    while (true) {
-      if (current.done) {
-        releaseReader(reader)
-        return { kind: "complete", bytes: concatChunks(chunks, total) }
-      }
-      const chunk = current.value
-      if (chunk !== undefined) {
-        chunks.push(chunk)
-        total += chunk.byteLength
-        if (total > maxSize) {
-          return { kind: "stream", stream: resumeStream(chunks, reader) }
-        }
-      }
-      current = await reader.read()
-    }
-  } catch (error) {
-    releaseReader(reader)
-    throw error
-  }
-}
-
-function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
-  if (chunks.length === 0) return EMPTY_BYTES
-  if (chunks.length === 1) return chunks[0]!
-  const bytes = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return bytes
-}
-
-type PendingRead = Promise<
-  { ok: true; value: BodyRead } | { ok: false; error: unknown }
->
-
-function resumeStream(
-  prefix: Uint8Array[],
-  reader: BodyReader,
-  pending?: PendingRead,
-): ReadableStream<Uint8Array> {
-  let index = 0
-  let first = pending
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      if (index < prefix.length) {
-        controller.enqueue(prefix[index++]!)
-        return
-      }
-      try {
-        let result: BodyRead
-        if (first !== undefined) {
-          const handled = await first
-          first = undefined
-          if (!handled.ok) {
-            releaseReader(reader)
-            controller.error(handled.error)
-            return
-          }
-          result = handled.value
-        } else {
-          result = await reader.read()
-        }
-        if (result.done) {
-          releaseReader(reader)
-          controller.close()
-          return
-        }
-        if (result.value !== undefined) controller.enqueue(result.value)
-      } catch (error) {
-        releaseReader(reader)
-        controller.error(error)
-      }
-    },
-    cancel(reason) {
-      try {
-        return reader.cancel(reason).finally(() => releaseReader(reader))
-      } catch {
-        releaseReader(reader)
-        return undefined
-      }
-    },
-  })
-}
-
-function releaseReader(reader: BodyReader): void {
-  try {
-    reader.releaseLock()
-  } catch {
-    // Already released or errored.
-  }
 }
