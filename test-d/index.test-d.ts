@@ -19,6 +19,7 @@ import {
   cache,
   combine,
   createApp,
+  createAppWithOptions,
   createJwtVerifier,
   createOverloadGuard,
   cron,
@@ -278,6 +279,87 @@ const options: AppOptions<{ count: number }> = {
   },
 }
 const optionsOnlyApp = createApp(options)
+const explicitOptionsApp = createAppWithOptions<{ count: number }, "/v1">({
+  initialState: { count: 0 },
+  basePath: "/v1",
+})
+type _ExplicitOptionsApp = Expect<
+  Equal<typeof explicitOptionsApp, App<{ count: number }, {}, "/v1">>
+>
+const matchingOptionsApp = createApp<{ count: number }, "/v1">({
+  initialState: { count: 0 },
+  basePath: "/v1",
+})
+type _ExplicitOptionsMatchesCreateApp = Expect<
+  Equal<typeof explicitOptionsApp, typeof matchingOptionsApp>
+>
+const explicitOptionsRoutedApp = explicitOptionsApp.get(
+  "/items",
+  (ctx) => new Response(String(ctx.state.count)),
+)
+type _ExplicitOptionsRoutes = Expect<
+  Equal<keyof RoutesOf<typeof explicitOptionsRoutedApp>, "/v1/items">
+>
+void explicitOptionsRoutedApp
+const inferredOptionsApp = createAppWithOptions({
+  initialState: { count: 0 },
+  basePath: "/api",
+})
+const inferredOptionsRoutedApp = inferredOptionsApp.get(
+  "/items",
+  (ctx) => new Response(String(ctx.state.count)),
+)
+type _InferredOptionsState = Expect<
+  Equal<StateOf<typeof inferredOptionsApp>, { count: number }>
+>
+type _InferredOptionsRoutes = Expect<
+  Equal<keyof RoutesOf<typeof inferredOptionsRoutedApp>, "/api/items">
+>
+void inferredOptionsRoutedApp
+const explicitStateOnlyApp = createAppWithOptions<{ count: number }>({
+  initialState: { count: 0 },
+  basePath: "/v1",
+})
+const explicitStateOnlyRoutedApp = explicitStateOnlyApp.get(
+  "/items",
+  (ctx) => new Response(String(ctx.state.count)),
+)
+type _ExplicitStateOnlyRoutes = Expect<
+  Equal<keyof RoutesOf<typeof explicitStateOnlyRoutedApp>, "/items">
+>
+void explicitStateOnlyRoutedApp
+const optionLikeStateApp = createAppWithOptions<{
+  basePath: string
+  trailingSlash: "ignore"
+  initialState: boolean
+}>({
+  initialState: {
+    basePath: "/state",
+    trailingSlash: "ignore",
+    initialState: true,
+  },
+})
+optionLikeStateApp.get("/state", (ctx) => {
+  const basePath: string = ctx.state.basePath
+  const trailingSlash: "ignore" = ctx.state.trailingSlash
+  const initialState: boolean = ctx.state.initialState
+  void basePath
+  void trailingSlash
+  void initialState
+  return new Response()
+})
+const defaultOptionsApp = createAppWithOptions()
+type _DefaultOptionsApp = Expect<Equal<typeof defaultOptionsApp, App<{}, {}, "">>>
+// @ts-expect-error initialState count must be a number
+createAppWithOptions<{ count: number }>({ initialState: { count: "zero" } })
+// @ts-expect-error options trailingSlash is restricted
+createAppWithOptions({ trailingSlash: "loose" })
+// @ts-expect-error options must be an object
+createAppWithOptions(123)
+void explicitOptionsApp
+void inferredOptionsApp
+void optionLikeStateApp
+void defaultOptionsApp
 const basePathApp = createApp<{ count: number }>({ basePath: "/v1" }).basePath("/v2")
 const groupedApp = basePathApp.group("/api", (group) => {
   group.use((ctx, next) => next(ctx))

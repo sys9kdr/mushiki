@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import {
   createApp,
+  defineRequestBodyMeta,
+  defineResponseMeta,
   validate,
   validateResponse,
   withJsonSchema,
@@ -447,5 +449,61 @@ describe("generateMcpTools", () => {
       properties: { custom: { type: "number" } },
       required: ["custom"],
     })
+  })
+
+  test("branded metadata is recognized in MCP input and output generation", () => {
+    const explicitResponse = {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    }
+    const app = createApp()
+      .describe("/branded-body", {
+        requestBody: defineRequestBodyMeta({
+          description: "Branded body",
+          required: false,
+          schema: {
+            type: "object",
+            properties: { branded: { type: "number" } },
+            required: ["branded"],
+          },
+        }),
+      })
+      .post(
+        "/branded-body",
+        validate(schema, {
+          source: "body",
+          jsonSchema: {
+            type: "object",
+            properties: { inferred: { type: "string" } },
+          },
+        }),
+        () => new Response("ok"),
+      )
+      .describe("/plain-body", {
+        requestBody: { description: "Plain body", type: "object" },
+      })
+      .post("/plain-body", () => new Response("ok"))
+      .describe("/branded-response", {
+        responses: { "200": defineResponseMeta({ schema: explicitResponse }) },
+      })
+      .get("/branded-response", () => new Response("ok"))
+
+    const byName = new Map(
+      generateMcpTools(app).map((tool) => [tool.name, tool]),
+    )
+    expect(byName.get("postBrandedBody")!.inputSchema).toEqual({
+      type: "object",
+      properties: { branded: { type: "number" } },
+      required: ["branded"],
+    })
+    expect(byName.get("postPlainBody")!.inputSchema).toEqual({
+      type: "object",
+      properties: {
+        body: { description: "Plain body", type: "object" },
+      },
+      required: ["body"],
+    })
+    expect(byName.get("getBrandedResponse")!.outputSchema).toEqual(explicitResponse)
   })
 })

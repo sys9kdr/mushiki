@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import {
   createApp,
+  defineRequestBodyMeta,
+  defineResponseMeta,
   validate,
   validateResponse,
   withJsonSchema,
@@ -702,6 +704,76 @@ describe("generateOpenApi", () => {
     expect(doc.paths["/meta"]!.post!.responses["200"]).toEqual({
       description: "OK",
       content: { "application/json": { schema: responseJson } },
+    })
+  })
+
+  test("branded response and request-body metadata take precedence over schema heuristics", () => {
+    const brandedResponse = defineResponseMeta({
+      description: "Branded",
+      schema: { type: "object" },
+    })
+    const ambiguousResponse = defineResponseMeta({
+      description: "Branded only",
+      type: "string",
+    } as any)
+    const plainAmbiguousResponse = { description: "Plain only", type: "string" }
+    const brandedBody = defineRequestBodyMeta({
+      description: "Branded body",
+      schema: { type: "object" },
+    })
+    const ambiguousBody = defineRequestBodyMeta({
+      description: "Branded body only",
+      type: "object",
+    } as any)
+    const plainAmbiguousBody = { description: "Plain body only", type: "object" }
+
+    const app = createApp()
+      .describe("/branded", {
+        responses: {
+          "200": brandedResponse,
+          "201": ambiguousResponse,
+          "202": plainAmbiguousResponse,
+        },
+        requestBody: brandedBody,
+      })
+      .post("/branded", () => new Response("ok"))
+      .describe("/ambiguous-body", { requestBody: ambiguousBody })
+      .post("/ambiguous-body", () => new Response("ok"))
+      .describe("/plain-body", { requestBody: plainAmbiguousBody })
+      .post("/plain-body", () => new Response("ok"))
+
+    const doc = generateOpenApi(app)
+    const post = doc.paths["/branded"]!.post!
+    expect(post.responses["200"]).toEqual({
+      description: "Branded",
+      content: { "application/json": { schema: { type: "object" } } },
+    })
+    expect(post.responses["201"]).toEqual({ description: "Branded only" })
+    expect(post.responses["202"]).toEqual({
+      description: "Plain only",
+      content: {
+        "application/json": {
+          schema: { description: "Plain only", type: "string" },
+        },
+      },
+    })
+    expect(post.requestBody).toEqual({
+      description: "Branded body",
+      required: true,
+      content: { "application/json": { schema: { type: "object" } } },
+    })
+    expect(doc.paths["/ambiguous-body"]!.post!.requestBody).toEqual({
+      description: "Branded body only",
+      required: true,
+      content: { "application/json": { schema: { type: "object" } } },
+    })
+    expect(doc.paths["/plain-body"]!.post!.requestBody).toEqual({
+      required: true,
+      content: {
+        "application/json": {
+          schema: { description: "Plain body only", type: "object" },
+        },
+      },
     })
   })
 

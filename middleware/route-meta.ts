@@ -54,6 +54,56 @@ export type RouteRequestBodyMeta = {
   schema?: StandardSchemaV1 | JsonSchema
 }
 
+// Non-enumerable symbol carrying an explicit metadata brand value:
+// `1` for `defineResponseMeta()` and `2` for `defineRequestBodyMeta()`.
+const ROUTE_META_BRAND = Symbol.for("mushiki.b")
+
+declare const RESPONSE_META_TYPE_BRAND: unique symbol
+declare const REQUEST_BODY_META_TYPE_BRAND: unique symbol
+
+/** Response metadata explicitly branded by `defineResponseMeta()`. */
+export type BrandedRouteResponseMeta = RouteResponseMeta & {
+  readonly [RESPONSE_META_TYPE_BRAND]: true
+}
+
+/** Request-body metadata explicitly branded by `defineRequestBodyMeta()`. */
+export type BrandedRouteRequestBodyMeta = RouteRequestBodyMeta & {
+  readonly [REQUEST_BODY_META_TYPE_BRAND]: true
+}
+
+function defineMeta(brand: number) {
+  return <T extends object>(meta: T): T => {
+    if (!meta || typeof meta !== "object" || Array.isArray(meta)) {
+      throw new TypeError("bad meta")
+    }
+    if (!Object.isExtensible(meta)) meta = { ...meta } as T
+    Object.defineProperty(meta, ROUTE_META_BRAND, { value: brand })
+    return meta
+  }
+}
+
+/**
+ * Explicitly mark a `RouteResponseMeta` object for OpenAPI/MCP generation.
+ * The same object is returned with a non-enumerable symbol brand so
+ * `isResponseMeta()` recognizes it before falling back to the legacy
+ * key-shape heuristic for plain metadata objects. Nested schema objects keep
+ * their identity and are neither cloned nor frozen by this helper.
+ */
+export const defineResponseMeta = defineMeta(1) as (
+  meta: RouteResponseMeta,
+) => BrandedRouteResponseMeta
+
+/**
+ * Explicitly mark a `RouteRequestBodyMeta` object for OpenAPI/MCP
+ * generation. The same object is returned with a non-enumerable symbol brand
+ * so `isRequestBodyMeta()` recognizes it before falling back to the legacy
+ * key-shape heuristic for plain metadata objects. Nested schema objects keep
+ * their identity and are neither cloned nor frozen by this helper.
+ */
+export const defineRequestBodyMeta = defineMeta(2) as (
+  meta: RouteRequestBodyMeta,
+) => BrandedRouteRequestBodyMeta
+
 export type RouteMcpMeta = {
   name?: string
   description?: string
@@ -294,7 +344,10 @@ function walkMeta(
   responseMap = false,
 ): unknown {
   if (!value || typeof value !== "object") return value
-  if (schemaAware && isSchemaValue(value)) return value
+  const brand = Object.hasOwn(value, ROUTE_META_BRAND)
+    ? (value as Record<PropertyKey, unknown>)[ROUTE_META_BRAND]
+    : 0
+  if (schemaAware && !brand && isSchemaValue(value)) return value
   const copy: Record<string, unknown> | unknown[] | null = freeze
     ? null
     : Array.isArray(value)
@@ -311,6 +364,9 @@ function walkMeta(
     if (copy) {
       defineMetaValue(copy, responseMap ? canonicalResponseStatusKey(key) : key, child)
     }
+  }
+  if (copy && brand) {
+    Object.defineProperty(copy, ROUTE_META_BRAND, { value: brand })
   }
   return freeze ? Object.freeze(value) : copy
 }

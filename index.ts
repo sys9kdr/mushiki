@@ -3243,6 +3243,26 @@ export function createApp<State extends object = {}>(
 }
 
 /**
+ * Create an app from an explicit `AppOptions` object without the runtime
+ * options/state key heuristic used by `createApp()`. Use this when state has
+ * option-like keys or when `{ initialState }` must always mean options.
+ */
+export function createAppWithOptions<
+  State extends object = {},
+  const Base extends string = string,
+>(
+  options: AppOptions<State, Base> = {},
+): App<State, {}, NormalizeAppBase<Base>> {
+  if (options === null || typeof options !== "object" || Array.isArray(options)) {
+    throw new TypeError("createAppWithOptions options must be an object")
+  }
+  return new App<State>(
+    options.initialState,
+    options,
+  ) as App<State, {}, NormalizeAppBase<Base>>
+}
+
+/**
  * Create an app through a route-definition callback. Return the chained app
  * or an array/tuple of chained route/group apps from the callback to preserve
  * its typed route map; returning void keeps the app with an empty route map
@@ -4834,6 +4854,8 @@ export type {
   RoutesOf,
 } from "./middleware/client.ts"
 export {
+  defineRequestBodyMeta,
+  defineResponseMeta,
   getMiddlewareMeta,
   getResponseValidationMeta,
   getRouteMeta,
@@ -4849,6 +4871,8 @@ export {
   setRouteMeta,
 } from "./middleware/route-meta.ts"
 export type {
+  BrandedRouteRequestBodyMeta,
+  BrandedRouteResponseMeta,
   InspectRoutesOptions,
   InspectableMiddleware,
   InspectableRoute,

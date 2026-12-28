@@ -45,6 +45,11 @@ export type OutputOf<S> = S extends {
 
 const JSON_SCHEMA_META = Symbol.for("mushiki.jsonSchema")
 
+/**
+ * Standard Schema V1 runtime guard: requires `~standard.version === 1` and a
+ * `validate` function. OpenAPI/MCP metadata classification reuses this exact
+ * predicate so schema detection cannot drift from `validate()`.
+ */
 export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
   const standard = (value as StandardSchemaV1 | null | undefined)?.["~standard"]
   return standard?.version === 1 && typeof standard.validate === "function"

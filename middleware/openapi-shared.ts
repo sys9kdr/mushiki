@@ -9,14 +9,16 @@ import {
   type RouteValidation,
 } from "./route-meta.ts"
 import { isJsonSchema } from "./json-schema.ts"
-import { getAttachedJsonSchema, type StandardSchemaV1 } from "./validate.ts"
+import {
+  getAttachedJsonSchema,
+  isStandardSchema,
+  type StandardSchemaV1,
+} from "./validate.ts"
 
 export const FALLBACK_OBJECT_SCHEMA: JsonSchema = { type: "object" }
 export const FALLBACK_RESPONSE_SCHEMA: JsonSchema = {}
 
-export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
-  return typeof (value as StandardSchemaV1 | undefined)?.["~standard"]?.validate === "function"
-}
+export { isStandardSchema }
 
 export function toJsonSchema(
   value: StandardSchemaV1 | JsonSchema | undefined,
@@ -218,10 +220,25 @@ function hasJsonSchemaKeyword(value: Record<string, unknown>): boolean {
   return false
 }
 
+// Keep in sync with the metadata brand symbol in route-meta.ts.
+const ROUTE_META_BRAND = Symbol.for("mushiki.b")
+
+function hasMetaBrand(value: object, brand: number): boolean {
+  return (
+    Object.hasOwn(value, ROUTE_META_BRAND) &&
+    (value as Record<PropertyKey, unknown>)[ROUTE_META_BRAND] === brand
+  )
+}
+
+/**
+ * Recognize request-body metadata. Branded objects from
+ * `defineRequestBodyMeta()` win before the legacy key-shape heuristic, and
+ * Standard Schema V1 values are never treated as metadata.
+ */
 export function isRequestBodyMeta(value: unknown): value is RouteRequestBodyMeta {
-  if (!isJsonSchema(value) || typeof value !== "object" || isStandardSchema(value)) {
-    return false
-  }
+  if (!isJsonSchema(value) || typeof value !== "object") return false
+  if (hasMetaBrand(value, 2)) return true
+  if (isStandardSchema(value)) return false
   const record = value as Record<string, unknown>
   if (Object.hasOwn(record, "schema") || Object.hasOwn(record, "contentType")) return true
   if (hasJsonSchemaKeyword(record)) return false
@@ -231,10 +248,15 @@ export function isRequestBodyMeta(value: unknown): value is RouteRequestBodyMeta
   )
 }
 
+/**
+ * Recognize response metadata. Branded objects from `defineResponseMeta()`
+ * win before the legacy key-shape heuristic, and Standard Schema V1 values
+ * are never treated as metadata.
+ */
 export function isResponseMeta(value: unknown): value is RouteResponseMeta {
-  if (!isJsonSchema(value) || typeof value !== "object" || isStandardSchema(value)) {
-    return false
-  }
+  if (!isJsonSchema(value) || typeof value !== "object") return false
+  if (hasMetaBrand(value, 1)) return true
+  if (isStandardSchema(value)) return false
   const record = value as Record<string, unknown>
   return (
     Object.hasOwn(record, "schema") ||
