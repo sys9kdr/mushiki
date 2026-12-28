@@ -2,20 +2,8 @@
  * Type-level tests for typed response helpers and their route-map inference.
  * Checked with `bun run test:types` and the root typecheck; nothing runs.
  */
-import {
-  createApp,
-  html,
-  json,
-  stream,
-  text,
-  textStream,
-  type Context,
-  type HandlerResponseBody,
-  type StreamChunk,
-  type StreamInit,
-  type StreamSource,
-  type TypedResponse,
-} from "../index.ts"
+import { createApp, type Context, type HandlerResponseBody, type StreamChunk, type StreamInit, type StreamSource, type TypedResponse } from "../index.ts"
+import { html, json, stream, text, textStream } from "../middleware/response.ts"
 import { createClient } from "../middleware/client.ts"
 import {
   html as htmlDirect,

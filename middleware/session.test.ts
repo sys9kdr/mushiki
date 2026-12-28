@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, csrf, session, type App, type SessionState } from "../index.ts"
+import { createApp, type App, type SessionState } from "../index.ts"
+import { csrf } from "./csrf.ts"
+import { session } from "./session.ts"
 
 const SECRET = "test-secret-with-plenty-of-entropy-0123456789"
 

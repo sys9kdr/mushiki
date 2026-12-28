@@ -70,7 +70,7 @@ async function createFixture(): Promise<string> {
       2,
     )}\n`,
   )
-  await Bun.write(`${dir}/index.ts`, 'export { cors } from "./middleware/cors.ts"\n')
+  await Bun.write(`${dir}/index.ts`, 'export const core = true\n')
   await Bun.write(`${dir}/middleware/cors.ts`, "export function cors() {}\n")
   return dir
 }
@@ -81,7 +81,6 @@ async function snapshot(dir: string): Promise<Record<string, string>> {
     "middleware/foo-bar.test.ts",
     "scripts/manifest.ts",
     "package.json",
-    "index.ts",
     "scripts/size.ts",
   ]
   const entries = await Promise.all(
@@ -164,7 +163,7 @@ describe("new middleware scaffold", () => {
         symbol: "fooBar",
         dryRun: true,
         files: ["middleware/foo-bar.ts", "middleware/foo-bar.test.ts"],
-        updated: ["scripts/manifest.ts", "package.json", "index.ts", "scripts/size.ts"],
+        updated: ["scripts/manifest.ts", "package.json", "scripts/size.ts"],
       })
       expect(await Bun.file(`${dir}/middleware/foo-bar.ts`).exists()).toBe(false)
       expect(await Bun.file(`${dir}/middleware/foo-bar.test.ts`).exists()).toBe(false)
@@ -182,7 +181,7 @@ describe("new middleware scaffold", () => {
     }
   })
 
-  test("creates files and updates manifest, exports, root export, and size budget", async () => {
+  test("creates files and updates manifest, exports, and size budget", async () => {
     const dir = await createFixture()
     try {
       const result = await scaffoldMiddleware({ root: dir, name: "foo-bar" })
@@ -191,8 +190,7 @@ describe("new middleware scaffold", () => {
       expect(result.updated).toEqual([
         "scripts/manifest.ts",
         "package.json",
-        "index.ts",
-        "scripts/size.ts",
+            "scripts/size.ts",
       ])
 
       const source = await Bun.file(`${dir}/middleware/foo-bar.ts`).text()
@@ -214,7 +212,7 @@ describe("new middleware scaffold", () => {
       })
 
       const index = await Bun.file(`${dir}/index.ts`).text()
-      expect(index).toContain('export { fooBar } from "./middleware/foo-bar.ts"\n')
+      expect(index).toBe("export const core = true\n")
 
       const size = await Bun.file(`${dir}/scripts/size.ts`).text()
       expect(size).toContain(

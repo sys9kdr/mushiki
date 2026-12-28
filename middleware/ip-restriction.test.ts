@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { clientIp, createApp, ipRestriction, type IpRestrictionOptions } from "../index.ts"
+import { createApp, type IpRestrictionOptions } from "../index.ts"
+import { clientIp } from "./client-ip.ts"
+import { ipRestriction } from "./ip-restriction.ts"
 import { runMiddleware, withServer } from "../test/helpers.ts"
 
 async function call(

@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  createAppWithOptions,
-  defineRequestBodyMeta,
-  defineResponseMeta,
-} from "../index.ts"
+import { createApp, createAppWithOptions } from "../index.ts"
+import { defineRequestBodyMeta, defineResponseMeta } from "../middleware/route-meta.ts"
 import { isRequestBodyMeta, isResponseMeta } from "../middleware/openapi-shared.ts"
 
 describe("type/API polish", () => {

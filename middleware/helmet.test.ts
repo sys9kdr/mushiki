@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, helmet } from "../index.ts"
+import { createApp } from "../index.ts"
+import { helmet } from "./helmet.ts"
 
 async function withHelmet(
   fn: (base: string) => Promise<void>,

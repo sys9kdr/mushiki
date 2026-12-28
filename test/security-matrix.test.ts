@@ -7,27 +7,19 @@
  * deterministic: no timing thresholds and no wall-clock races.
  */
 import { describe, expect, test } from "bun:test"
-import {
-  authenticate,
-  body,
-  clientIp,
-  compress,
-  cookie,
-  cors,
-  createApp,
-  csrf,
-  helmet,
-  logger,
-  memorySessionStore,
-  memoryStore,
-  rateLimit,
-  resolveClientIp,
-  session,
-  setCookie,
-  timeout,
-  type App,
-  type SessionState,
-} from "../index.ts"
+import { createApp, type App, type SessionState } from "../index.ts"
+import { authenticate } from "../middleware/auth.ts"
+import { body } from "../middleware/body.ts"
+import { clientIp, resolveClientIp } from "../middleware/client-ip.ts"
+import { compress } from "../middleware/compress.ts"
+import { cookie, setCookie } from "../middleware/cookie.ts"
+import { cors } from "../middleware/cors.ts"
+import { csrf } from "../middleware/csrf.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { logger } from "../middleware/logger.ts"
+import { memoryStore, rateLimit } from "../middleware/rate-limit.ts"
+import { memorySessionStore, session } from "../middleware/session.ts"
+import { timeout } from "../middleware/timeout.ts"
 import { createClock, setCookie as readSetCookie, withServer } from "./helpers.ts"
 
 const SECRET = "security-matrix-secret-with-enough-entropy-0123456789"

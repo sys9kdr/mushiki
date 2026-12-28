@@ -1,4 +1,8 @@
-import { createApp, cors, helmet, logger, body } from "../index.ts"
+import { createApp } from "../index.ts"
+import { body } from "../middleware/body.ts"
+import { cors } from "../middleware/cors.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { logger } from "../middleware/logger.ts"
 
 const port = parseInt(process.argv[2] ?? "0")
 const mode = process.argv[3] ?? "bare"

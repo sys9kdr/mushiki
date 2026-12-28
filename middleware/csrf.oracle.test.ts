@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { csrf } from "../index.ts"
+import { csrf } from "./csrf.ts"
 
 function makeCtx(method: string, headers?: Record<string, string>, url = "https://example.com/transfer"): any {
   return { req: new Request(url, { method, headers }), params: {}, state: {} }

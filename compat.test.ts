@@ -2,12 +2,8 @@
 // routing precedence, onion middleware, error/notFound handling, request/response
 // primitives, and app composition. Everything runs through Bun.serve via toBun().
 import { describe, expect, test, afterEach } from "bun:test"
-import {
-  createApp,
-  setCookie,
-  type App,
-  type Middleware,
-} from "./index.ts"
+import { createApp, type App, type Middleware } from "./index.ts"
+import { setCookie } from "./middleware/cookie.ts"
 
 const servers: ReturnType<typeof Bun.serve>[] = []
 

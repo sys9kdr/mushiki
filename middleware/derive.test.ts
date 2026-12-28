@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, derive, type Middleware } from "../index.ts"
+import { createApp, type Middleware } from "../index.ts"
+import { derive } from "./derive.ts"
 import { runMiddleware } from "../test/helpers.ts"
 
 describe("derive", () => {

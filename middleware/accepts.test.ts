@@ -1,12 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import {
-  accepts,
-  createApp,
-  defineMediaTypes,
-  mediaType,
-  parseAccept,
-  type MediaType,
-} from "../index.ts"
+import { createApp, type MediaType } from "../index.ts"
+import { accepts, defineMediaTypes, mediaType, parseAccept } from "./accepts.ts"
 import { testContext } from "../test/helpers.ts"
 
 const TYPES = ["application/json", "text/html"] as const

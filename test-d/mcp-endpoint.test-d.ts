@@ -2,19 +2,8 @@
  * Type-level tests for the MCP runtime endpoint helpers.
  * Checked with `bun run test:types` and the root typecheck; nothing runs.
  */
-import {
-  createApp,
-  createMcpHandler as createRootMcpHandler,
-  mcpEndpoint as rootMcpEndpoint,
-  type Context,
-  type Handler,
-  type McpEndpointApp,
-  type McpEndpointForwardHeaders,
-  type McpEndpointOptions,
-  type McpRequestContext,
-  type McpRequestHandler,
-  type McpServerInfo,
-} from "../index.ts"
+import { createApp, type Context, type Handler, type McpEndpointApp, type McpEndpointForwardHeaders, type McpEndpointOptions, type McpRequestContext, type McpRequestHandler, type McpServerInfo } from "../index.ts"
+import { createMcpHandler as createRootMcpHandler, mcpEndpoint as rootMcpEndpoint } from "../middleware/mcp-endpoint.ts"
 import {
   createMcpHandler,
   mcpEndpoint,

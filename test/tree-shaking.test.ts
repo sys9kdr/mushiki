@@ -154,7 +154,8 @@ console.log(JSON.stringify({
 
     const branded = await buildBundle(
       "mushiki-static-dir-imported",
-      `import { createApp, staticDir } from ${JSON.stringify(`${ROOT}/index.ts`)}
+      `import { createApp } from ${JSON.stringify(`${ROOT}/index.ts`)}
+import { staticDir } from ${JSON.stringify(`${ROOT}/middleware/static-dir.ts`)}
 const app = createApp().get("/assets/*", staticDir(${JSON.stringify(publicDir)}))
 export { app }
 `,
@@ -180,11 +181,11 @@ console.log(JSON.stringify({ status: res.status, body: await res.text() }))
     )
     const result = await runRunner(
       foreignBuild.dir,
-      `import {
-  createApp,
+      `import { createApp } from ${JSON.stringify(`${ROOT}/index.ts`)}
+import {
   HttpError,
   isHttpError as rootIsHttpError,
-} from ${JSON.stringify(`${ROOT}/index.ts`)}
+} from ${JSON.stringify(`${ROOT}/middleware/http-error.ts`)}
 const foreign = await import(${JSON.stringify(foreignBuild.path)})
 const foreignError = new foreign.HttpError(404, "Foreign missing", {
   code: "foreign_missing",

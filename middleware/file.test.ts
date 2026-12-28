@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { createApp, file, type FileOptions } from "../index.ts"
+import { createApp, type FileOptions } from "../index.ts"
+import { file } from "./file.ts"
 import { tempPath } from "../test/helpers.ts"
 
 const base = tempPath("mushiki-file")

@@ -3,7 +3,7 @@
 // execution against the implementation, then pruned for
 // duplicates/low value. See ../RESULT.md if present.
 import { describe, expect, test } from "bun:test"
-import { authenticate, authorize } from "../index.ts"
+import { authenticate, authorize } from "./auth.ts"
 
 // ---- oracle wave gen1 ----
 {

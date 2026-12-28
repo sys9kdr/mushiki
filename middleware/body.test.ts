@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, body, type App, type Middleware } from "../index.ts"
+import { createApp, type App, type Middleware } from "../index.ts"
+import { body } from "./body.ts"
 
 async function withApp<State>(app: App<State>, fn: (base: string) => Promise<void>) {
   const server = Bun.serve({ port: 0, ...app.toBun() })

@@ -5,7 +5,8 @@
  */
 import { describe, test } from "bun:test"
 import fc from "fast-check"
-import { body, stream, textStream } from "../index.ts"
+import { body } from "../middleware/body.ts"
+import { stream, textStream } from "../middleware/response.ts"
 import {
   decodeBase64,
   decodeBase64Url,

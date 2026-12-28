@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { HttpError, createApp } from "../index.ts"
+import { createApp } from "../index.ts"
+import { HttpError } from "./http-error.ts"
 import { tempPath } from "../test/helpers.ts"
 import {
   ClientError,

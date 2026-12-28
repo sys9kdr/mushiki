@@ -1,20 +1,16 @@
 // Coverage for fast-path and defensive branches added by the performance pass.
 import { afterEach, describe, expect, test } from "bun:test"
-import {
-  body,
-  compress,
-  cors,
-  createApp,
-  csrf,
-  helmet,
-  logger,
-  memorySessionStore,
-  memoryStore,
-  rateLimit,
-  session,
-  timeout,
-  withHeaders,
-} from "../index.ts"
+import { createApp } from "../index.ts"
+import { body } from "../middleware/body.ts"
+import { compress } from "../middleware/compress.ts"
+import { cors } from "../middleware/cors.ts"
+import { csrf } from "../middleware/csrf.ts"
+import { withHeaders } from "../middleware/headers.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { logger } from "../middleware/logger.ts"
+import { memoryStore, rateLimit } from "../middleware/rate-limit.ts"
+import { memorySessionStore, session } from "../middleware/session.ts"
+import { timeout } from "../middleware/timeout.ts"
 import { bearerToken } from "../middleware/auth.ts"
 import { createClock } from "./helpers.ts"
 

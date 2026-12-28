@@ -12,7 +12,10 @@
  * - all imports are static and there is no runtime `eval`/`new Function`
  *   (the contract compiles with `--disallow-code-generation-from-strings=strict`)
  */
-import { cors, createApp, health, helmet } from "../index.ts"
+import { createApp } from "../index.ts"
+import { cors } from "../middleware/cors.ts"
+import { health } from "../middleware/health.ts"
+import { helmet } from "../middleware/helmet.ts"
 import bannerPath from "./assets/aot-banner.txt" with { type: "file" }
 
 const app = createApp()

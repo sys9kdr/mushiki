@@ -1,13 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  defineRequestBodyMeta,
-  defineResponseMeta,
-  validate,
-  validateResponse,
-  withJsonSchema,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type StandardSchemaV1 } from "../index.ts"
+import { defineRequestBodyMeta, defineResponseMeta } from "./route-meta.ts"
+import { validateResponse } from "./validate-response.ts"
+import { validate, withJsonSchema } from "./validate.ts"
 import { generateOpenApi } from "./openapi.ts"
 import { generateLlmsTxt as openapiLlmsTxt } from "./openapi.ts"
 import { generateLlmsTxt } from "./llms.ts"

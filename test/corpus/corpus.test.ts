@@ -22,28 +22,21 @@
 // (exact > :param > /*, params percent-decoded, method mismatch falls
 // through to fetch, HEAD bodies stripped as the transport would).
 import { describe, expect, test } from "bun:test"
-import {
-  authenticate,
-  body,
-  clientIp,
-  compress,
-  cookie,
-  cors,
-  createApp,
-  csrf,
-  health,
-  helmet,
-  logger,
-  rateLimit,
-  session,
-  setCookie,
-  timeout,
-  validate,
-  type App,
-  type Middleware,
-  type RouteHandler,
-  type StandardSchemaV1,
-} from "../../index.ts"
+import { createApp, type App, type Middleware, type RouteHandler, type StandardSchemaV1 } from "../../index.ts"
+import { authenticate } from "../../middleware/auth.ts"
+import { body } from "../../middleware/body.ts"
+import { clientIp } from "../../middleware/client-ip.ts"
+import { compress } from "../../middleware/compress.ts"
+import { cookie, setCookie } from "../../middleware/cookie.ts"
+import { cors } from "../../middleware/cors.ts"
+import { csrf } from "../../middleware/csrf.ts"
+import { health } from "../../middleware/health.ts"
+import { helmet } from "../../middleware/helmet.ts"
+import { logger } from "../../middleware/logger.ts"
+import { rateLimit } from "../../middleware/rate-limit.ts"
+import { session } from "../../middleware/session.ts"
+import { timeout } from "../../middleware/timeout.ts"
+import { validate } from "../../middleware/validate.ts"
 import fixtures from "./fixtures.json" with { type: "json" }
 
 type Fixture = {

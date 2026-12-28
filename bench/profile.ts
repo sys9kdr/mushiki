@@ -1,4 +1,8 @@
-import { createApp, helmet, cors, logger, body } from "../index.ts"
+import { createApp } from "../index.ts"
+import { body } from "../middleware/body.ts"
+import { cors } from "../middleware/cors.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { logger } from "../middleware/logger.ts"
 
 /**
  * Perf harness with CPU/heap tracking.

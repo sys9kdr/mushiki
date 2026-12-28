@@ -18,24 +18,19 @@
  *    actual behavior instead.
  */
 import { describe, expect, test } from "bun:test"
-import {
-  authenticate,
-  body,
-  clientIp,
-  cookie,
-  cors,
-  createApp,
-  csrf,
-  health,
-  helmet,
-  memorySessionStore,
-  memoryStore,
-  rateLimit,
-  session,
-  timeout,
-  validate,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type StandardSchemaV1 } from "../index.ts"
+import { authenticate } from "../middleware/auth.ts"
+import { body } from "../middleware/body.ts"
+import { clientIp } from "../middleware/client-ip.ts"
+import { cookie } from "../middleware/cookie.ts"
+import { cors } from "../middleware/cors.ts"
+import { csrf } from "../middleware/csrf.ts"
+import { health } from "../middleware/health.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { memoryStore, rateLimit } from "../middleware/rate-limit.ts"
+import { memorySessionStore, session } from "../middleware/session.ts"
+import { timeout } from "../middleware/timeout.ts"
+import { validate } from "../middleware/validate.ts"
 import {
   expectHeader,
   expectJson,

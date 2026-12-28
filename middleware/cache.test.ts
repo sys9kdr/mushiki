@@ -1,12 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import {
-  cache,
-  createApp,
-  etag,
-  memoryCacheStore,
-  type CacheEntry,
-  type CacheStore,
-} from "../index.ts"
+import { createApp, type CacheEntry, type CacheStore } from "../index.ts"
+import { cache, memoryCacheStore } from "./cache.ts"
+import { etag } from "./etag.ts"
 import { createClock, runMiddleware, withServer } from "../test/helpers.ts"
 
 const encoder = new TextEncoder()

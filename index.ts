@@ -4725,27 +4725,22 @@ async function stripHeadBody(response: Response): Promise<Response> {
 }
 
 export { forkContext } from "./middleware/internal.ts"
-export { definePlugin } from "./middleware/plugin.ts"
 export type {
   DuplicatePluginOption,
   IdentifiedPlugin,
   Plugin,
   PluginDefinition,
 } from "./middleware/plugin.ts"
-export { errorResponse, HttpError, isHttpError } from "./middleware/http-error.ts"
 export type {
+  HttpError,
   ErrorEnvelope,
   ErrorResponseOptions,
   HttpErrorInit,
   HttpErrorOptions,
 } from "./middleware/http-error.ts"
-export { cors } from "./middleware/cors.ts"
 export type { CorsOptions, CorsOrigin } from "./middleware/cors.ts"
-export { helmet } from "./middleware/helmet.ts"
 export type { HelmetOptions } from "./middleware/helmet.ts"
-export { withHeaders } from "./middleware/headers.ts"
 export type { HeaderPatch, HeaderPatchValue } from "./middleware/headers.ts"
-export { html, json, redirect, stream, text, textStream } from "./middleware/response.ts"
 export type {
   RedirectStatus,
   StreamChunk,
@@ -4753,9 +4748,7 @@ export type {
   StreamSource,
   TypedResponse,
 } from "./middleware/response.ts"
-export { health } from "./middleware/health.ts"
 export type { HealthOptions } from "./middleware/health.ts"
-export { body } from "./middleware/body.ts"
 export type {
   BodyParser,
   BodyParserInfo,
@@ -4767,7 +4760,6 @@ export type {
   MultipartValue,
   RawBodyState,
 } from "./middleware/body.ts"
-export { logger } from "./middleware/logger.ts"
 export type {
   ChildLogEntry,
   ChildLogger,
@@ -4778,7 +4770,6 @@ export type {
   LoggerOptions,
   LoggerState,
 } from "./middleware/logger.ts"
-export { validate, withJsonSchema } from "./middleware/validate.ts"
 export type {
   OutputOf,
   StandardIssue,
@@ -4788,7 +4779,6 @@ export type {
   ValidationSource,
   ValidationState,
 } from "./middleware/validate.ts"
-export { validateResponse } from "./middleware/validate-response.ts"
 export type {
   ResponseJsonSchemaMap,
   ResponseStatusClass,
@@ -4799,7 +4789,6 @@ export type {
   ValidateResponseOptions,
   ValidateResponseParse,
 } from "./middleware/validate-response.ts"
-export { validateRequest } from "./middleware/validate-request.ts"
 export type {
   ValidateRequestBodyOption,
   ValidateRequestMiddleware,
@@ -4810,11 +4799,8 @@ export type {
   ValidateRequestSource,
   ValidateRequestState,
 } from "./middleware/validate-request.ts"
-export { derive } from "./middleware/derive.ts"
 export type { DeriveCallback } from "./middleware/derive.ts"
-export { accepts, defineMediaTypes, mediaType, parseAccept } from "./middleware/accepts.ts"
 export type { AcceptEntry, AcceptsSource, MediaType } from "./middleware/accepts.ts"
-export { combine, except, unless, when } from "./middleware/combine.ts"
 export type {
   CombineInput,
   MiddlewarePredicate,
@@ -4853,23 +4839,6 @@ export type {
   ResponseOfValidation,
   RoutesOf,
 } from "./middleware/client.ts"
-export {
-  defineRequestBodyMeta,
-  defineResponseMeta,
-  getMiddlewareMeta,
-  getResponseValidationMeta,
-  getRouteMeta,
-  getRouteMetaMap,
-  getValidationMeta,
-  inspectRoutes,
-  markResponseValidationMeta,
-  markValidationMeta,
-  mergeOperationMeta,
-  mergeRouteMeta,
-  resolveOperationMeta,
-  setMiddlewareMeta,
-  setRouteMeta,
-} from "./middleware/route-meta.ts"
 export type {
   BrandedRouteRequestBodyMeta,
   BrandedRouteResponseMeta,
@@ -4893,7 +4862,6 @@ export type {
   ResponseValidationMetadata,
   ValidationMetadata,
 } from "./middleware/route-meta.ts"
-export { generateOpenApi } from "./middleware/openapi.ts"
 export type {
   OpenApiContent,
   OpenApiDocument,
@@ -4906,11 +4874,6 @@ export type {
   OpenApiServer,
   OpenApiTag,
 } from "./middleware/openapi.ts"
-export {
-  openApiDocs,
-  openApiDocsResponse,
-  renderOpenApiDocs,
-} from "./middleware/openapi-docs.ts"
 export type {
   OpenApiDocsApp,
   OpenApiDocsOptions,
@@ -4922,11 +4885,8 @@ export type {
   OpenApiDocsUi,
   RenderOpenApiDocsOptions,
 } from "./middleware/openapi-docs.ts"
-export { generateLlmsTxt } from "./middleware/llms.ts"
 export type { LlmsTxtOptions } from "./middleware/llms.ts"
-export { generateMcpTools } from "./middleware/mcp.ts"
 export type { McpTool, McpToolsOptions } from "./middleware/mcp.ts"
-export { createMcpHandler, mcpEndpoint } from "./middleware/mcp-endpoint.ts"
 export type {
   McpEndpointApp,
   McpEndpointForwardHeaders,
@@ -4935,7 +4895,6 @@ export type {
   McpRequestHandler,
   McpServerInfo,
 } from "./middleware/mcp-endpoint.ts"
-export { apiKey, authenticate, authorize, basicAuth } from "./middleware/auth.ts"
 export type {
   ApiKeyOptions,
   ApiKeyUser,
@@ -4948,7 +4907,6 @@ export type {
   BasicAuthUser,
   BasicAuthVerify,
 } from "./middleware/auth.ts"
-export { createJwtVerifier, jwt, verifyJwt } from "./middleware/jwt.ts"
 export type {
   JwksOptions,
   JwtAlgorithm,
@@ -4958,13 +4916,9 @@ export type {
   JwtVerifier,
   JwtVerifyOptions,
 } from "./middleware/jwt.ts"
-export { clearCookie, cookie, getCookie, setCookie } from "./middleware/cookie.ts"
 export type { CookieState, SetCookieOptions } from "./middleware/cookie.ts"
-export { compress } from "./middleware/compress.ts"
 export type { CompressOptions } from "./middleware/compress.ts"
-export { etag } from "./middleware/etag.ts"
 export type { EtagDigest, EtagOptions, ETagDigest, ETagOptions } from "./middleware/etag.ts"
-export { memoryStore, rateLimit } from "./middleware/rate-limit.ts"
 export type {
   MemoryStoreOptions,
   RateLimitBucket,
@@ -4972,9 +4926,7 @@ export type {
   RateLimitOptions,
   RateLimitStore,
 } from "./middleware/rate-limit.ts"
-export { timeout } from "./middleware/timeout.ts"
 export type { TimeoutState } from "./middleware/timeout.ts"
-export { csrf, csrfToken } from "./middleware/csrf.ts"
 export type {
   CsrfMode,
   CsrfOptions,
@@ -4987,7 +4939,6 @@ export type {
   CsrfTokenSourceMode,
   CsrfTokenSourceOptions,
 } from "./middleware/csrf.ts"
-export { memorySessionStore, session } from "./middleware/session.ts"
 export type {
   MemorySessionStoreOptions,
   Session,
@@ -4997,19 +4948,8 @@ export type {
   SessionState,
   SessionStore,
 } from "./middleware/session.ts"
-export {
-  absoluteUrl,
-  clientIp,
-  isSecure,
-  proxyTrust,
-  resolveClientIp,
-  resolveForwardedHost,
-  resolveForwardedProto,
-} from "./middleware/client-ip.ts"
 export type { ClientIpOptions, TrustProxy } from "./middleware/client-ip.ts"
-export { ipRestriction } from "./middleware/ip-restriction.ts"
 export type { IpRestrictionOptions } from "./middleware/ip-restriction.ts"
-export { proxy, proxyMiddleware } from "./middleware/proxy.ts"
 export type {
   ProxyAllowRule,
   ProxyBaseOptions,
@@ -5034,20 +4974,9 @@ export type {
   LifecycleInfo,
   WaitUntilErrorHandler,
 } from "./middleware/lifecycle.ts"
-export {
-  ensureRequestId,
-  ensureTrace,
-  formatTraceparent,
-  observe,
-  parseTraceparent,
-  traceHeaders,
-} from "./middleware/observe.ts"
 export type { ObserveOptions, ObserveState, ParsedTraceparent } from "./middleware/observe.ts"
-export { requestId } from "./middleware/request-id.ts"
 export type { RequestIdOptions, RequestIdState } from "./middleware/request-id.ts"
-export { createMetrics } from "./middleware/metrics.ts"
 export type { Metrics, MetricsEvent, MetricsOptions, MetricsSink } from "./middleware/metrics.ts"
-export { cache, memoryCacheStore } from "./middleware/cache.ts"
 export type {
   CacheEntry,
   CacheMiddleware,
@@ -5057,9 +4986,7 @@ export type {
   MemoryCacheStore,
   MemoryCacheStoreOptions,
 } from "./middleware/cache.ts"
-export { cachePolicy, noStore, noStoreError } from "./middleware/cache-policy.ts"
 export type { CachePolicyOptions } from "./middleware/cache-policy.ts"
-export { cron, parseCron } from "./middleware/cron.ts"
 export type {
   CronContext,
   CronErrorHandler,
@@ -5069,8 +4996,6 @@ export type {
   CronParseOptions,
   CronSchedule,
 } from "./middleware/cron.ts"
-export { idleTimeout } from "./middleware/idle-timeout.ts"
-export { formatSSEEvent, sse } from "./middleware/sse.ts"
 export type {
   SSEEvent,
   SSEEventSource,
@@ -5078,25 +5003,14 @@ export type {
   SSEProducer,
   SSEStream,
 } from "./middleware/sse.ts"
-export { serveStatic } from "./middleware/static.ts"
 export type { ServeStaticHandler, ServeStaticOptions } from "./middleware/static.ts"
-export { staticDir } from "./middleware/static-dir.ts"
 export type { StaticDirOptions } from "./middleware/static-dir.ts"
-export { file } from "./middleware/file.ts"
 export type { FileHandler, FileInput, FileOptions } from "./middleware/file.ts"
-export { createOverloadGuard } from "./middleware/overload.ts"
 export type {
   OverloadGuard,
   OverloadGuardOptions,
   OverloadStats,
 } from "./middleware/overload.ts"
-export {
-  endTime,
-  serverTiming,
-  setMetric,
-  startTime,
-  wrapTime,
-} from "./middleware/server-timing.ts"
 export type {
   ServerTimingCrossOrigin,
   ServerTimingOptions,

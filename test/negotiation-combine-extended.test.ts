@@ -1,14 +1,10 @@
 // Extended property/oracle coverage for Accept negotiation (`accepts` /
 // `parseAccept`) and `combine()` middleware semantics.
 import { describe, expect, test } from "bun:test"
-import {
-  accepts,
-  combine,
-  createApp,
-  helmet,
-  parseAccept,
-  type Middleware,
-} from "../index.ts"
+import { createApp, type Middleware } from "../index.ts"
+import { accepts, parseAccept } from "../middleware/accepts.ts"
+import { combine } from "../middleware/combine.ts"
+import { helmet } from "../middleware/helmet.ts"
 import { mulberry32, runMiddleware, testContext } from "./helpers.ts"
 
 const TYPES = ["application/json", "text/html"] as const

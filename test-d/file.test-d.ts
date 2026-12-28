@@ -2,16 +2,8 @@
  * Type-level tests for the single-file response helper and its route-map
  * inference. Checked with `bun run test:types`; nothing runs.
  */
-import {
-  createApp,
-  file,
-  type FileHandler,
-  type FileInput,
-  type FileOptions,
-  type Handler,
-  type HandlerResponseBody,
-  type TypedResponse,
-} from "../index.ts"
+import { createApp, type FileHandler, type FileInput, type FileOptions, type Handler, type HandlerResponseBody, type TypedResponse } from "../index.ts"
+import { file } from "../middleware/file.ts"
 import {
   file as fileDirect,
   type FileHandler as FileHandlerDirect,

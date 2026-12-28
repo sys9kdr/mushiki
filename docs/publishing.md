@@ -14,7 +14,12 @@ which belongs to an unrelated project.
   (declaration-only emit into `dist/`) and rewrites relative `.ts` specifiers in
   the generated `.d.ts` files to `.js` so `moduleResolution: "nodenext"`
   consumers resolve the sibling `.d.ts` files. `dist/` is gitignored.
-- **Exports are explicit.** `package.json#exports` enumerates the root `.`,
+- **Exports are explicit.** The root `.` entry exports the core application API
+  only (`App`, `createApp`, `createAppWithOptions`, `defineRoutes`,
+  `forkContext`, and lifecycle helpers); middleware, response helpers, and
+  other policies are imported from explicit subpaths (public types remain available
+  from the root as type-only exports). `package.json#exports`
+  enumerates the root `.`,
   `./package.json`, each public middleware subpath (`./cors`, `./helmet`,
   `./rate-limit`, `./jwt`, ...), and the JSX/SSR runtime (`./jsx`,
   `./jsx/jsx-runtime`, `./jsx/jsx-dev-runtime`).
@@ -80,8 +85,9 @@ subpath, internal helper, or JavaScript reserved word. The generator refuses
 to overwrite existing files or wiring entries. It creates
 `middleware/<name>.ts` (a pass-through `Middleware` stub) and
 `middleware/<name>.test.ts`, and updates `scripts/manifest.ts`,
-`package.json#exports`, the root `index.ts` export, and the `scripts/size.ts`
-budget so `bun run wiring:check` stays green. `--dry-run` prints the planned
+`package.json#exports`, and the `scripts/size.ts` budget so
+`bun run wiring:check` stays green (the root `index.ts` stays core-only;
+the middleware is exposed through its subpath). `--dry-run` prints the planned
 files and edits without writing; `--root <path>` targets another checkout
 (useful for tests), and `--symbol <name>` overrides the camelCase export symbol
 derived from `<name>`.
@@ -89,8 +95,9 @@ derived from `<name>`.
 After scaffolding, finish the wiring checklist:
 
 - Implement the middleware and its tests; keep imports relative and
-  Bun-native, and export any public option/state types from both the subpath
-  and root `index.ts`.
+  Bun-native, and export any public option/state types from the subpath (add
+  type-only re-exports to root `index.ts` when consumers should import the
+  types from the root).
 - Add a short section/row to `README.md` and update
   `docs/middleware-status.md` if the policy corresponds to a tracked idea.
 - Add type-level coverage under `test-d/` and include the new file in

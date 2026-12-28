@@ -12,7 +12,10 @@
  *    handler does not run (see the "auto-options" expectation).
  */
 import { describe, expect, test } from "bun:test"
-import { authenticate, authorize, createApp, cors, observe } from "../index.ts"
+import { createApp } from "../index.ts"
+import { authenticate, authorize } from "../middleware/auth.ts"
+import { cors } from "../middleware/cors.ts"
+import { observe } from "../middleware/observe.ts"
 import { expectHeader, expectJson, expectStatus, expectText, send, withServer } from "./helpers.ts"
 
 type MatcherCase = {

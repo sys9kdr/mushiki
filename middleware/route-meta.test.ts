@@ -1,11 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  validate,
-  validateResponse,
-  type Middleware,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type Middleware, type StandardSchemaV1 } from "../index.ts"
+import { validateResponse } from "./validate-response.ts"
+import { validate } from "./validate.ts"
 import {
   appInspectionRevision,
   defineRequestBodyMeta,

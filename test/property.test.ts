@@ -25,27 +25,19 @@
 // route matching and precedence are Bun's, not mushiki's — testing them
 // through a hand-written matcher would only test the matcher.
 import { afterAll, beforeAll, describe, test } from "bun:test"
-import {
-  body,
-  clientIp,
-  compress,
-  cookie,
-  cors,
-  createApp,
-  csrf,
-  health,
-  helmet,
-  logger,
-  memorySessionStore,
-  rateLimit,
-  resolveClientIp,
-  session,
-  setCookie,
-  timeout,
-  type App,
-  type Middleware,
-  type RouteHandler,
-} from "../index.ts"
+import { createApp, type App, type Middleware, type RouteHandler } from "../index.ts"
+import { body } from "../middleware/body.ts"
+import { clientIp, resolveClientIp } from "../middleware/client-ip.ts"
+import { compress } from "../middleware/compress.ts"
+import { cookie, setCookie } from "../middleware/cookie.ts"
+import { cors } from "../middleware/cors.ts"
+import { csrf } from "../middleware/csrf.ts"
+import { health } from "../middleware/health.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { logger } from "../middleware/logger.ts"
+import { rateLimit } from "../middleware/rate-limit.ts"
+import { memorySessionStore, session } from "../middleware/session.ts"
+import { timeout } from "../middleware/timeout.ts"
 
 const SEED = Number(process.env.MUSHIKI_PROPERTY_SEED ?? 0x5eed) >>> 0
 const ITERATIONS = Math.max(

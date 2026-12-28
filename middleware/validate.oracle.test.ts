@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { validate, type StandardSchemaV1 } from "../index.ts"
+import { type StandardSchemaV1 } from "../index.ts"
+import { validate } from "./validate.ts"
 
 type TestCtx = {
   req: Request

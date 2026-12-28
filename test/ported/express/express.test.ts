@@ -27,14 +27,9 @@
 // negotiation, etc.) are omitted or noted in PROVENANCE.md.
 
 import { afterEach, describe, expect, test } from "bun:test"
-import {
-  body,
-  cookie,
-  createApp,
-  setCookie,
-  type App,
-  type Middleware,
-} from "../../../index.ts"
+import { createApp, type App, type Middleware } from "../../../index.ts"
+import { body } from "../../../middleware/body.ts"
+import { cookie, setCookie } from "../../../middleware/cookie.ts"
 
 const servers: ReturnType<typeof Bun.serve>[] = []
 

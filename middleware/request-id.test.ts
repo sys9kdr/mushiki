@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, logger, requestId } from "../index.ts"
+import { createApp } from "../index.ts"
+import { logger } from "./logger.ts"
+import { requestId } from "./request-id.ts"
 
 describe("requestId", () => {
   test("adopts incoming ids, generates ids, and echoes the header", async () => {

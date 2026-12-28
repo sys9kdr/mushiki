@@ -7,19 +7,14 @@
  * synchronization (deferred promises, fixed counts) rather than sleeps.
  */
 import { describe, expect, test } from "bun:test"
-import {
-  compress,
-  cors,
-  createApp,
-  health,
-  helmet,
-  logger,
-  memorySessionStore,
-  memoryStore,
-  rateLimit,
-  session,
-  type SessionState,
-} from "../index.ts"
+import { createApp, type SessionState } from "../index.ts"
+import { compress } from "../middleware/compress.ts"
+import { cors } from "../middleware/cors.ts"
+import { health } from "../middleware/health.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { logger } from "../middleware/logger.ts"
+import { memoryStore, rateLimit } from "../middleware/rate-limit.ts"
+import { memorySessionStore, session } from "../middleware/session.ts"
 import { createClock, setCookie as readSetCookie, withServer } from "./helpers.ts"
 
 const SECRET = "load-soak-secret-with-plenty-of-entropy-0123456789"

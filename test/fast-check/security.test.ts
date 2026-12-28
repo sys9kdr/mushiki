@@ -1,6 +1,7 @@
 import { describe, test } from "bun:test"
 import fc from "fast-check"
-import { csrf, resolveClientIp } from "../../index.ts"
+import { resolveClientIp } from "../../middleware/client-ip.ts"
+import { csrf } from "../../middleware/csrf.ts"
 import { FC, check } from "./support.ts"
 
 

@@ -1,16 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  createMetrics,
-  ensureRequestId,
-  ensureTrace,
-  formatTraceparent,
-  logger,
-  observe,
-  parseTraceparent,
-  traceHeaders,
-  type LogEntry,
-} from "../index.ts"
+import { createApp, type LogEntry } from "../index.ts"
+import { logger } from "./logger.ts"
+import { createMetrics } from "./metrics.ts"
+import { ensureRequestId, ensureTrace, formatTraceparent, observe, parseTraceparent, traceHeaders } from "./observe.ts"
 
 const TRACE_RE = /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

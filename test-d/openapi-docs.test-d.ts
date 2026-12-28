@@ -2,20 +2,8 @@
  * Type-level tests for the OpenAPI docs UI plugin and helpers.
  * Checked with `bun run test:types` and the root typecheck; nothing runs.
  */
-import {
-  createApp,
-  openApiDocs,
-  openApiDocsResponse,
-  renderOpenApiDocs,
-  type OpenApiDocument,
-  type OpenApiDocsOptions,
-  type OpenApiDocsRenderContext,
-  type OpenApiDocsRenderResult,
-  type OpenApiDocsResponseOptions,
-  type OpenApiDocsUi,
-  type Plugin,
-  type RenderOpenApiDocsOptions,
-} from "../index.ts"
+import { createApp, type OpenApiDocument, type OpenApiDocsOptions, type OpenApiDocsRenderContext, type OpenApiDocsRenderResult, type OpenApiDocsResponseOptions, type OpenApiDocsUi, type Plugin, type RenderOpenApiDocsOptions } from "../index.ts"
+import { openApiDocs, openApiDocsResponse, renderOpenApiDocs } from "../middleware/openapi-docs.ts"
 import {
   openApiDocs as openApiDocsSubpath,
   type OpenApiDocsApp,

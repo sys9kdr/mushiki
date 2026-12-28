@@ -1,20 +1,13 @@
 import { describe, expect, test, beforeAll, afterAll } from "bun:test"
 import fc from "fast-check"
-import {
-  body,
-  compress,
-  cookie,
-  cors,
-  createApp,
-  helmet,
-  memorySessionStore,
-  memoryStore,
-  rateLimit,
-  session,
-  setCookie,
-  type Middleware,
-  type SessionStore,
-} from "../../index.ts"
+import { createApp, type Middleware, type SessionStore } from "../../index.ts"
+import { body } from "../../middleware/body.ts"
+import { compress } from "../../middleware/compress.ts"
+import { cookie, setCookie } from "../../middleware/cookie.ts"
+import { cors } from "../../middleware/cors.ts"
+import { helmet } from "../../middleware/helmet.ts"
+import { memoryStore, rateLimit } from "../../middleware/rate-limit.ts"
+import { memorySessionStore, session } from "../../middleware/session.ts"
 import { FC, check } from "./support.ts"
 
 const SECRET = "test-secret-with-plenty-of-entropy-0123456789"

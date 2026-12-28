@@ -1,16 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import {
-  compress,
-  cors,
-  createApp,
-  helmet,
-  HttpError,
-  logger,
-  rateLimit,
-  session,
-  type App,
-  type LogEntry,
-} from "../index.ts"
+import { createApp, type App, type LogEntry } from "../index.ts"
+import { compress } from "./compress.ts"
+import { cors } from "./cors.ts"
+import { helmet } from "./helmet.ts"
+import { HttpError } from "./http-error.ts"
+import { logger } from "./logger.ts"
+import { rateLimit } from "./rate-limit.ts"
+import { session } from "./session.ts"
 
 async function withApp<State>(app: App<State>, fn: (base: string) => Promise<void>) {
   const server = Bun.serve({ port: 0, ...app.toBun() })

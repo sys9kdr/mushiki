@@ -10,147 +10,31 @@
  * (errors outside a request have no context). State-widening,
  * handler-context, and negative cases were added on top.
  */
-import {
-  accepts,
-  apiKey,
-  authenticate,
-  basicAuth,
-  body,
-  cache,
-  combine,
-  createApp,
-  createAppWithOptions,
-  createJwtVerifier,
-  createOverloadGuard,
-  cron,
-  csrf,
-  csrfToken,
-  defineMediaTypes,
-  definePlugin,
-  defineRoutes,
-  derive,
-  endTime,
-  errorResponse,
-  etag,
-  formatSSEEvent,
-  HttpError,
-  ipRestriction,
-  isHttpError,
-  jwt,
-  mediaType,
-  memoryCacheStore,
-  parseAccept,
-  parseCron,
-  proxy,
-  proxyMiddleware,
-  serverTiming,
-  serveStatic,
-  session,
-  staticDir,
-  setMetric,
-  sse,
-  startTime,
-  validate,
-  validateRequest,
-  validateResponse,
-  verifyJwt,
-  withHeaders,
-  withJsonSchema,
-  wrapTime,
-  type AcceptEntry,
-  type AcceptsSource,
-  type ApiKeyUser,
-  type App,
-  type AppOptions,
-  type AuthState,
-  type BasicAuthUser,
-  type BodyVerify,
-  type CacheEntry,
-  type CacheMiddleware,
-  type CacheOptions,
-  type CacheStore,
-  type CombineInput,
-  type Context,
-  type CronContext,
-  type CronErrorHandler,
-  type CronHandler,
-  type CronJob,
-  type CronOptions,
-  type CronParseOptions,
-  type CronSchedule,
-  type CsrfOptions,
-  type DeriveCallback,
-  type DuplicatePluginOption,
-  type DuplicateRouteDiagnostic,
-  type CsrfTokenOptions,
-  type CsrfTokenSource,
-  type ErrorEnvelope,
-  type ErrorResponseOptions,
-  type EtagDigest,
-  type EtagOptions,
-  type FallbackHandler,
-  type FinalizeHandler,
-  type Handler,
-  type HeaderPatch,
-  type HeaderPatchValue,
-  type HttpErrorInit,
-  type InputOf,
-  type HttpErrorOptions,
-  type IdentifiedPlugin,
-  type IpRestrictionOptions,
-  type JsonSchema,
-  type JwtClaims,
-  type JwtVerifier,
-  type MediaType,
-  type MemoryCacheStore,
-  type MemoryCacheStoreOptions,
-  type Middleware,
-  type MultipartBody,
-  type MultipartFile,
-  type OutputOf,
-  type PluginDefinition,
-  type ProxyAllowRule,
-  type ProxyBaseOptions,
-  type ProxyHeaders,
-  type ProxyInit,
-  type ProxyMiddlewareOptions,
-  type ProxyTarget,
-  type RawBodyState,
-  type ResponseHeadersPatch,
-  type ResponseJsonSchemaMap,
-  type ResponseOfSchema,
-  type ResponseStatusClass,
-  type ResponseValidationMap,
-  type RoutesOf,
-  type ResponseValidationSelector,
-  type ServeConfig,
-  type ServerTimingOptions,
-  type StandardSchemaV1,
-  type StaticDirOptions,
-  type StateOf,
-  type StaticRouteValue,
-  type TimingData,
-  type TimingMetric,
-  type TimingState,
-  type TrailingSlashMode,
-  type ValidateOptions,
-  type ValidateRequestBodyOption,
-  type ValidateRequestMiddleware,
-  type ValidateRequestOptions,
-  type ValidateRequestResponse,
-  type ValidateRequestResponseMap,
-  type ValidateRequestSource,
-  type ValidateRequestState,
-  type ValidateResponseError,
-  type ValidateResponseOptions,
-  type ValidateResponseParse,
-  type ValidationSource,
-  type ValidationState,
-  type WsData,
-  type WsHandlers,
-  type WsMessage,
-  type WsSocket,
-} from "../index.ts"
+import { createApp, createAppWithOptions, defineRoutes, type AcceptEntry, type AcceptsSource, type ApiKeyUser, type App, type AppOptions, type AuthState, type BasicAuthUser, type BodyVerify, type CacheEntry, type CacheMiddleware, type CacheOptions, type CacheStore, type CombineInput, type Context, type CronContext, type CronErrorHandler, type CronHandler, type CronJob, type CronOptions, type CronParseOptions, type CronSchedule, type CsrfOptions, type DeriveCallback, type DuplicatePluginOption, type DuplicateRouteDiagnostic, type CsrfTokenOptions, type CsrfTokenSource, type ErrorEnvelope, type ErrorResponseOptions, type EtagDigest, type EtagOptions, type FallbackHandler, type FinalizeHandler, type Handler, type HeaderPatch, type HeaderPatchValue, type HttpErrorInit, type InputOf, type HttpErrorOptions, type IdentifiedPlugin, type IpRestrictionOptions, type JsonSchema, type JwtClaims, type JwtVerifier, type MediaType, type MemoryCacheStore, type MemoryCacheStoreOptions, type Middleware, type MultipartBody, type MultipartFile, type OutputOf, type PluginDefinition, type ProxyAllowRule, type ProxyBaseOptions, type ProxyHeaders, type ProxyInit, type ProxyMiddlewareOptions, type ProxyTarget, type RawBodyState, type ResponseHeadersPatch, type ResponseJsonSchemaMap, type ResponseOfSchema, type ResponseStatusClass, type ResponseValidationMap, type RoutesOf, type ResponseValidationSelector, type ServeConfig, type ServerTimingOptions, type StandardSchemaV1, type StaticDirOptions, type StateOf, type StaticRouteValue, type TimingData, type TimingMetric, type TimingState, type TrailingSlashMode, type ValidateOptions, type ValidateRequestBodyOption, type ValidateRequestMiddleware, type ValidateRequestOptions, type ValidateRequestResponse, type ValidateRequestResponseMap, type ValidateRequestSource, type ValidateRequestState, type ValidateResponseError, type ValidateResponseOptions, type ValidateResponseParse, type ValidationSource, type ValidationState, type WsData, type WsHandlers, type WsMessage, type WsSocket } from "../index.ts"
+import { accepts, defineMediaTypes, mediaType, parseAccept } from "../middleware/accepts.ts"
+import { apiKey, authenticate, basicAuth } from "../middleware/auth.ts"
+import { body } from "../middleware/body.ts"
+import { cache, memoryCacheStore } from "../middleware/cache.ts"
+import { combine } from "../middleware/combine.ts"
+import { cron, parseCron } from "../middleware/cron.ts"
+import { csrf, csrfToken } from "../middleware/csrf.ts"
+import { derive } from "../middleware/derive.ts"
+import { etag } from "../middleware/etag.ts"
+import { withHeaders } from "../middleware/headers.ts"
+import { errorResponse, HttpError, isHttpError } from "../middleware/http-error.ts"
+import { ipRestriction } from "../middleware/ip-restriction.ts"
+import { createJwtVerifier, jwt, verifyJwt } from "../middleware/jwt.ts"
+import { createOverloadGuard } from "../middleware/overload.ts"
+import { definePlugin } from "../middleware/plugin.ts"
+import { proxy, proxyMiddleware } from "../middleware/proxy.ts"
+import { endTime, serverTiming, setMetric, startTime, wrapTime } from "../middleware/server-timing.ts"
+import { session } from "../middleware/session.ts"
+import { formatSSEEvent, sse } from "../middleware/sse.ts"
+import { staticDir } from "../middleware/static-dir.ts"
+import { serveStatic } from "../middleware/static.ts"
+import { validateRequest } from "../middleware/validate-request.ts"
+import { validateResponse } from "../middleware/validate-response.ts"
+import { validate, withJsonSchema } from "../middleware/validate.ts"
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
@@ -2433,33 +2317,12 @@ const badWsHandlers: WsHandlers<{}, { room: string }> = { data: () => ({ room: 1
 void badWsHandlers
 
 // --- Lazy context, conditional helpers, redirects, cookies, mount, on ---
-import {
-  clearCookie,
-  except,
-  getCookie,
-  logger,
-  redirect,
-  requestId,
-  unless,
-  when,
-  type BodyParser,
-  type ChildLogEntry,
-  type ChildLogger,
-  type ChildLoggerState,
-  type CookieState,
-  type FetchHandler,
-  type LogEntry,
-  type LogFields,
-  type LogLevel,
-  type LoggerState,
-  type MiddlewarePredicate,
-  type MountHandler,
-  type RedirectStatus,
-  type RequestIdOptions,
-  type RequestIdState,
-  type SetCookieOptions,
-  type TypedResponse,
-} from "../index.ts"
+import { type BodyParser, type ChildLogEntry, type ChildLogger, type ChildLoggerState, type CookieState, type FetchHandler, type LogEntry, type LogFields, type LogLevel, type LoggerState, type MiddlewarePredicate, type MountHandler, type RedirectStatus, type RequestIdOptions, type RequestIdState, type SetCookieOptions, type TypedResponse } from "../index.ts"
+import { except, unless, when } from "../middleware/combine.ts"
+import { clearCookie, getCookie } from "../middleware/cookie.ts"
+import { logger } from "../middleware/logger.ts"
+import { requestId } from "../middleware/request-id.ts"
+import { redirect } from "../middleware/response.ts"
 
 const lazyContextApp = createApp().get("/lazy", (ctx) => {
   const path: string = ctx.path

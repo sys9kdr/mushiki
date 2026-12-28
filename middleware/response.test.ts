@@ -1,16 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import {
-  cache,
-  compress,
-  createApp,
-  etag,
-  html,
-  json,
-  stream,
-  text,
-  textStream,
-  validateResponse,
-} from "../index.ts"
+import { createApp } from "../index.ts"
+import { cache } from "./cache.ts"
+import { compress } from "./compress.ts"
+import { etag } from "./etag.ts"
+import { html, json, stream, text, textStream } from "./response.ts"
+import { validateResponse } from "./validate-response.ts"
 import { testContext } from "../test/helpers.ts"
 
 const NULL_BODY_STATUSES = [101, 204, 205, 304] as const
@@ -704,7 +698,7 @@ describe("stream async iterables and textStream", () => {
 
 describe("redirect helper", () => {
   test("builds redirects with default 302 and custom status/headers", async () => {
-    const { redirect } = await import("../index.ts")
+    const { redirect } = await import("./response.ts")
     const res = redirect("/next")
     expect(res.status).toBe(302)
     expect(res.headers.get("location")).toBe("/next")
@@ -722,7 +716,7 @@ describe("redirect helper", () => {
   })
 
   test("validates location and redirect status", async () => {
-    const { redirect } = await import("../index.ts")
+    const { redirect } = await import("./response.ts")
     expect(() => redirect("")).toThrow(TypeError)
     expect(() => redirect("/x", 200 as any)).toThrow(TypeError)
   })

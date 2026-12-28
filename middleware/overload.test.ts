@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, createOverloadGuard } from "../index.ts"
+import { createApp } from "../index.ts"
+import { createOverloadGuard } from "./overload.ts"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 

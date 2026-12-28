@@ -1,17 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import {
-  abortableStream,
-  bindSignal,
-  createApp,
-  forkContext,
-  health,
-  idleTimeout,
-  onCancel,
-  onClose,
-  onFinish,
-  timeout,
-  waitUntil,
-} from "../index.ts"
+import { abortableStream, bindSignal, createApp, forkContext, onCancel, onClose, onFinish, waitUntil } from "../index.ts"
+import { health } from "./health.ts"
+import { idleTimeout } from "./idle-timeout.ts"
+import { timeout } from "./timeout.ts"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const enc = new TextEncoder()

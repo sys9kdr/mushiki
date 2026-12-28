@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  definePlugin,
-  type App,
-  type Plugin,
-} from "../index.ts"
+import { createApp, type App, type Plugin } from "../index.ts"
+import { definePlugin } from "./plugin.ts"
 import { send } from "../test/helpers.ts"
 
 describe("definePlugin", () => {

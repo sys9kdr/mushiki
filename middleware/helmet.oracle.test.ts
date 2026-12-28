@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { helmet } from "../index.ts"
+import { helmet } from "./helmet.ts"
 
 describe("helmet oracle", () => {
   const makeCtx = () => ({ req: new Request("http://x/"), params: {}, state: {} }) as any

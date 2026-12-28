@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, cookie, setCookie, type App } from "../index.ts"
+import { createApp, type App } from "../index.ts"
+import { cookie, setCookie } from "./cookie.ts"
 
 async function withApp<State>(app: App<State>, fn: (base: string) => Promise<void>) {
   const server = Bun.serve({ port: 0, ...app.toBun() })
@@ -132,14 +133,14 @@ describe("cookie", () => {
 
 describe("cookie helpers", () => {
   test("getCookie returns decoded value and rejects duplicates", async () => {
-    const { getCookie } = await import("../index.ts")
+    const { getCookie } = await import("./cookie.ts")
     expect(getCookie("a=hello%20world; b=2", "a")).toBe("hello world")
     expect(getCookie("a=1; a=2", "a")).toBeUndefined()
     expect(getCookie(null, "a")).toBeUndefined()
   })
 
   test("clearCookie expires a cookie while preserving attributes", async () => {
-    const { clearCookie } = await import("../index.ts")
+    const { clearCookie } = await import("./cookie.ts")
     const res = clearCookie(new Response("ok"), "sid", {
       path: "/",
       httpOnly: true,

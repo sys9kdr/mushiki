@@ -1,11 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import {
-  HttpError,
-  body,
-  createApp,
-  validate,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type StandardSchemaV1 } from "../index.ts"
+import { body } from "./body.ts"
+import { HttpError } from "./http-error.ts"
+import { validate } from "./validate.ts"
 import { sendJson } from "../test/helpers.ts"
 import {
   createMcpHandler,

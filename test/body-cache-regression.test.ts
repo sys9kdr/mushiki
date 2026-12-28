@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { body, type BodyParserOptions, type Middleware } from "../index.ts"
+import { type BodyParserOptions, type Middleware } from "../index.ts"
+import { body } from "../middleware/body.ts"
 
 const ENCODER = new TextEncoder()
 const DECODER = new TextDecoder()

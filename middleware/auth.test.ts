@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, authenticate, authorize, type App } from "../index.ts"
+import { createApp, type App } from "../index.ts"
+import { authenticate, authorize } from "./auth.ts"
 
 type User = { id: number; roles: string[] }
 

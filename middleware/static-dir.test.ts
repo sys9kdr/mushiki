@@ -1,9 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import {
-  createApp,
-  staticDir,
-  type Middleware,
-} from "../index.ts"
+import { createApp, type Middleware } from "../index.ts"
+import { staticDir } from "./static-dir.ts"
 import { serveStaticDirRoute } from "../middleware/static-dir.ts"
 import { STATIC_DIR_HANDLER } from "../middleware/symbols.ts"
 import { tempPath, withServer } from "../test/helpers.ts"

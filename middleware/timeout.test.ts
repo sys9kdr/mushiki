@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, timeout, type App } from "../index.ts"
+import { createApp, type App } from "../index.ts"
+import { timeout } from "./timeout.ts"
 
 async function withApp<State>(app: App<State>, fn: (base: string) => Promise<void>) {
   const server = Bun.serve({ port: 0, ...app.toBun() })

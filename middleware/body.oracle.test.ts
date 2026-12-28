@@ -3,7 +3,7 @@
 // execution against the implementation, then pruned for
 // duplicates/low value. See ../RESULT.md if present.
 import { describe, expect, test } from "bun:test"
-import { body } from "../index.ts"
+import { body } from "./body.ts"
 
 // ---- oracle wave gen1 ----
 {

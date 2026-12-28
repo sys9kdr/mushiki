@@ -1,12 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import {
-  combine,
-  createApp,
-  derive,
-  helmet,
-  type Handler,
-  type Middleware,
-} from "../index.ts"
+import { createApp, type Handler, type Middleware } from "../index.ts"
+import { combine } from "./combine.ts"
+import { derive } from "./derive.ts"
+import { helmet } from "./helmet.ts"
 import { isSingleNext } from "./internal.ts"
 import { runMiddleware, testContext } from "../test/helpers.ts"
 
@@ -250,7 +246,7 @@ describe("combine", () => {
 
 describe("conditional middleware helpers", () => {
   test("when/unless run based on a per-request predicate", async () => {
-    const { when, unless } = await import("../index.ts")
+    const { when, unless } = await import("./combine.ts")
     const app = createApp<{ ran?: string; ran2?: string }>()
       .use(when((ctx) => ctx.req.headers.get("x-flag") === "1", (ctx, next) => {
         ctx.state.ran = "when"
@@ -269,7 +265,7 @@ describe("conditional middleware helpers", () => {
   })
 
   test("except skips matching paths and accepts both argument orders", async () => {
-    const { except, when, unless } = await import("../index.ts")
+    const { except, when, unless } = await import("./combine.ts")
     const calls: string[] = []
     const mw = (name: string): Middleware => (ctx, next) => {
       calls.push(name)
@@ -310,7 +306,7 @@ describe("conditional middleware helpers", () => {
   })
 
   test("conditional finalizer hooks follow the same condition", async () => {
-    const { except, when } = await import("../index.ts")
+    const { except, when } = await import("./combine.ts")
     const app = createApp()
       .use(except(helmet(), "/open"))
       .use(when((ctx) => ctx.req.headers.get("x-harden") === "1", helmet()))
@@ -331,7 +327,7 @@ describe("conditional middleware helpers", () => {
 
 describe("conditional helper edge cases", () => {
   test("wildcard segments in the middle and multiple middlewares in when/unless", async () => {
-    const { except, when, unless } = await import("../index.ts")
+    const { except, when, unless } = await import("./combine.ts")
     const calls: string[] = []
     const mw = (name: string): Middleware => (ctx, next) => {
       calls.push(name)

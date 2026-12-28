@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { body, createApp, csrf, csrfToken } from "../index.ts"
+import { createApp } from "../index.ts"
+import { body } from "./body.ts"
+import { csrf, csrfToken } from "./csrf.ts"
 import { runMiddleware, send, testContext } from "../test/helpers.ts"
 
 const SECRET = "csrf-security-test-secret-0123456789-abcdef"

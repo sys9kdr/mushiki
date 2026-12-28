@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import {
-  apiKey,
-  basicAuth,
-  createApp,
-  type ApiKeyUser,
-  type AuthState,
-  type BasicAuthUser,
-  type Middleware,
-} from "../index.ts"
+import { createApp, type ApiKeyUser, type AuthState, type BasicAuthUser, type Middleware } from "../index.ts"
+import { apiKey, basicAuth } from "./auth.ts"
 import { timingSafeEqualString } from "./auth.ts"
 
 function basic(credentials: string): string {

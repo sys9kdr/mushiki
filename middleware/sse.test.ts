@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { authenticate, compress, createApp, sse, type SSEStream } from "../index.ts"
+import { createApp, type SSEStream } from "../index.ts"
+import { authenticate } from "./auth.ts"
+import { compress } from "./compress.ts"
+import { sse } from "./sse.ts"
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 

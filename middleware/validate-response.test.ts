@@ -1,13 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  generateMcpTools,
-  generateOpenApi,
-  validateResponse,
-  withJsonSchema,
-  type Middleware,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type Middleware, type StandardSchemaV1 } from "../index.ts"
+import { generateMcpTools } from "./mcp.ts"
+import { generateOpenApi } from "./openapi.ts"
+import { validateResponse } from "./validate-response.ts"
+import { withJsonSchema } from "./validate.ts"
 import { getResponseValidationMeta } from "./route-meta.ts"
 import { testContext } from "../test/helpers.ts"
 

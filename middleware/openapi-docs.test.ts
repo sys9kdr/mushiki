@@ -1,17 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  validate,
-  generateLlmsTxt,
-  generateMcpTools,
-  generateOpenApi,
-  openApiDocs,
-  openApiDocsResponse,
-  renderOpenApiDocs,
-  type Middleware,
-  type OpenApiDocument,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type Middleware, type OpenApiDocument, type StandardSchemaV1 } from "../index.ts"
+import { generateLlmsTxt } from "./llms.ts"
+import { generateMcpTools } from "./mcp.ts"
+import { openApiDocs, openApiDocsResponse, renderOpenApiDocs } from "./openapi-docs.ts"
+import { generateOpenApi } from "./openapi.ts"
+import { validate } from "./validate.ts"
 import { send } from "../test/helpers.ts"
 
 describe("openApiDocs plugin", () => {

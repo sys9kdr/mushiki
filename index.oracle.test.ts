@@ -3,7 +3,8 @@
 // verified by execution against both the original and fixed code, then
 // reduced for duplicates. Manual additions are marked as such.
 import { describe, expect, test, afterEach } from "bun:test"
-import { createApp, logger, type App, type Middleware } from "./index.ts"
+import { createApp, type App, type Middleware } from "./index.ts"
+import { logger } from "./middleware/logger.ts"
 
 const servers: ReturnType<typeof Bun.serve>[] = []
 

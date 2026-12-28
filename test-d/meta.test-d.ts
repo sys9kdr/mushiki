@@ -2,31 +2,11 @@
  * Type-level tests for route metadata, OpenAPI, MCP, and llms.txt helpers.
  * Checked with `bun run test:types` and the root typecheck; nothing runs.
  */
-import {
-  createApp,
-  defineRequestBodyMeta,
-  defineResponseMeta,
-  validate,
-  validateRequest,
-  validateResponse,
-  withJsonSchema,
-  type BrandedRouteRequestBodyMeta,
-  type BrandedRouteResponseMeta,
-  type JsonSchema,
-  type MiddlewareMetadata,
-  type ResponseJsonSchemaMap,
-  type ResponseStatusClass,
-  type ResponseValidationMap,
-  type ResponseValidationMetadata,
-  type RouteInspection,
-  type RouteMeta,
-  type RouteMiddlewareInfo,
-  type RouteRequestBodyMeta,
-  type RouteResponseMeta,
-  type RouteResponseValidation,
-  type StandardSchemaV1,
-  type ValidateResponseJsonSchema,
-} from "../index.ts"
+import { createApp, type BrandedRouteRequestBodyMeta, type BrandedRouteResponseMeta, type JsonSchema, type MiddlewareMetadata, type ResponseJsonSchemaMap, type ResponseStatusClass, type ResponseValidationMap, type ResponseValidationMetadata, type RouteInspection, type RouteMeta, type RouteMiddlewareInfo, type RouteRequestBodyMeta, type RouteResponseMeta, type RouteResponseValidation, type StandardSchemaV1, type ValidateResponseJsonSchema } from "../index.ts"
+import { defineRequestBodyMeta, defineResponseMeta } from "../middleware/route-meta.ts"
+import { validateRequest } from "../middleware/validate-request.ts"
+import { validateResponse } from "../middleware/validate-response.ts"
+import { validate, withJsonSchema } from "../middleware/validate.ts"
 import { generateOpenApi, type OpenApiDocument, type OpenApiOptions } from "../middleware/openapi.ts"
 import { generateLlmsTxt, type LlmsTxtOptions } from "../middleware/llms.ts"
 import { generateMcpTools, type McpTool, type McpToolsOptions } from "../middleware/mcp.ts"

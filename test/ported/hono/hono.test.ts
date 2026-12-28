@@ -26,17 +26,14 @@
  * - src/middleware/timeout/index.test.ts
  */
 import { describe, expect, test } from "bun:test"
-import {
-  body,
-  compress,
-  cookie,
-  cors,
-  createApp,
-  csrf,
-  helmet,
-  setCookie,
-  timeout,
-} from "../../../index.ts"
+import { createApp } from "../../../index.ts"
+import { body } from "../../../middleware/body.ts"
+import { compress } from "../../../middleware/compress.ts"
+import { cookie, setCookie } from "../../../middleware/cookie.ts"
+import { cors } from "../../../middleware/cors.ts"
+import { csrf } from "../../../middleware/csrf.ts"
+import { helmet } from "../../../middleware/helmet.ts"
+import { timeout } from "../../../middleware/timeout.ts"
 
 describe("routing and request basics", () => {
   test("GET request returns status, statusText, and body", async () => {

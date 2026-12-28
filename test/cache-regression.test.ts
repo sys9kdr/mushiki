@@ -1,22 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import {
-  body,
-  createApp,
-  createMcpHandler,
-  generateLlmsTxt,
-  generateMcpTools,
-  generateOpenApi,
-  getRouteMeta,
-  getRouteMetaMap,
-  markValidationMeta,
-  mcpEndpoint,
-  openApiDocs,
-  setRouteMeta,
-  validate,
-  validateResponse,
-  type Middleware,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type Middleware, type StandardSchemaV1 } from "../index.ts"
+import { body } from "../middleware/body.ts"
+import { generateLlmsTxt } from "../middleware/llms.ts"
+import { createMcpHandler, mcpEndpoint } from "../middleware/mcp-endpoint.ts"
+import { generateMcpTools } from "../middleware/mcp.ts"
+import { openApiDocs } from "../middleware/openapi-docs.ts"
+import { generateOpenApi } from "../middleware/openapi.ts"
+import { getRouteMeta, getRouteMetaMap, markValidationMeta, setRouteMeta } from "../middleware/route-meta.ts"
+import { validateResponse } from "../middleware/validate-response.ts"
+import { validate } from "../middleware/validate.ts"
 import { createClient, defineClientRoutes } from "../middleware/client.ts"
 import {
   EMPTY_INITIAL_STATE,

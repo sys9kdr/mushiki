@@ -10,17 +10,15 @@
   },
   "include": [
     "index.ts",
-    "middleware/route-meta.ts",
-    "middleware/openapi.ts",
-    "middleware/openapi-docs.ts",
-    "middleware/llms.ts",
-    "middleware/mcp.ts",
-    "middleware/mcp-endpoint.ts",
-    "middleware/client.ts",
-    "middleware/testing.ts",
+    "middleware/*.ts",
     "jsx/index.ts",
     "jsx/jsx-runtime.ts",
     "jsx/jsx-dev-runtime.ts"
   ],
-  "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.test.tsx"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    "**/*.test.ts",
+    "**/*.test.tsx"
+  ]
 }

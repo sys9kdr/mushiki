@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, etag, type Middleware } from "../index.ts"
+import { createApp, type Middleware } from "../index.ts"
+import { etag } from "./etag.ts"
 import { runMiddleware, withServer } from "../test/helpers.ts"
 
 const encoder = new TextEncoder()

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { logger, type LogEntry } from "../index.ts"
+import { type LogEntry } from "../index.ts"
+import { logger } from "./logger.ts"
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 

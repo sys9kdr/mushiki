@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { combine, createApp, forkContext } from "../index.ts"
+import { createApp, forkContext } from "../index.ts"
+import { combine } from "../middleware/combine.ts"
 import { testContext } from "./helpers.ts"
 
 describe("lazy ctx.path and ctx.query", () => {

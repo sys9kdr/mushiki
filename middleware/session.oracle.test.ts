@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import {
-  memorySessionStore,
-  session,
-  type SessionRecord,
-  type SessionStore,
-} from "../index.ts"
+import { type SessionRecord, type SessionStore } from "../index.ts"
+import { memorySessionStore, session } from "./session.ts"
 
 const SECRET = "oracle-secret-with-plenty-of-entropy-0123456789"
 const OLD_SECRET = "old-secret-also-with-plenty-of-entropy-987654321"

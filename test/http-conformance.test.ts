@@ -6,16 +6,14 @@
  * where wire behavior matters.
  */
 import { describe, expect, test } from "bun:test"
-import {
-  body,
-  compress,
-  cors,
-  createApp,
-  health,
-  helmet,
-  logger,
-  setCookie,
-} from "../index.ts"
+import { createApp } from "../index.ts"
+import { body } from "../middleware/body.ts"
+import { compress } from "../middleware/compress.ts"
+import { setCookie } from "../middleware/cookie.ts"
+import { cors } from "../middleware/cors.ts"
+import { health } from "../middleware/health.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { logger } from "../middleware/logger.ts"
 import { expectJson, expectStatus, expectText, setCookies, withServer } from "./helpers.ts"
 
 function deferred<T = void>() {

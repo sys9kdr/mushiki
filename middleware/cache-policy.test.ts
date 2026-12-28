@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { cachePolicy, createApp, noStore } from "../index.ts"
+import { createApp } from "../index.ts"
+import { cachePolicy, noStore } from "./cache-policy.ts"
 
 describe("cache policy", () => {
   test("error responses default to no-store; successful responses stay untouched", async () => {

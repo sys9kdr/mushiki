@@ -1,14 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import {
-  authorize,
-  createApp,
-  createJwtVerifier,
-  jwt,
-  verifyJwt,
-  type AuthState,
-  type JwtClaims,
-  type JwksOptions,
-} from "../index.ts"
+import { createApp, type AuthState, type JwtClaims, type JwksOptions } from "../index.ts"
+import { authorize } from "./auth.ts"
+import { createJwtVerifier, jwt, verifyJwt } from "./jwt.ts"
 
 const enc = new TextEncoder()
 

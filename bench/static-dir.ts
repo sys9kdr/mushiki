@@ -7,7 +7,9 @@
  * Environment: BENCH_REQUESTS (default 10000), BENCH_CONCURRENCY (default 64),
  * BENCH_ROUNDS (default 5).
  */
-import { createApp, serveStatic, staticDir } from "../index.ts"
+import { createApp } from "../index.ts"
+import { staticDir } from "../middleware/static-dir.ts"
+import { serveStatic } from "../middleware/static.ts"
 import { formatRps, median, runHttpLoad, tempPath } from "./harness.ts"
 
 const REQUESTS = Number(process.env.BENCH_REQUESTS ?? 10_000)

@@ -4,17 +4,10 @@
  * noted above the test so a future survivor report maps back here.
  */
 import { describe, expect, test } from "bun:test"
-import {
-  body,
-  createApp,
-  memoryStore,
-  rateLimit,
-  session,
-  type BodyState,
-  type SessionRecord,
-  type SessionState,
-  type SessionStore,
-} from "../index.ts"
+import { createApp, type BodyState, type SessionRecord, type SessionState, type SessionStore } from "../index.ts"
+import { body } from "../middleware/body.ts"
+import { memoryStore, rateLimit } from "../middleware/rate-limit.ts"
+import { session } from "../middleware/session.ts"
 import { createClock } from "./helpers.ts"
 
 const SECRET = "test-secret-with-plenty-of-entropy-0123456789"

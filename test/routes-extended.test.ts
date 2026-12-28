@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  defineRoutes,
-  helmet,
-  type App,
-  type AppOptions,
-  type DuplicateRouteDiagnostic,
-  type Middleware,
-} from "../index.ts"
+import { createApp, defineRoutes, type App, type AppOptions, type DuplicateRouteDiagnostic, type Middleware } from "../index.ts"
+import { helmet } from "../middleware/helmet.ts"
 import {
   expectHeader,
   expectJson,

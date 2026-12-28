@@ -13,14 +13,9 @@
  * test/ported/elysia/PROVENANCE.md for the upstream files and adaptations.
  */
 import { describe, expect, test } from "bun:test"
-import {
-  body,
-  cookie,
-  createApp,
-  setCookie,
-  type App,
-  type Middleware,
-} from "../../../index.ts"
+import { createApp, type App, type Middleware } from "../../../index.ts"
+import { body } from "../../../middleware/body.ts"
+import { cookie, setCookie } from "../../../middleware/cookie.ts"
 
 describe("ported Elysia routing", () => {
   // Adapted from upstream test/path/path.test.ts ("handle root",

@@ -1,13 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import {
-  body,
-  createApp,
-  validate,
-  validateResponse,
-  withJsonSchema,
-  type App,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type App, type StandardSchemaV1 } from "../index.ts"
+import { body } from "./body.ts"
+import { validateResponse } from "./validate-response.ts"
+import { validate, withJsonSchema } from "./validate.ts"
 import { getResponseValidationMeta, getValidationMeta } from "./route-meta.ts"
 import { getAttachedJsonSchema } from "./validate.ts"
 import { generateOpenApi } from "./openapi.ts"

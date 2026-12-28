@@ -1,10 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import {
-  authenticate,
-  createApp,
-  serveStatic,
-  type ServeStaticOptions,
-} from "../index.ts"
+import { createApp, type ServeStaticOptions } from "../index.ts"
+import { authenticate } from "./auth.ts"
+import { serveStatic } from "./static.ts"
 import { tempPath } from "../test/helpers.ts"
 
 const base = tempPath("mushiki-static")

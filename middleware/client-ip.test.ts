@@ -1,15 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import {
-  absoluteUrl,
-  clientIp,
-  createApp,
-  isSecure,
-  proxyTrust,
-  rateLimit,
-  resolveForwardedHost,
-  resolveForwardedProto,
-  type App,
-} from "../index.ts"
+import { createApp, type App } from "../index.ts"
+import { absoluteUrl, clientIp, isSecure, proxyTrust, resolveForwardedHost, resolveForwardedProto } from "./client-ip.ts"
+import { rateLimit } from "./rate-limit.ts"
 
 async function withApp<State>(app: App<State>, fn: (base: string) => Promise<void>) {
   const server = Bun.serve({ port: 0, ...app.toBun() })

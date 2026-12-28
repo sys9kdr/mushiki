@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { health } from "../index.ts"
+import { health } from "./health.ts"
 
 describe("health oracle", () => {
   type Handler = (ctx: any, next?: any) => Response | Promise<Response>

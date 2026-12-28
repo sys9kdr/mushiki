@@ -1,22 +1,16 @@
 import { describe, expect, test } from "bun:test"
-import {
-  authenticate,
-  body,
-  createApp,
-  createOverloadGuard,
-  csrf,
-  errorResponse,
-  health,
-  HttpError,
-  ipRestriction,
-  isHttpError,
-  memoryStore,
-  proxy,
-  rateLimit,
-  timeout,
-  validate,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type StandardSchemaV1 } from "../index.ts"
+import { authenticate } from "./auth.ts"
+import { body } from "./body.ts"
+import { csrf } from "./csrf.ts"
+import { health } from "./health.ts"
+import { errorResponse, HttpError, isHttpError } from "./http-error.ts"
+import { ipRestriction } from "./ip-restriction.ts"
+import { createOverloadGuard } from "./overload.ts"
+import { proxy } from "./proxy.ts"
+import { memoryStore, rateLimit } from "./rate-limit.ts"
+import { timeout } from "./timeout.ts"
+import { validate } from "./validate.ts"
 import { sendJson, testContext } from "../test/helpers.ts"
 
 async function withNodeEnv<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {

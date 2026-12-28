@@ -31,33 +31,25 @@
  * Absolute numbers are machine-specific: regenerate the baseline on
  * the machine class you compare against with --update-baseline.
  */
-import {
-  authenticate,
-  body,
-  cache,
-  clientIp,
-  compress,
-  cors,
-  createApp,
-  csrf,
-  derive,
-  etag,
-  helmet,
-  ipRestriction,
-  memorySessionStore,
-  memoryStore,
-  rateLimit,
-  serverTiming,
-  session,
-  setCookie,
-  setMetric,
-  validate,
-  validateResponse,
-  withHeaders,
-  type RouteHandler,
-  type ServeConfig,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type RouteHandler, type ServeConfig, type StandardSchemaV1 } from "../index.ts"
+import { authenticate } from "../middleware/auth.ts"
+import { body } from "../middleware/body.ts"
+import { cache } from "../middleware/cache.ts"
+import { clientIp } from "../middleware/client-ip.ts"
+import { compress } from "../middleware/compress.ts"
+import { setCookie } from "../middleware/cookie.ts"
+import { cors } from "../middleware/cors.ts"
+import { csrf } from "../middleware/csrf.ts"
+import { derive } from "../middleware/derive.ts"
+import { etag } from "../middleware/etag.ts"
+import { withHeaders } from "../middleware/headers.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { ipRestriction } from "../middleware/ip-restriction.ts"
+import { memoryStore, rateLimit } from "../middleware/rate-limit.ts"
+import { serverTiming, setMetric } from "../middleware/server-timing.ts"
+import { memorySessionStore, session } from "../middleware/session.ts"
+import { validateResponse } from "../middleware/validate-response.ts"
+import { validate } from "../middleware/validate.ts"
 import { measureAsync } from "../bench/harness.ts"
 
 const ROOT = decodeURIComponent(new URL("..", import.meta.url).pathname).replace(/\/$/, "")

@@ -1,11 +1,8 @@
 // Extended validateResponse coverage: normalized case-insensitive status keys
 // and JSON Schema metadata attached to middleware/route inspection.
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  validateResponse,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type StandardSchemaV1 } from "../index.ts"
+import { validateResponse } from "../middleware/validate-response.ts"
 import { getResponseValidationMeta } from "../middleware/route-meta.ts"
 
 function schema<T = unknown>(

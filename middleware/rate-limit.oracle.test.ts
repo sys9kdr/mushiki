@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { memoryStore, rateLimit } from "../index.ts"
+import { memoryStore, rateLimit } from "./rate-limit.ts"
 
 function makeCtx(headers?: RequestInit["headers"]): any {
   const init = headers === undefined ? undefined : { headers }

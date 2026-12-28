@@ -5,31 +5,20 @@
  * guards removed by the security mutation anchors in scripts/mutation.ts.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import {
-  body,
-  cache,
-  createApp,
-  csrf,
-  csrfToken,
-  etag,
-  file,
-  logger,
-  mcpEndpoint,
-  memoryCacheStore,
-  memorySessionStore,
-  observe,
-  proxy,
-  session,
-  serveStatic,
-  stream,
-  textStream,
-  validate,
-  type CacheEntry,
-  type CacheStore,
-  type LogEntry,
-  type SessionStore,
-  type StandardSchemaV1,
-} from "../index.ts"
+import { createApp, type CacheEntry, type CacheStore, type LogEntry, type SessionStore, type StandardSchemaV1 } from "../index.ts"
+import { body } from "../middleware/body.ts"
+import { cache, memoryCacheStore } from "../middleware/cache.ts"
+import { csrf, csrfToken } from "../middleware/csrf.ts"
+import { etag } from "../middleware/etag.ts"
+import { file } from "../middleware/file.ts"
+import { logger } from "../middleware/logger.ts"
+import { mcpEndpoint } from "../middleware/mcp-endpoint.ts"
+import { observe } from "../middleware/observe.ts"
+import { proxy } from "../middleware/proxy.ts"
+import { stream, textStream } from "../middleware/response.ts"
+import { memorySessionStore, session } from "../middleware/session.ts"
+import { serveStatic } from "../middleware/static.ts"
+import { validate } from "../middleware/validate.ts"
 import {
   canonicalRoot,
   isInsideRoot,

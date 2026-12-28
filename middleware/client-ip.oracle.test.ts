@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { clientIp, resolveClientIp } from "../index.ts"
+import { clientIp, resolveClientIp } from "./client-ip.ts"
 
 const SOCKET = "10.0.0.1"
 

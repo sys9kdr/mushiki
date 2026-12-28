@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { timeout } from "../index.ts"
+import { timeout } from "./timeout.ts"
 
 type TestCtx = {
   req: Request

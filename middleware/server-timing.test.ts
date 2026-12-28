@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  endTime,
-  serverTiming,
-  setMetric,
-  startTime,
-  wrapTime,
-  type TimingState,
-} from "../index.ts"
+import { createApp, type TimingState } from "../index.ts"
+import { endTime, serverTiming, setMetric, startTime, wrapTime } from "./server-timing.ts"
 import { runMiddleware, testContext, withServer } from "../test/helpers.ts"
 
 const TOTAL_RE = /^total;dur=(?:\d+(?:\.\d+)?)$/

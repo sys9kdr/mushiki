@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, health, type App } from "../index.ts"
+import { createApp, type App } from "../index.ts"
+import { health } from "./health.ts"
 
 describe("lifecycle", () => {
   test("onStart hook receives the running server", async () => {

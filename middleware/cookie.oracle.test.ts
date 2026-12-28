@@ -3,7 +3,7 @@
 // execution against the implementation, then pruned for
 // duplicates/low value. See ../RESULT.md if present.
 import { describe, expect, test } from "bun:test"
-import { cookie, setCookie } from "../index.ts"
+import { cookie, setCookie } from "./cookie.ts"
 
 // ---- oracle wave gen1 ----
 {

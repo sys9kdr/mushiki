@@ -4,8 +4,9 @@
  *   bun run new:middleware <name> [--dry-run] [--symbol <symbol>] [--root <dir>]
  *
  * Creates `middleware/<name>.ts` and `middleware/<name>.test.ts`, then updates
- * `scripts/manifest.ts`, `package.json#exports`, the root `index.ts` export,
- * and the `scripts/size.ts` budget so `bun run wiring:check` stays in sync.
+ * `scripts/manifest.ts`, `package.json#exports`, and the `scripts/size.ts`
+ * budget so `bun run wiring:check` stays in sync. The root `index.ts` stays
+ * core-only; new middleware is exposed through its subpath.
  * Existing files or wiring entries are never overwritten.
  */
 import {
@@ -89,8 +90,9 @@ const SIZE_HEADER = "export const BUDGETS: Record<string, Budget> = {"
 const USAGE = `Usage: bun run new:middleware <name> [--dry-run] [--symbol <symbol>] [--root <dir>]
 
 Creates middleware/<name>.ts and middleware/<name>.test.ts and updates
-scripts/manifest.ts, package.json#exports, index.ts, and scripts/size.ts so
-bun run wiring:check stays in sync. Existing files are never overwritten.`
+scripts/manifest.ts, package.json#exports, and scripts/size.ts so
+bun run wiring:check stays in sync. The root index.ts stays core-only.
+Existing files are never overwritten.`
 
 export type CliOptions = {
   name: string
@@ -191,7 +193,7 @@ describe("${name}", () => {
 export function wiringChecklist(name: string, symbol: string): string[] {
   return [
     `Implement \`${symbol}\` in middleware/${name}.ts and expand middleware/${name}.test.ts; keep imports relative and Bun-native.`,
-    `Export any public option/state types from both middleware/${name}.ts and root index.ts.`,
+    `Export public option/state types from middleware/${name}.ts; add type-only re-exports to root index.ts when consumers should import the types from the root.`,
     `Document \`mushiki/${name}\` in README.md (Common Middleware table/section) and update docs/middleware-status.md when applicable.`,
     `Add type-level coverage under test-d/ and include the new file in test-d/tsconfig.json when \`${symbol}\` exports public types or widens ctx.state.`,
     `Review the generated scripts/size.ts budget (${DEFAULT_SIZE_BUDGET.min} min / ${DEFAULT_SIZE_BUDGET.gzip} gzip) with \`bun run size\` and tighten it once implemented.`,
@@ -237,12 +239,6 @@ function insertIntoBlock(source: string, header: string, entry: string, file: st
   const before = source.slice(0, closeIndex)
   const needsComma = block.trim().length > 0 && !/,\s*$/.test(before)
   return `${before}${needsComma ? "," : ""}\n  ${entry}${source.slice(closeIndex)}`
-}
-
-function appendIndexExport(source: string, name: string, symbol: string): string {
-  const line = `export { ${symbol} } from "./middleware/${name}.ts"`
-  const withNewline = source.endsWith("\n") ? source : `${source}\n`
-  return `${withNewline}${line}\n`
 }
 
 function parsePackageJson(source: string): PackageJson {
@@ -292,7 +288,6 @@ export async function scaffoldMiddleware(options: ScaffoldOptions): Promise<Scaf
     test: `middleware/${name}.test.ts`,
     manifest: "scripts/manifest.ts",
     packageJson: "package.json",
-    index: "index.ts",
     size: "scripts/size.ts",
   }
 
@@ -304,10 +299,9 @@ export async function scaffoldMiddleware(options: ScaffoldOptions): Promise<Scaf
     conflicts.push(`${relative.test} already exists`)
   }
 
-  const [manifestSource, packageSource, indexSource, sizeSource] = await Promise.all([
+  const [manifestSource, packageSource, sizeSource] = await Promise.all([
     readRequired(root, relative.manifest),
     readRequired(root, relative.packageJson),
-    readRequired(root, relative.index),
     readRequired(root, relative.size),
   ])
 
@@ -324,10 +318,6 @@ export async function scaffoldMiddleware(options: ScaffoldOptions): Promise<Scaf
   if (Object.prototype.hasOwnProperty.call(pkg.exports, `./${name}`)) {
     conflicts.push(`${relative.packageJson}#exports already has "./${name}"`)
   }
-  if (indexSource.includes(`./middleware/${name}.ts`)) {
-    conflicts.push(`${relative.index} already references ./middleware/${name}.ts`)
-  }
-
   if (conflicts.length > 0) {
     throw new Error(`refusing to overwrite existing scaffold/wiring:\n  - ${conflicts.join("\n  - ")}`)
   }
@@ -345,14 +335,12 @@ export async function scaffoldMiddleware(options: ScaffoldOptions): Promise<Scaf
     relative.size,
   )
   const nextPackage = updatePackageSource(pkg, name)
-  const nextIndex = appendIndexExport(indexSource, name, symbol)
 
   if (!dryRun) {
     await Bun.write(`${root}/${relative.source}`, renderMiddlewareSource(name, symbol))
     await Bun.write(`${root}/${relative.test}`, renderMiddlewareTest(name, symbol))
     await Bun.write(`${root}/${relative.manifest}`, nextManifest)
     await Bun.write(`${root}/${relative.packageJson}`, nextPackage)
-    await Bun.write(`${root}/${relative.index}`, nextIndex)
     await Bun.write(`${root}/${relative.size}`, nextSize)
   }
 
@@ -361,7 +349,7 @@ export async function scaffoldMiddleware(options: ScaffoldOptions): Promise<Scaf
     symbol,
     dryRun,
     files: [relative.source, relative.test],
-    updated: [relative.manifest, relative.packageJson, relative.index, relative.size],
+    updated: [relative.manifest, relative.packageJson, relative.size],
     checklist: wiringChecklist(name, symbol),
   }
 }

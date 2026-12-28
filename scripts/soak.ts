@@ -10,19 +10,14 @@
  * measured after forced GC with a generous bound, and queues/stores are
  * checked for bounded size/eviction behavior.
  */
-import {
-  compress,
-  cors,
-  createApp,
-  health,
-  helmet,
-  logger,
-  memorySessionStore,
-  memoryStore,
-  rateLimit,
-  session,
-  type SessionState,
-} from "../index.ts"
+import { createApp, type SessionState } from "../index.ts"
+import { compress } from "../middleware/compress.ts"
+import { cors } from "../middleware/cors.ts"
+import { health } from "../middleware/health.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { logger } from "../middleware/logger.ts"
+import { memoryStore, rateLimit } from "../middleware/rate-limit.ts"
+import { memorySessionStore, session } from "../middleware/session.ts"
 
 const SECRET = "soak-secret-with-enough-entropy-for-session-0123456789"
 

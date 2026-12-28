@@ -78,17 +78,12 @@ import { cors as honoCors } from "hono/cors"
 import { methodNotAllowed } from "hono/method-not-allowed"
 import { requestId as honoRequestId } from "hono/request-id"
 import { serveStatic as honoServeStatic } from "hono/serve-static"
-import {
-  authenticate,
-  body,
-  cors,
-  createApp,
-  logger,
-  staticDir,
-  type RouteHandler,
-  type ServeConfig,
-  type StaticRouteValue,
-} from "../index.ts"
+import { createApp, type RouteHandler, type ServeConfig, type StaticRouteValue } from "../index.ts"
+import { authenticate } from "../middleware/auth.ts"
+import { body } from "../middleware/body.ts"
+import { cors } from "../middleware/cors.ts"
+import { logger } from "../middleware/logger.ts"
+import { staticDir } from "../middleware/static-dir.ts"
 import {
   formatNs,
   formatPercentDelta,

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { createApp, cors } from "../index.ts"
+import { createApp } from "../index.ts"
+import { cors } from "./cors.ts"
 
 async function withCors(fn: (base: string) => Promise<void>, options?: Parameters<typeof cors>[0]) {
   const app = createApp().use(cors(options))

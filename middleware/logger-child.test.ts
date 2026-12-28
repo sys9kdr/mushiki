@@ -1,14 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import {
-  combine,
-  createApp,
-  forkContext,
-  logger,
-  observe,
-  requestId,
-  type ChildLogger,
-  type LogEntry,
-} from "../index.ts"
+import { createApp, forkContext, type ChildLogger, type LogEntry } from "../index.ts"
+import { combine } from "./combine.ts"
+import { logger } from "./logger.ts"
+import { observe } from "./observe.ts"
+import { requestId } from "./request-id.ts"
 
 function silenced<T>(fn: () => Promise<T>): Promise<T> {
   const original = console.error

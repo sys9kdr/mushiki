@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import {
-  body,
-  createApp,
-  type Middleware,
-  type MultipartFile,
-} from "../index.ts"
+import { createApp, type Middleware, type MultipartFile } from "../index.ts"
+import { body } from "./body.ts"
 
 const encoder = new TextEncoder()
 

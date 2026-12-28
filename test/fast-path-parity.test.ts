@@ -3,7 +3,8 @@
 // generated JSON/text/urlencoded payloads, limits, raw/verify, compressed
 // bodies, request-scoped cache reuse, and error cases must agree.
 import { describe, expect, test } from "bun:test"
-import { body, createApp, type BodyParserOptions } from "../index.ts"
+import { createApp, type BodyParserOptions } from "../index.ts"
+import { body } from "../middleware/body.ts"
 import { mulberry32 } from "./helpers.ts"
 
 const ENCODER = new TextEncoder()

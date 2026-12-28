@@ -1,12 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import {
-  clientIp,
-  createApp,
-  proxy,
-  proxyMiddleware,
-  type Context,
-  type ProxyMiddlewareOptions,
-} from "../index.ts"
+import { createApp, type Context, type ProxyMiddlewareOptions } from "../index.ts"
+import { clientIp } from "./client-ip.ts"
+import { proxy, proxyMiddleware } from "./proxy.ts"
 import { runMiddleware, testContext, withServer } from "../test/helpers.ts"
 
 type Upstream = {

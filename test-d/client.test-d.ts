@@ -3,33 +3,9 @@
  * inference, and the in-memory test client. Checked with `bun run test:types`
  * and the root typecheck; nothing runs.
  */
-import {
-  createApp,
-  definePlugin,
-  defineRoutes,
-  validate,
-  type Client,
-  type ClientError,
-  type ClientMethod,
-  type ClientOf,
-  type ClientRequestOptions,
-  type ClientResponse,
-  type ClientRoutes,
-  type ClientSseEvent,
-  type ClientSseRequestOptionsFor,
-  type ExtractParams,
-  type HandlerResponseBody,
-  type InputOf,
-  type ParseResult,
-  type PathParams,
-  type ResponseOfRouteMeta,
-  type ResponseOfSchema,
-  type ResponseOfValidation,
-  type RoutesOf,
-  type StandardSchemaV1,
-  type StateOf,
-  type TypedResponse,
-} from "../index.ts"
+import { createApp, defineRoutes, type Client, type ClientError, type ClientMethod, type ClientOf, type ClientRequestOptions, type ClientResponse, type ClientRoutes, type ClientSseEvent, type ClientSseRequestOptionsFor, type ExtractParams, type HandlerResponseBody, type InputOf, type ParseResult, type PathParams, type ResponseOfRouteMeta, type ResponseOfSchema, type ResponseOfValidation, type RoutesOf, type StandardSchemaV1, type StateOf, type TypedResponse } from "../index.ts"
+import { definePlugin } from "../middleware/plugin.ts"
+import { validate } from "../middleware/validate.ts"
 import {
   ClientError as ClientErrorValue,
   createClient,

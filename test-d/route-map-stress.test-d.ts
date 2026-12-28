@@ -5,14 +5,8 @@
  * Covers 120 routes with metadata/validation/middleware composition and 600
  * chained routes to guard against TS2589 recursion and quadratic blowups.
  */
-import {
-  createApp,
-  validate,
-  type ClientOf,
-  type RoutesOf,
-  type StandardSchemaV1,
-  type StateOf,
-} from "../index.ts"
+import { createApp, type ClientOf, type RoutesOf, type StandardSchemaV1, type StateOf } from "../index.ts"
+import { validate } from "../middleware/validate.ts"
 import { createClient } from "../middleware/client.ts"
 
 type Equal<A, B> =

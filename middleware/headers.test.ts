@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { withHeaders } from "../index.ts"
+import { withHeaders } from "./headers.ts"
 import { validateHeaderPatch } from "./headers.ts"
 
 function immutableResponse(options: {

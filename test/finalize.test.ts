@@ -1,11 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import {
-  createApp,
-  createMetrics,
-  helmet,
-  onFinish,
-  withHeaders,
-} from "../index.ts"
+import { createApp, onFinish } from "../index.ts"
+import { withHeaders } from "../middleware/headers.ts"
+import { helmet } from "../middleware/helmet.ts"
+import { createMetrics } from "../middleware/metrics.ts"
+import { staticDir } from "../middleware/static-dir.ts"
 import { expectHeader, expectStatus, expectText, tempPath, withServer } from "./helpers.ts"
 
 async function silenced<T>(fn: () => Promise<T>): Promise<T> {
@@ -109,7 +107,7 @@ describe("app.finalize single exit", () => {
         })
         .get("/static", staticResponse)
         .get("/file", Bun.file("package.json"))
-        .get("/assets/*", { dir })
+        .get("/assets/*", staticDir(dir))
 
       const staticRes = await app.request("/static")
       expectStatus(staticRes, 201)
