@@ -24,9 +24,12 @@
  * The score threshold defaults to $MUTATION_THRESHOLD or 0.9; the
  * process exits 1 when the killed ratio falls below it. A stale mutant
  * (find string missing or not unique) exits 2 before running anything,
- * so source refactors cannot silently shrink the mutant set.
+ * so source refactors cannot silently shrink the mutant set. Anchors that
+ * only moved due to indentation are auto-resolved by normalized matching
+ * and reported.
  */
 
+import { applyAnchor, resolveAnchor } from "./mutation-anchors.ts"
 
 type Mutant = {
   id: string
@@ -1471,8 +1474,9 @@ function parseArgs(argv: string[]): Args {
 }
 
 /** Every mutant's find string must occur exactly once in the real source. */
-async function validate(mutants: Mutant[]): Promise<string[]> {
+async function validate(mutants: Mutant[]): Promise<{ problems: string[]; autoResolved: Mutant[] }> {
   const problems: string[] = []
+  const autoResolved: Mutant[] = []
   const cache = new Map<string, string>()
   const ids = new Set<string>()
   const edits = new Set<string>()
@@ -1493,14 +1497,33 @@ async function validate(mutants: Mutant[]): Promise<string[]> {
       }
       cache.set(mutant.file, source)
     }
-    const occurrences = source.split(mutant.find).length - 1
-    if (occurrences !== 1) {
+    const resolution = resolveAnchor(source, mutant.find, mutant.replace)
+    if (resolution.ok) {
+      if (resolution.mode === "normalized") autoResolved.push(mutant)
+      continue
+    }
+    const preview = JSON.stringify(mutant.find.slice(0, 80))
+    if (resolution.reason === "identical") {
+      if (mutant.find !== mutant.replace) {
+        problems.push(
+          `${mutant.id}: replacement is identical to matched source in ${mutant.file}: ${JSON.stringify(mutant.replace.slice(0, 80))}`,
+        )
+      }
+    } else if (resolution.reason === "unsafe-replacement") {
       problems.push(
-        `${mutant.id}: find string occurs ${occurrences} times in ${mutant.file} (expected 1): ${JSON.stringify(mutant.find.slice(0, 80))}`,
+        `${mutant.id}: find string matched after normalized indentation matching in ${mutant.file}, but replacement cannot preserve indentation safely (${resolution.detail}): ${preview}`,
+      )
+    } else if (resolution.reason === "ambiguous-normalized") {
+      problems.push(
+        `${mutant.id}: find string occurs ${resolution.occurrences} times after normalized indentation matching in ${mutant.file} (expected 1): ${preview}`,
+      )
+    } else {
+      problems.push(
+        `${mutant.id}: find string occurs ${resolution.occurrences} times in ${mutant.file} (expected 1): ${preview}`,
       )
     }
   }
-  return problems
+  return { problems, autoResolved }
 }
 
 function copyTree(): string {
@@ -1591,7 +1614,11 @@ async function runMutant(mutant: Mutant, timeoutMs: number): Promise<Outcome> {
   try {
     const path = `${dir}/${mutant.file}`
     const source = await Bun.file(path).text()
-    await Bun.write(path, source.replace(mutant.find, mutant.replace))
+    const applied = applyAnchor(source, mutant.find, mutant.replace)
+    if (!applied.ok) {
+      throw new Error(`failed to apply mutant ${mutant.id}: ${applied.reason}`)
+    }
+    await Bun.write(path, applied.source)
     const result = await runTests(dir, timeoutMs)
     if (result.timedOut) return { mutant, status: "timeout", ms: result.ms }
     if (result.exitCode !== 0) {
@@ -1619,16 +1646,26 @@ async function main(): Promise<void> {
   }
   if (args.max !== null) selected = selected.slice(0, args.max)
 
-  const problems = await validate(selected)
+  const { problems, autoResolved } = await validate(selected)
   if (problems.length > 0) {
     console.error("stale mutants (source changed; update scripts/mutation.ts):")
     for (const problem of problems) console.error(`  ${problem}`)
     process.exit(2)
   }
+  if (autoResolved.length > 0) {
+    console.error(
+      `auto-resolved ${autoResolved.length} stale anchor(s) via normalized indentation matching:`,
+    )
+    for (const m of autoResolved) console.error(`  ${m.id} (${m.file})`)
+  }
 
   if (args.list) {
     for (const m of selected) console.log(`${m.id}\t${m.file}\t${m.why}`)
-    console.log(`\n${selected.length} mutants, all find strings unique in source`)
+    const suffix =
+      autoResolved.length > 0
+        ? ` (${autoResolved.length} auto-resolved via normalized matching)`
+        : ""
+    console.log(`\n${selected.length} mutants, all find strings unique in source${suffix}`)
     return
   }
 
