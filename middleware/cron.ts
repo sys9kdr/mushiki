@@ -1,4 +1,4 @@
-import type { Plugin } from "../index.ts"
+import type { App, Plugin } from "../index.ts"
 import { isThenable } from "./thenable.ts"
 import { assertFunction } from "./internal.ts"
 
@@ -63,7 +63,7 @@ export type CronOptions = {
   unref?: boolean
   /** Optional label exposed on the job handle/context and in default logs. */
   name?: string
-  /** Per-job error handler; takes precedence over `app.onCronError()`. */
+  /** Per-job error handler; takes precedence over `cron.onError()`. */
   onError?: CronErrorHandler
 }
 
@@ -92,10 +92,10 @@ type CronEntry = {
 }
 
 /**
- * Owns the cron registrations for one `App`. `add()` validates immediately
- * (schedule, timezone, options) so misconfiguration fails fast; `start()`
- * registers the Bun jobs and `stop()` cancels them. Both are idempotent and
- * safe to call repeatedly across start/stop/restart cycles.
+ * Owns cron registrations for one app (or direct use). `add()` validates
+ * immediately (schedule, timezone, options) so misconfiguration fails fast;
+ * `start()` registers the Bun jobs and `stop()` cancels them. Both are
+ * idempotent and safe to call repeatedly across start/stop/restart cycles.
  */
 export class CronScheduler {
   private readonly entries: CronEntry[] = []
@@ -277,18 +277,60 @@ export function parseCron(
   return Bun.cron.parse(expression, relativeDate, options)
 }
 
-const cronPlugin = <State>(
+type CronAppState = {
+  scheduler: CronScheduler
+  hooksInstalled: boolean
+}
+
+// One scheduler per App so multiple cron plugins share lifecycle hooks and the
+// global error handler without adding cron state to core App.
+const cronAppStates = new WeakMap<object, CronAppState>()
+
+function cronStateFor<State>(app: App<State>): CronAppState {
+  let state = cronAppStates.get(app)
+  if (state === undefined) {
+    state = { scheduler: new CronScheduler(), hooksInstalled: false }
+    cronAppStates.set(app, state)
+  }
+  return state
+}
+
+function ensureCronHooks<State>(app: App<State>, state: CronAppState): void {
+  if (state.hooksInstalled) return
+  state.hooksInstalled = true
+  app.onStart(() => {
+    state.scheduler.start()
+  })
+  app.onShutdown(() => {
+    state.scheduler.stop()
+  })
+}
+
+const cronPlugin = <State = any>(
   schedule: CronSchedule,
   handler: CronHandler,
   options?: CronOptions,
 ): Plugin<State> => (app) => {
-  app.cron(schedule, handler, options)
+  const state = cronStateFor(app)
+  state.scheduler.add(schedule, handler, options)
+  ensureCronHooks(app, state)
+}
+
+const cronOnError = <State = any>(handler: CronErrorHandler): Plugin<State> => (app) => {
+  const state = cronStateFor(app)
+  state.scheduler.onError(handler)
+  ensureCronHooks(app, state)
 }
 
 /**
  * Plugin helper: `app.plugin(cron("* * * * *", handler, options?))`.
- * Also exposes `cron.parse(expression, relativeDate?, { tz? })`.
+ * Also exposes `cron.parse(expression, relativeDate?, { tz? })` and
+ * `cron.onError(handler)` (a plugin routing job failures to a callback).
  */
-export const cron: typeof cronPlugin & { parse: typeof parseCron } = Object.assign(cronPlugin, {
+export const cron: typeof cronPlugin & {
+  parse: typeof parseCron
+  onError: typeof cronOnError
+} = Object.assign(cronPlugin, {
   parse: parseCron,
+  onError: cronOnError,
 })

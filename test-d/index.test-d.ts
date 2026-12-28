@@ -1221,12 +1221,12 @@ const cronOptions: CronOptions = {
   name: "cleanup",
   onError: cronErrorHandler,
 }
-const withCron = app.cron("* * * * *", cronJobHandler, cronOptions)
-type _CronChain = Expect<Equal<typeof withCron, typeof app>>
-const withCronError = app.onCronError(cronErrorHandler)
-type _CronErrorChain = Expect<Equal<typeof withCronError, typeof app>>
+const withCron = app.plugin(cron("* * * * *", cronJobHandler, cronOptions))
+type _CronPluginChain = Expect<Equal<typeof withCron, typeof app>>
+const withCronError = app.plugin(cron.onError(cronErrorHandler))
+type _CronErrorPluginChain = Expect<Equal<typeof withCronError, typeof app>>
 const cronSchedule: CronSchedule = "0 9 * * MON-FRI"
-app.cron(cronSchedule, () => {})
+app.plugin(cron(cronSchedule, () => {}))
 app.plugin(cron("@hourly", (ctx) => {
   const expression: string = ctx.cron
   void expression
@@ -1238,17 +1238,17 @@ void nextRun
 void nextRunFromHelper
 
 // @ts-expect-error cron handler must be a function
-app.cron("* * * * *", "nope")
+cron("* * * * *", "nope")
 // @ts-expect-error cron tz must be a string
-app.cron("* * * * *", () => {}, { tz: 1 })
+cron("* * * * *", () => {}, { tz: 1 })
 // @ts-expect-error cron unref must be a boolean
-app.cron("* * * * *", () => {}, { unref: "yes" })
+cron("* * * * *", () => {}, { unref: "yes" })
 // @ts-expect-error cron onError must be a function
-app.cron("* * * * *", () => {}, { onError: "no" })
+cron("* * * * *", () => {}, { onError: "no" })
 // @ts-expect-error unknown cron option
-app.cron("* * * * *", () => {}, { bogus: true })
-// @ts-expect-error onCronError requires a function
-app.onCronError("nope")
+cron("* * * * *", () => {}, { bogus: true })
+// @ts-expect-error cron.onError requires a function
+cron.onError("nope")
 // @ts-expect-error parseCron returns Date | null, not string
 const badNextRun: string = parseCron("@daily")
 
