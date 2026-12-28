@@ -96,14 +96,18 @@ export const JSX_SUBPATHS: Record<string, { file: string; symbols: string[] }> =
  */
 export const INTERNAL_MIDDLEWARE_HELPERS = [
   "base64",
+  "content-type",
   "core",
   "file-shared",
   "finalize",
   "internal",
+  "ipv4",
+  "json-schema",
   "lifecycle",
   "multipart",
   "openapi-shared",
   "response-body",
+  "route-prefix",
   "scope-match",
   "symbols",
   "thenable",
