@@ -250,20 +250,7 @@ export function csrf(options: CsrfOptions = {}): Middleware {
     try {
       if (isSafeMethod(ctx.req.method)) return next(ctx)
       if (isAllowed(ctx.req, allowed, allowMissingOrigin, allowSameSite)) return next(ctx)
-
-      const response = onForbidden(ctx)
-      if (response instanceof Promise) {
-        return response.then((resolved) => {
-          if (!(resolved instanceof Response)) {
-            throw new TypeError("csrf onForbidden must return a Response")
-          }
-          return resolved
-        })
-      }
-      if (!(response instanceof Response)) {
-        throw new TypeError("csrf onForbidden must return a Response")
-      }
-      return response
+      return forbiddenResponse(ctx, onForbidden)
     } catch (error) {
       return Promise.reject(error)
     }
@@ -349,6 +336,8 @@ function createTokenCsrf(
   })
 }
 
+const FORBIDDEN_ERROR = "csrf onForbidden must return a Response"
+
 function forbiddenResponse(
   ctx: Context<any>,
   onForbidden: (ctx: Context) => Response | Promise<Response>,
@@ -357,13 +346,13 @@ function forbiddenResponse(
   if (response instanceof Promise) {
     return response.then((resolved) => {
       if (!(resolved instanceof Response)) {
-        throw new TypeError("csrf onForbidden must return a Response")
+        throw new TypeError(FORBIDDEN_ERROR)
       }
       return resolved
     })
   }
   if (!(response instanceof Response)) {
-    throw new TypeError("csrf onForbidden must return a Response")
+    throw new TypeError(FORBIDDEN_ERROR)
   }
   return response
 }
@@ -374,12 +363,11 @@ function resolveSecrets(
 ): string[] | undefined {
   if (secret !== undefined) {
     const secrets = Array.isArray(secret) ? [...secret] : [secret]
-    if (secrets.length === 0) {
-      throw new TypeError(`${who} secret must be a non-empty string or array of strings`)
-    }
+    const secretError = `${who} secret must be a non-empty string or array of strings`
+    if (secrets.length === 0) throw new TypeError(secretError)
     for (const value of secrets) {
       if (typeof value !== "string" || value.length === 0) {
-        throw new TypeError(`${who} secret must be a non-empty string or array of strings`)
+        throw new TypeError(secretError)
       }
     }
     return secrets
@@ -944,21 +932,22 @@ function isAllowed(
   return allowMissingOrigin
 }
 
+const ORIGIN_ERROR_PREFIX =
+  'csrf allowedOrigins entries must be serialized origins like "https://app.example.com"'
+
 function assertSerializedOrigin(origin: unknown): void {
   let parsed: URL
   try {
     parsed = new URL(origin as string)
   } catch {
-    throw new TypeError(
-      `csrf allowedOrigins entries must be serialized origins like "https://app.example.com": ${JSON.stringify(origin)}`,
-    )
+    throw new TypeError(`${ORIGIN_ERROR_PREFIX}: ${JSON.stringify(origin)}`)
   }
   if (
     (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
     parsed.origin !== origin
   ) {
     throw new TypeError(
-      `csrf allowedOrigins entries must be serialized origins like "https://app.example.com" (no path, no trailing slash, no "*"): ${JSON.stringify(origin)}`,
+      `${ORIGIN_ERROR_PREFIX} (no path, no trailing slash, no "*"): ${JSON.stringify(origin)}`,
     )
   }
 }

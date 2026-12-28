@@ -1,4 +1,5 @@
 import type { Context, Handler } from "../index.ts"
+import { isThenable } from "./thenable.ts"
 
 export type SSEEvent = {
   /** Event payload. Newlines (LF, CRLF, or CR) become separate `data:` lines. */
@@ -444,14 +445,6 @@ async function driveSSE(
   } finally {
     off()
   }
-}
-
-function isThenable(value: unknown): value is Promise<void> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  )
 }
 
 function splitLines(value: string): string[] {

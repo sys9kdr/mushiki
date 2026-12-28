@@ -261,6 +261,25 @@ describe("CronScheduler", () => {
     scheduler.stop()
   })
 
+  test("non-Promise thenable handler results are awaited", async () => {
+    const backend = createFakeBackend()
+    const scheduler = new CronScheduler(backend.scheduleFn)
+    let settled = false
+    scheduler.add("* * * * *", () => ({
+      then(resolve: (value: unknown) => void) {
+        resolve("thenable")
+        return undefined
+      },
+    }))
+    scheduler.start()
+    const pending = backend.calls[0]!.handler()
+    expect(pending).toBeInstanceOf(Promise)
+    await pending
+    settled = true
+    expect(settled).toBe(true)
+    scheduler.stop()
+  })
+
   test("async rejection is reported and swallowed, and the next fire still works", async () => {
     const backend = createFakeBackend()
     const scheduler = new CronScheduler(backend.scheduleFn)

@@ -51,46 +51,46 @@ export type ErrorResponseOptions = {
   stack?: string
 }
 
-const STATUS_DEFAULTS: Record<number, readonly [message: string, code: string]> = {
-  400: ["Bad Request", "bad_request"],
-  401: ["Unauthorized", "unauthorized"],
-  402: ["Payment Required", "payment_required"],
-  403: ["Forbidden", "forbidden"],
-  404: ["Not Found", "not_found"],
-  405: ["Method Not Allowed", "method_not_allowed"],
-  406: ["Not Acceptable", "not_acceptable"],
-  407: ["Proxy Authentication Required", "proxy_authentication_required"],
-  408: ["Request Timeout", "request_timeout"],
-  409: ["Conflict", "conflict"],
-  410: ["Gone", "gone"],
-  411: ["Length Required", "length_required"],
-  412: ["Precondition Failed", "precondition_failed"],
-  413: ["Payload Too Large", "payload_too_large"],
-  414: ["URI Too Long", "uri_too_long"],
-  415: ["Unsupported Media Type", "unsupported_media_type"],
-  416: ["Range Not Satisfiable", "range_not_satisfiable"],
-  417: ["Expectation Failed", "expectation_failed"],
-  418: ["I'm a Teapot", "im_a_teapot"],
-  421: ["Misdirected Request", "misdirected_request"],
-  422: ["Unprocessable Content", "unprocessable_content"],
-  423: ["Locked", "locked"],
-  424: ["Failed Dependency", "failed_dependency"],
-  425: ["Too Early", "too_early"],
-  426: ["Upgrade Required", "upgrade_required"],
-  428: ["Precondition Required", "precondition_required"],
-  429: ["Too Many Requests", "too_many_requests"],
-  431: ["Request Header Fields Too Large", "request_header_fields_too_large"],
-  451: ["Unavailable For Legal Reasons", "unavailable_for_legal_reasons"],
-  499: ["Client Closed Request", "client_closed_request"],
-  500: ["Internal Server Error", "internal_error"],
-  501: ["Not Implemented", "not_implemented"],
-  502: ["Bad Gateway", "bad_gateway"],
-  503: ["Service Unavailable", "service_unavailable"],
-  504: ["Gateway Timeout", "gateway_timeout"],
-  505: ["HTTP Version Not Supported", "http_version_not_supported"],
-  507: ["Insufficient Storage", "insufficient_storage"],
-  508: ["Loop Detected", "loop_detected"],
-  511: ["Network Authentication Required", "network_authentication_required"],
+const STATUS_DEFAULTS: Record<number, string> = {
+  400: "Bad Request",
+  401: "Unauthorized",
+  402: "Payment Required",
+  403: "Forbidden",
+  404: "Not Found",
+  405: "Method Not Allowed",
+  406: "Not Acceptable",
+  407: "Proxy Authentication Required",
+  408: "Request Timeout",
+  409: "Conflict",
+  410: "Gone",
+  411: "Length Required",
+  412: "Precondition Failed",
+  413: "Payload Too Large",
+  414: "URI Too Long",
+  415: "Unsupported Media Type",
+  416: "Range Not Satisfiable",
+  417: "Expectation Failed",
+  418: "I'm a Teapot",
+  421: "Misdirected Request",
+  422: "Unprocessable Content",
+  423: "Locked",
+  424: "Failed Dependency",
+  425: "Too Early",
+  426: "Upgrade Required",
+  428: "Precondition Required",
+  429: "Too Many Requests",
+  431: "Request Header Fields Too Large",
+  451: "Unavailable For Legal Reasons",
+  499: "Client Closed Request",
+  500: "Internal Server Error",
+  501: "Not Implemented",
+  502: "Bad Gateway",
+  503: "Service Unavailable",
+  504: "Gateway Timeout",
+  505: "HTTP Version Not Supported",
+  507: "Insufficient Storage",
+  508: "Loop Detected",
+  511: "Network Authentication Required",
 }
 
 function assertErrorStatus(status: number): void {
@@ -102,11 +102,15 @@ function assertErrorStatus(status: number): void {
 }
 
 function defaultMessage(status: number): string {
-  return STATUS_DEFAULTS[status]?.[0] ?? `HTTP ${status}`
+  return STATUS_DEFAULTS[status] ?? `HTTP ${status}`
 }
 
 function defaultCode(status: number): string {
-  return STATUS_DEFAULTS[status]?.[1] ?? `http_${status}`
+  if (status === 418) return "im_a_teapot"
+  if (status === 500) return "internal_error"
+  return defaultMessage(status)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
 }
 
 function resolveCode(code: unknown, status: number): string {
@@ -226,13 +230,13 @@ export function errorResponse(
   if (options === null || typeof options !== "object") {
     throw new TypeError("errorResponse options must be an object")
   }
-  const code = resolveCode(options.code, status)
-  const text = message ?? defaultMessage(status)
+  const defaultMsg = defaultMessage(status)
+  const text = message ?? defaultMsg
   const issues = options.issues
   const stack = options.stack
   const customHeaders = options.headers
   const isDefaultEnvelope =
-    (message === undefined || message === defaultMessage(status)) &&
+    text === defaultMsg &&
     options.code === undefined &&
     issues === undefined &&
     stack === undefined
@@ -240,6 +244,7 @@ export function errorResponse(
   if (isDefaultEnvelope) {
     body = defaultBody(status)
   } else {
+    const code = resolveCode(options.code, status)
     const error: ErrorEnvelope["error"] =
       issues !== undefined
         ? stack !== undefined

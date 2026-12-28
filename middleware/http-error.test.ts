@@ -312,6 +312,90 @@ describe("HttpError", () => {
     expect((await app.request("/empty")).status).toBe(204)
   })
 
+  test("all status table defaults derive exact messages and codes", async () => {
+    const expected: Array<[number, string, string]> = [
+      [400, "Bad Request", "bad_request"],
+      [401, "Unauthorized", "unauthorized"],
+      [402, "Payment Required", "payment_required"],
+      [403, "Forbidden", "forbidden"],
+      [404, "Not Found", "not_found"],
+      [405, "Method Not Allowed", "method_not_allowed"],
+      [406, "Not Acceptable", "not_acceptable"],
+      [407, "Proxy Authentication Required", "proxy_authentication_required"],
+      [408, "Request Timeout", "request_timeout"],
+      [409, "Conflict", "conflict"],
+      [410, "Gone", "gone"],
+      [411, "Length Required", "length_required"],
+      [412, "Precondition Failed", "precondition_failed"],
+      [413, "Payload Too Large", "payload_too_large"],
+      [414, "URI Too Long", "uri_too_long"],
+      [415, "Unsupported Media Type", "unsupported_media_type"],
+      [416, "Range Not Satisfiable", "range_not_satisfiable"],
+      [417, "Expectation Failed", "expectation_failed"],
+      [418, "I'm a Teapot", "im_a_teapot"],
+      [421, "Misdirected Request", "misdirected_request"],
+      [422, "Unprocessable Content", "unprocessable_content"],
+      [423, "Locked", "locked"],
+      [424, "Failed Dependency", "failed_dependency"],
+      [425, "Too Early", "too_early"],
+      [426, "Upgrade Required", "upgrade_required"],
+      [428, "Precondition Required", "precondition_required"],
+      [429, "Too Many Requests", "too_many_requests"],
+      [431, "Request Header Fields Too Large", "request_header_fields_too_large"],
+      [451, "Unavailable For Legal Reasons", "unavailable_for_legal_reasons"],
+      [499, "Client Closed Request", "client_closed_request"],
+      [500, "Internal Server Error", "internal_error"],
+      [501, "Not Implemented", "not_implemented"],
+      [502, "Bad Gateway", "bad_gateway"],
+      [503, "Service Unavailable", "service_unavailable"],
+      [504, "Gateway Timeout", "gateway_timeout"],
+      [505, "HTTP Version Not Supported", "http_version_not_supported"],
+      [507, "Insufficient Storage", "insufficient_storage"],
+      [508, "Loop Detected", "loop_detected"],
+      [511, "Network Authentication Required", "network_authentication_required"],
+    ]
+    for (const [status, message, code] of expected) {
+      const error = new HttpError(status)
+      expect(error.message).toBe(message)
+      expect(error.code).toBe(code)
+      const res = errorResponse(status)
+      expect(res.status).toBe(status)
+      expect(await res.json()).toEqual({ error: { code, message } })
+    }
+    for (const status of [420, 430, 506, 599]) {
+      const error = new HttpError(status)
+      expect(error.message).toBe(`HTTP ${status}`)
+      expect(error.code).toBe(`http_${status}`)
+      expect(await errorResponse(status).json()).toEqual({
+        error: { code: `http_${status}`, message: `HTTP ${status}` },
+      })
+    }
+  })
+
+  test("custom codes override defaults without polluting cached default envelopes", async () => {
+    const custom = new HttpError(400, { code: "invalid_input" })
+    expect(custom.message).toBe("Bad Request")
+    expect(custom.code).toBe("invalid_input")
+
+    const customCodeDefaultMessage = await errorResponse(400, "Bad Request", {
+      code: "custom_bad_request",
+    })
+    expect(await customCodeDefaultMessage.json()).toEqual({
+      error: { code: "custom_bad_request", message: "Bad Request" },
+    })
+
+    const customMessage = await errorResponse(404, "Missing record")
+    expect(await customMessage.json()).toEqual({
+      error: { code: "not_found", message: "Missing record" },
+    })
+
+    const cachedDefault = await errorResponse(400)
+    expect(await cachedDefault.json()).toEqual({
+      error: { code: "bad_request", message: "Bad Request" },
+    })
+    expect(() => errorResponse(400, "Bad Request", { code: "" })).toThrow(TypeError)
+  })
+
   test("errorResponse helper builds the same envelope and validates status", async () => {
     const res = errorResponse(400, "Nope", {
       code: "custom_code",

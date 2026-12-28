@@ -391,6 +391,21 @@ describe("sse", () => {
     expect(await fail.text()).toBe("failed")
   })
 
+  test("non-Promise thenable producer results are awaited", async () => {
+    const app = createApp().get(
+      "/events",
+      sse((() => ({
+        then(resolve: (value: void) => void) {
+          resolve()
+          return undefined
+        },
+      })) as any),
+    )
+    const res = await app.request("/events")
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe("")
+  })
+
   test("aborting while an async producer awaits before its first event returns 499", async () => {
     let cleanups = 0
     let started = false

@@ -1,6 +1,7 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
+import { isThenable } from "./thenable.ts"
 
 export type OverloadGuardOptions = {
   /** Maximum concurrently running guarded requests. */
@@ -214,7 +215,7 @@ export function createOverloadGuard(options: OverloadGuardOptions): OverloadGuar
     }
     if (isThenable(out)) {
       return Promise.resolve(out).then(
-        (response) => finishResponse(ctx, response, release),
+        (response) => finishResponse(ctx, response as Response, release),
         (error) => {
           release()
           throw error
@@ -311,12 +312,4 @@ export function createOverloadGuard(options: OverloadGuardOptions): OverloadGuar
     middleware,
     stats: () => ({ active, queued: queue.length, shed }),
   }
-}
-
-function isThenable(value: unknown): value is PromiseLike<Response> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  )
 }

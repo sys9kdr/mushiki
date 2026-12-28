@@ -224,6 +224,33 @@ describe("observe", () => {
     expect(res.headers.get("traceparent")).toMatch(TRACE_RE)
   })
 
+  test("generated traceparent hex is lowercase and replaces all-zero ids", () => {
+    const original = crypto.getRandomValues
+    try {
+      const sequential = new Uint8Array(24)
+      for (let i = 0; i < sequential.length; i++) sequential[i] = i
+      ;(crypto as any).getRandomValues = (array: Uint8Array) => {
+        array.set(sequential)
+        return array
+      }
+      const ctx = { req: new Request("http://x/"), params: {}, state: {} } as any
+      expect(ensureTrace(ctx)).toBe(
+        "00-000102030405060708090a0b0c0d0e0f-1011121314151617-01",
+      )
+
+      ;(crypto as any).getRandomValues = (array: Uint8Array) => {
+        array.fill(0)
+        return array
+      }
+      const zeroCtx = { req: new Request("http://x/"), params: {}, state: {} } as any
+      expect(ensureTrace(zeroCtx)).toBe(
+        `00-${"0".repeat(31)}1-${"0".repeat(15)}1-01`,
+      )
+    } finally {
+      ;(crypto as any).getRandomValues = original
+    }
+  })
+
   test("parseTraceparent/formatTraceparent/ensureTrace reuse valid state", () => {
     expect(parseTraceparent(undefined)).toBeUndefined()
     expect(parseTraceparent("not-a-trace")).toBeUndefined()

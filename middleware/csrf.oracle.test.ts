@@ -187,5 +187,19 @@ describe("csrf oracle", () => {
         okNext,
       ),
     ).rejects.toThrow(TypeError)
+    await expect(
+      csrf({ onForbidden: async () => "nope" as any })(
+        makeCtx("POST", { origin: "https://evil.example" }),
+        okNext,
+      ),
+    ).rejects.toThrow(TypeError)
+  })
+
+  test("onForbidden may return an async Response in origin mode", async () => {
+    const response = await csrf({
+      onForbidden: async () => new Response("custom", { status: 403 }),
+    })(makeCtx("POST", { origin: "https://evil.example" }), okNext)
+    expect(response.status).toBe(403)
+    expect(await response.text()).toBe("custom")
   })
 })
