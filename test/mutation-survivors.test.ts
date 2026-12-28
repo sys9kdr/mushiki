@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import { createApp, type BodyState, type SessionRecord, type SessionState, type SessionStore } from "../index.ts"
 import { body } from "../middleware/body.ts"
+import { makeContext, resolveInitialState } from "../middleware/core.ts"
 import { memoryStore, rateLimit } from "../middleware/rate-limit.ts"
 import { session } from "../middleware/session.ts"
 import { createClock } from "./helpers.ts"
@@ -127,5 +128,22 @@ describe("mutation survivors", () => {
     expect((await get("1.1.1.1, 9.9.9.9")).status).toBe(429)
     // Different first entry, same last entry: different bucket.
     expect((await get("3.3.3.3, 2.2.2.2")).status).toBe(200)
+  })
+
+  // Mutant: M29. App routes use rootMakeContext, so the shared core
+  // makeContext path needs its own route-param cloning assertion.
+  test("core makeContext clones route params onto ctx.params", () => {
+    const req = new Request("http://localhost/u/42")
+    ;(req as any).params = { id: "42" }
+    const ctx = makeContext(
+      req,
+      undefined,
+      resolveInitialState(),
+      true,
+      "/u/:id",
+    )
+    expect(ctx.params).toEqual({ id: "42" })
+    ctx.params.id = "changed"
+    expect((req as any).params.id).toBe("42")
   })
 })

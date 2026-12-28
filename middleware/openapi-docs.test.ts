@@ -424,6 +424,33 @@ describe("openApiDocs plugin", () => {
     expect(customDoc.paths["/b"]).toBeDefined()
   })
 
+  test("custom inspect providers without inspectRevision reuse cached documents", async () => {
+    const inner = createApp().get("/a", () => Response.json({ a: true }))
+    const seen: OpenApiDocument[] = []
+    const custom = {
+      inspect: () => inner.inspect(),
+      get: (path: string, handler: any) => {
+        inner.get(path, handler)
+        return custom
+      },
+      describe: (path: string, meta: any) => {
+        inner.describe(path, meta)
+        return custom
+      },
+      request: (input: string | Request, init?: RequestInit) => inner.request(input, init),
+    }
+    openApiDocs({
+      render: (context) => {
+        seen.push(context.document)
+        return "<main>ok</main>"
+      },
+    })(custom as any)
+    expect(await (await custom.request("/docs")).text()).toBe("<main>ok</main>")
+    expect(await (await custom.request("/docs")).text()).toBe("<main>ok</main>")
+    expect(seen).toHaveLength(2)
+    expect(seen[1]).toBe(seen[0])
+  })
+
   test("rejects invalid options and route collisions clearly", () => {
     expect(() => openApiDocs(null as any)).toThrow(/options must be an object/)
     expect(() => openApiDocs([] as any)).toThrow(/options must be an object/)

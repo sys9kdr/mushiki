@@ -5,7 +5,7 @@ import { health } from "./health.ts"
 import { mcpEndpoint } from "./mcp-endpoint.ts"
 import { openApiDocs } from "./openapi-docs.ts"
 import { definePlugin } from "./plugin.ts"
-import { getRouteMeta, getRouteMetaMap } from "./route-meta.ts"
+import { getRouteMeta, getRouteMetaMap, pluginRouteMetaSavepoint } from "./route-meta.ts"
 import { send } from "../test/helpers.ts"
 
 const PLUGIN_META = Symbol.for("mushiki.plugin")
@@ -28,6 +28,37 @@ function foreignPlugin(
     },
   })
   return plugin
+}
+
+function installFakeBunCron() {
+  const schedules: string[] = []
+  const original = Bun.cron
+  ;(Bun as any).cron = Object.assign(
+    (schedule: string) => {
+      schedules.push(schedule)
+      const job = {
+        cron: schedule,
+        stop() {
+          return job
+        },
+        ref() {
+          return job
+        },
+        unref() {
+          return job
+        },
+        [Symbol.dispose]() {},
+      }
+      return job
+    },
+    { parse: original.parse },
+  )
+  return {
+    schedules,
+    restore: () => {
+      ;(Bun as any).cron = original
+    },
+  }
 }
 
 describe("plugin identity metadata", () => {
@@ -295,6 +326,80 @@ describe("plugin transactional rollback", () => {
       console.error = originalError
       ;(Bun as any).cron = originalCron
     }
+  })
+
+  test("anonymous plugin rollback restores nested registrations and cron state", () => {
+    const app = createApp()
+    const fakeCron = installFakeBunCron()
+    let nestedRuns = 0
+    const nested = definePlugin({
+      id: "anon-nested",
+      fn: (pluginApp) => {
+        nestedRuns++
+        pluginApp.get("/anon-nested", () => new Response("nested"))
+      },
+    })
+    const failing: Plugin = (pluginApp) => {
+      pluginApp.plugin(nested)
+      pluginApp.plugin(cron("* * * * *", () => {}, { unref: true, name: "anon-failed" }))
+      throw new Error("anonymous-rollback")
+    }
+    try {
+      expect(() => app.plugin(failing)).toThrow("anonymous-rollback")
+      expect((app as any).startHooks).toHaveLength(0)
+      expect((app as any).shutdownHooks).toHaveLength(0)
+      expect(() =>
+        app.plugin(
+          definePlugin({
+            id: "needs-anon-nested",
+            dependsOn: ["anon-nested"],
+            fn: () => {},
+          }),
+        ),
+      ).toThrow(/depends on plugin "anon-nested" which is not registered/)
+
+      app.plugin(nested)
+      expect(nestedRuns).toBe(2)
+
+      app.plugin(cron("* * * * *", () => {}, { unref: true, name: "after" }))
+      expect((app as any).startHooks).toHaveLength(1)
+      ;(app as any).startHooks[0](undefined)
+      expect(fakeCron.schedules).toEqual(["* * * * *"])
+      ;(app as any).shutdownHooks[0](undefined)
+    } finally {
+      fakeCron.restore()
+    }
+  })
+
+  test("failed plugin rolls back only its cron additions and keeps earlier schedules", () => {
+    const app = createApp()
+    const fakeCron = installFakeBunCron()
+    try {
+      app.plugin(cron("* * * * *", () => {}, { unref: true, name: "kept" }))
+      const failing = definePlugin({
+        id: "adds-cron-then-fails",
+        fn: (pluginApp) => {
+          pluginApp.plugin(
+            cron("@hourly", () => {}, { unref: true, name: "rolled-back" }),
+          )
+          throw new Error("cron-add-boom")
+        },
+      })
+      expect(() => app.plugin(failing)).toThrow("cron-add-boom")
+      ;(app as any).startHooks[0](undefined)
+      expect(fakeCron.schedules).toEqual(["* * * * *"])
+      ;(app as any).shutdownHooks[0](undefined)
+    } finally {
+      fakeCron.restore()
+    }
+  })
+
+  test("route metadata savepoint rollback bumps the inspection revision", () => {
+    const app = createApp().get("/a", () => new Response("a"))
+    const before = app.inspectRevision()
+    const restore = pluginRouteMetaSavepoint(app)
+    restore()
+    expect(app.inspectRevision()).not.toBe(before)
   })
 
   test("rolls back anonymous plugin failures and restores route indexes", async () => {

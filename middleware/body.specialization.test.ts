@@ -452,6 +452,26 @@ describe("body construction-time specialization", () => {
     expect(DECODER.decode(seenParser[0]!)).toBe(payload)
   })
 
+  test("rejected native bytes read maps to a synchronous 400", () => {
+    const req = {
+      method: "POST",
+      url: "http://localhost/echo",
+      headers: new Headers({
+        "content-type": "application/json",
+        "content-length": "2",
+      }),
+      bodyUsed: false,
+      bytes: () => Promise.reject(new Error("native read failed")),
+      get body() {
+        throw new Error("stream should not be read on the native path")
+      },
+    } as unknown as Request
+    const ctx: any = { req, params: {}, state: {}, server: {} }
+    const result = body()(ctx, () => new Response("ok"))
+    expect(result).toBeInstanceOf(Response)
+    expect((result as Response).status).toBe(400)
+  })
+
   test("raw empty body and reused raw cache keep their specialized state", async () => {
     const noBody = fakeRequest({
       headers: { "content-type": "application/json", "content-length": "0" },
