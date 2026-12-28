@@ -153,9 +153,9 @@ findings, and then verifies the compiled binary's runtime behavior.
 ## CI and nightly checks
 
 - **CI (`ci.yml`):** runs lint, typecheck, type tests, `wiring:check`,
-  `mutation --list`, the coverage gate (full test suite), the source smoke
-  test, `size --gate`, `pack:check`, and `bun run soak`. The pinned Bun 1.5.0
-  AOT job runs `aot:explain`, `aot:smoke`, and `aot:contract`.
+  `docs:check`, `mutation --list`, the coverage gate (full test suite), the
+  source smoke test, `size --gate`, `pack:check`, and `bun run soak`. The pinned
+  Bun 1.5.0 AOT job runs `aot:explain`, `aot:smoke`, and `aot:contract`.
 - **Nightly (`nightly.yml`):** runs the nightly fast-check and mutation
   jobs, the test262 smoke subset, a larger `soak:nightly` run, the pinned Bun
   1.5.0 AOT contract checks, and the benchmark report artifact.
