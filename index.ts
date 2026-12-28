@@ -102,13 +102,6 @@ import {
   type HeaderPatch,
 } from "./middleware/headers.ts"
 import {
-  CronScheduler,
-  type CronErrorHandler,
-  type CronHandler,
-  type CronOptions,
-  type CronSchedule,
-} from "./middleware/cron.ts"
-import {
   currentInspectionRevision,
   inspectRoutes,
   setRouteMeta,
@@ -721,7 +714,6 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
   private wsHandler?: Bun.WebSocketHandler<any>
   private startHooks: LifecycleHook[] = []
   private shutdownHooks: ShutdownHook[] = []
-  private readonly cronScheduler = new CronScheduler()
   private readonly initialState: ResolvedInitialState<State>
   private server?: Bun.Server<any>
   private stoppingServer?: Bun.Server<any>
@@ -2543,24 +2535,6 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
     return this
   }
 
-  /**
-   * Register a Bun-native in-process scheduled job (`Bun.cron`). The schedule
-   * and timezone are validated immediately; the job is registered when
-   * `app.start()` runs and stopped by `app.stop()`/shutdown. Neither
-   * `toBun()` nor `app.request()` starts timers.
-   */
-  cron(schedule: CronSchedule, handler: CronHandler, options?: CronOptions): this {
-    this.cronScheduler.add(schedule, handler, options)
-    return this
-  }
-
-  /** Route errors thrown or rejected by cron handlers to a callback. */
-  onCronError(handler: CronErrorHandler): this {
-    assertFunction(handler, "cron error handler")
-    this.cronScheduler.onError(handler)
-    return this
-  }
-
   async start(
     options: ServeOptions & { handleSignals?: boolean } = {},
   ): Promise<Bun.Server<any>> {
@@ -2590,9 +2564,7 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       for (const hook of this.startHooks) {
         await hook(server)
       }
-      this.cronScheduler.start()
     } catch (error) {
-      this.cronScheduler.stop()
       this.removeSignalHandlers()
       this.server = undefined
       server.stop(true)
@@ -2686,7 +2658,6 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       this.drainingState = true
       this.rejectingRequests = true
       this.shutdownErrors = []
-      this.cronScheduler.stop()
       this.reloadForDrain(server)
       const drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS
       const hookTimeoutMs = options.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS

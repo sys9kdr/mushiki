@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test"
+import { createApp } from "../index.ts"
 import {
-  createApp,
+  CronScheduler,
   cron,
   parseCron,
   type CronContext,
-} from "../index.ts"
-import { CronScheduler, type CronScheduleFn } from "./cron.ts"
+  type CronScheduleFn,
+} from "./cron.ts"
 
 type FakeJob = Bun.CronJob & {
   handler: () => unknown
@@ -118,22 +119,35 @@ describe("cron validation and parsing", () => {
     expect(() => parseCron("0 9 * * *", from, { tz: "Not/AZone" })).toThrow(TypeError)
   })
 
-  test("invalid schedules, timezones, handlers, and options fail fast at registration", () => {
+  test("invalid schedules, timezones, handlers, and options fail fast at plugin application", () => {
     const app = createApp()
-    expect(() => app.cron("bad schedule", () => {})).toThrow(TypeError)
-    expect(() => app.cron("0 9 * * *", () => {}, { tz: "Not/AZone" })).toThrow(TypeError)
-    expect(() => app.cron("0 0 30 2 *", () => {})).toThrow(TypeError)
-    expect(() => app.cron("", () => {})).toThrow(TypeError)
-    expect(() => app.cron(123 as any, () => {})).toThrow(TypeError)
-    expect(() => app.cron("* * * * *", "nope" as any)).toThrow(TypeError)
-    expect(() => app.cron("* * * * *", () => {}, null as any)).toThrow(TypeError)
-    expect(() => app.cron("* * * * *", () => {}, { tz: 123 as any })).toThrow(TypeError)
-    expect(() => app.cron("* * * * *", () => {}, { unref: "yes" as any })).toThrow(TypeError)
-    expect(() => app.cron("* * * * *", () => {}, { name: "" })).toThrow(TypeError)
-    expect(() => app.cron("* * * * *", () => {}, { onError: "no" as any })).toThrow(TypeError)
-    expect(() => app.onCronError("no" as any)).toThrow(TypeError)
+    // Creating a plugin is lazy; validation runs when it is applied to an app.
+    expect(() => cron("bad schedule", () => {})).not.toThrow()
+    expect(() => app.plugin(cron("bad schedule", () => {}))).toThrow(TypeError)
+    expect(() => app.plugin(cron("0 9 * * *", () => {}, { tz: "Not/AZone" }))).toThrow(
+      TypeError,
+    )
+    expect(() => app.plugin(cron("0 0 30 2 *", () => {}))).toThrow(TypeError)
+    expect(() => app.plugin(cron("", () => {}))).toThrow(TypeError)
+    expect(() => app.plugin(cron(123 as any, () => {}))).toThrow(TypeError)
+    expect(() => app.plugin(cron("* * * * *", "nope" as any))).toThrow(TypeError)
+    expect(() => app.plugin(cron("* * * * *", () => {}, null as any))).toThrow(TypeError)
+    expect(() => app.plugin(cron("* * * * *", () => {}, { tz: 123 as any }))).toThrow(TypeError)
+    expect(() => app.plugin(cron("* * * * *", () => {}, { unref: "yes" as any }))).toThrow(
+      TypeError,
+    )
+    expect(() => app.plugin(cron("* * * * *", () => {}, { name: "" }))).toThrow(TypeError)
+    expect(() => app.plugin(cron("* * * * *", () => {}, { onError: "no" as any }))).toThrow(
+      TypeError,
+    )
+    expect(() => app.plugin(cron.onError("no" as any))).toThrow(TypeError)
+    // Failed registrations do not install cron lifecycle hooks.
+    expect((app as any).startHooks).toHaveLength(0)
+    expect((app as any).shutdownHooks).toHaveLength(0)
     // Valid registration with tz does not throw and does not start a timer.
-    expect(() => app.cron("* * * * *", () => {}, { tz: "UTC", name: "ok" })).not.toThrow()
+    expect(() =>
+      app.plugin(cron("* * * * *", () => {}, { tz: "UTC", name: "ok" })),
+    ).not.toThrow()
   })
 })
 
@@ -346,11 +360,11 @@ describe("CronScheduler", () => {
   })
 })
 
-describe("app.cron lifecycle and error handling", () => {
+describe("cron plugin lifecycle and error handling", () => {
   test("toBun() and app.request() do not start timers; start/stop/restart manage jobs", async () => {
     await withFakeCron(async (backend) => {
       const app = createApp()
-        .cron("* * * * *", () => {}, { tz: "UTC", name: "tick", unref: true })
+        .plugin(cron("* * * * *", () => {}, { tz: "UTC", name: "tick", unref: true }))
         .get("/", () => new Response("ok"))
 
       app.toBun()
@@ -394,13 +408,34 @@ describe("app.cron lifecycle and error handling", () => {
     })
   })
 
+  test("multiple cron plugins share one scheduler and lifecycle hooks", async () => {
+    await withFakeCron(async (backend) => {
+      const app = createApp()
+        .plugin(cron("* * * * *", () => {}, { name: "first" }))
+        .plugin(cron("@hourly", () => {}, { name: "second", tz: "UTC" }))
+      expect((app as any).startHooks).toHaveLength(1)
+      expect((app as any).shutdownHooks).toHaveLength(1)
+      const server = await app.start({ port: 0, handleSignals: false })
+      try {
+        expect(backend.calls).toHaveLength(2)
+        expect(backend.calls.map((call) => call.schedule)).toEqual(["* * * * *", "@hourly"])
+        expect(backend.active.size).toBe(2)
+        expect(server.port).toBeGreaterThan(0)
+      } finally {
+        await app.stop({ force: true })
+      }
+      expect(backend.active.size).toBe(0)
+      for (const call of backend.calls) expect(call.job.stopped).toBe(1)
+    })
+  })
+
   test("a failing onStart hook prevents cron registration and cleans up", async () => {
     await withFakeCron(async (backend) => {
       const app = createApp()
         .onStart(() => {
           throw new Error("hook failed")
         })
-        .cron("* * * * *", () => {})
+        .plugin(cron("* * * * *", () => {}))
       await expect(app.start({ port: 0, handleSignals: false })).rejects.toThrow("hook failed")
       expect(backend.calls).toHaveLength(0)
       expect(backend.active.size).toBe(0)
@@ -410,7 +445,7 @@ describe("app.cron lifecycle and error handling", () => {
   test("a failing cron registration during start rolls back the server", async () => {
     await withFakeCron(async (backend) => {
       const originalSchedule = Bun.cron
-      const app = createApp().cron("* * * * *", () => {})
+      const app = createApp().plugin(cron("* * * * *", () => {}))
       ;(Bun as any).cron = Object.assign(
         () => {
           throw new Error("bun cron failed")
@@ -433,7 +468,7 @@ describe("app.cron lifecycle and error handling", () => {
     })
   })
 
-  test("onCronError receives sync and async errors without unhandled rejections", async () => {
+  test("cron.onError receives sync and async errors without unhandled rejections", async () => {
     await withFakeCron(async (backend) => {
       const unhandled: unknown[] = []
       const onUnhandled = (reason: unknown) => {
@@ -442,15 +477,15 @@ describe("app.cron lifecycle and error handling", () => {
       process.on("unhandledRejection", onUnhandled)
       const errors: Array<{ error: unknown; ctx: CronContext }> = []
       const app = createApp()
-        .onCronError((error, ctx) => {
-          errors.push({ error, ctx })
-        })
-        .cron("* * * * *", () => {
+        .plugin(cron("* * * * *", () => {
           throw new Error("sync boom")
-        }, { name: "sync-job" })
-        .cron("* * * * *", async () => {
+        }, { name: "sync-job" }))
+        .plugin(cron("* * * * *", async () => {
           throw new Error("async boom")
-        }, { name: "async-job" })
+        }, { name: "async-job" }))
+        .plugin(cron.onError((error, ctx) => {
+          errors.push({ error, ctx })
+        }))
       try {
         await app.start({ port: 0, handleSignals: false })
         expect(backend.calls).toHaveLength(2)
@@ -477,21 +512,21 @@ describe("app.cron lifecycle and error handling", () => {
     })
   })
 
-  test("per-job onError overrides app.onCronError; error handler failures are isolated", async () => {
+  test("per-job onError overrides cron.onError; error handler failures are isolated", async () => {
     await withFakeCron(async (backend) => {
       const appErrors: unknown[] = []
       const jobErrors: unknown[] = []
       const app = createApp()
-        .onCronError((error) => {
+        .plugin(cron.onError((error) => {
           appErrors.push(error)
-        })
-        .cron("* * * * *", () => {
+        }))
+        .plugin(cron("* * * * *", () => {
           throw new Error("per-job")
         }, {
           onError: (error) => {
             jobErrors.push(error)
           },
-        })
+        }))
       await app.start({ port: 0, handleSignals: false })
       backend.calls[0]!.handler()
       expect(appErrors).toHaveLength(0)
@@ -506,19 +541,19 @@ describe("app.cron lifecycle and error handling", () => {
       process.on("unhandledRejection", onUnhandled)
       const logs = captureConsoleError()
       const broken = createApp()
-        .onCronError(() => {
+        .plugin(cron.onError(() => {
           throw new Error("sync handler failure")
-        })
-        .cron("* * * * *", () => {
+        }))
+        .plugin(cron("* * * * *", () => {
           throw new Error("handler")
-        })
-        .cron("* * * * *", () => {
+        }))
+        .plugin(cron("* * * * *", () => {
           throw new Error("handler2")
         }, {
           onError: async () => {
             throw new Error("async handler failure")
           },
-        })
+        }))
       try {
         await broken.start({ port: 0, handleSignals: false })
         backend.calls[1]!.handler()
@@ -539,9 +574,9 @@ describe("app.cron lifecycle and error handling", () => {
   test("default error handling logs instead of throwing", async () => {
     await withFakeCron(async (backend) => {
       const logs = captureConsoleError()
-      const app = createApp().cron("* * * * *", () => {
+      const app = createApp().plugin(cron("* * * * *", () => {
         throw new Error("default")
-      })
+      }))
       try {
         await app.start({ port: 0, handleSignals: false })
         expect(() => backend.calls[0]!.handler()).not.toThrow()
