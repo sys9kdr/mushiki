@@ -120,7 +120,7 @@ describe("cron validation and parsing", () => {
     expect(() => parseCron("0 9 * * *", from, { tz: "Not/AZone" })).toThrow(TypeError)
   })
 
-  test("invalid schedules, timezones, handlers, and options fail fast at plugin application", () => {
+  test("invalid schedules, timezones, handlers, and options fail fast at plugin application", async () => {
     const app = createApp()
     // Creating a plugin is lazy; validation runs when it is applied to an app.
     expect(() => cron("bad schedule", () => {})).not.toThrow()
@@ -146,9 +146,12 @@ describe("cron validation and parsing", () => {
     expect((app as any).startHooks).toHaveLength(0)
     expect((app as any).shutdownHooks).toHaveLength(0)
     // Valid registration with tz does not throw and does not start a timer.
-    expect(() =>
-      app.plugin(cron("* * * * *", () => {}, { tz: "UTC", name: "ok" })),
-    ).not.toThrow()
+    await withFakeCron(async (backend) => {
+      expect(() =>
+        app.plugin(cron("* * * * *", () => {}, { tz: "UTC", name: "ok" })),
+      ).not.toThrow()
+      expect(backend.calls).toHaveLength(0)
+    })
   })
 })
 
