@@ -1255,7 +1255,7 @@ Production-oriented verification ships with the repository:
 * `bun run soak` — deterministic bounded load/soak checks for throughput sanity, memory growth, streamed backpressure/cancellation, graceful shutdown, and bounded logger/store queues. `bun run soak:nightly` runs a larger workload; both avoid tight timing thresholds.
 * `test/security-matrix.test.ts` — consolidated security regression matrix across middleware combinations (scope bypass, cookie tossing, CSRF, CORS, rate-limit keys, body limits, static traversal, SSE cleanup).
 * `test/http-conformance.test.ts` — HTTP semantics/conformance coverage for statuses, headers, HEAD/OPTIONS, redirects, streaming, and error envelopes, including `Bun.serve()` parity checks.
-* CI runs lint, typecheck, type tests, the full coverage-gated suite plus `soak`, the pinned Bun 1.5 AOT checks, and `bun run pack:check` (tarball contents, clean install, `nodenext` declaration fixture, Bun smoke); nightly runs larger fast-check/mutation, the test262 smoke subset, `soak:nightly`, the AOT contract, and the benchmark report artifact.
+* CI runs lint, typecheck, type tests, `bun run wiring:check`, `bun scripts/mutation.ts --list`, the full coverage-gated suite, `soak`, `bun run size --gate`, the pinned Bun 1.5 AOT checks, and `bun run pack:check` (tarball contents, clean install, `nodenext` declaration fixture, Bun smoke); nightly runs larger fast-check/mutation, the test262 smoke subset, `soak:nightly`, the AOT contract, and the benchmark report artifact.
 
 ---
 

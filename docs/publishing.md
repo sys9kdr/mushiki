@@ -54,7 +54,13 @@ temporary project it:
 5. confirms an unlisted subpath (e.g. `mushiki/internal`) fails to
    resolve in both TypeScript and Bun.
 
-`bun run verify` includes `pack:check`, and CI runs it in the `verify` job.
+`bun run verify` includes `wiring:check`, `mutation --list`, `size --gate`, and
+`pack:check`, and CI runs those checks in the `verify` job. Public subpath
+metadata lives in `scripts/manifest.ts` (middleware subpaths, JSX subpaths, and
+the internal middleware helper allowlist); `scripts/pack-check.ts` and
+`scripts/size.ts` derive their subpath lists from it. `bun run wiring:check`
+validates that `package.json#exports`, middleware source files, size budgets,
+and tsconfig includes stay in sync with the manifest.
 
 ## npm name restriction and fallback distribution
 

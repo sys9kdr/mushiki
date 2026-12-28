@@ -12,6 +12,8 @@
  * With `--gate`, each measured entry is checked against the budgets below and
  * the process exits 1 when any budget is exceeded.
  */
+import { MIDDLEWARE_SUBPATHS } from "./manifest.ts"
+
 const ROOT = decodeURIComponent(new URL("..", import.meta.url).pathname).replace(/\/$/, "")
 
 type Entry = { name: string; code: string }
@@ -25,61 +27,10 @@ const app = createApp().get("/", () => new Response("ok"))
 export const config = app.toBun()
 `
 
-const MIDDLEWARE = [
-  "accepts",
-  "combine",
-  "cors",
-  "helmet",
-  "body",
-  "validate",
-  "logger",
-  "compress",
-  "cookie",
-  "auth",
-  "session",
-  "cache",
-  "rate-limit",
-  "request-id",
-  "response",
-  "csrf",
-  "proxy",
-  "static",
-  "sse",
-  "timeout",
-  "health",
-  "etag",
-  "file",
-  "headers",
-  "jwt",
-  "observe",
-  "metrics",
-  "client-ip",
-  "ip-restriction",
-  "overload",
-  "server-timing",
-  "cache-policy",
-  "idle-timeout",
-  "cron",
-  "http-error",
-  "static-dir",
-  "route-meta",
-  "openapi",
-  "openapi-docs",
-  "mcp",
-  "mcp-endpoint",
-  "llms",
-  "client",
-  "testing",
-  "validate-response",
-  "validate-request",
-  "derive",
-  "plugin",
-] as const
-
 const ENTRIES: Entry[] = [
   entry("root-minimal", minimalApp("index.ts")),
   entry("root-all", `export * from ${importPath("index.ts")}\n`),
-  ...MIDDLEWARE.map((name) =>
+  ...Object.keys(MIDDLEWARE_SUBPATHS).map((name) =>
     entry(name, `export * from ${importPath(`middleware/${name}.ts`)}\n`),
   ),
 ]
@@ -87,7 +38,7 @@ const ENTRIES: Entry[] = [
 // Budgets are in bytes. `root-minimal` is the minimal application entry.
 // `response` and `sse` include async-iterable streaming conversion, abort
 // cleanup, and `textStream`; the `root-all` gzip budget follows that growth.
-const BUDGETS: Record<string, Budget> = {
+export const BUDGETS: Record<string, Budget> = {
   "root-minimal": { min: 64 * 1024, gzip: 21 * 1024 },
   "root-all": { min: 280 * 1024, gzip: 86 * 1024 },
   accepts: { min: 4200, gzip: 1700 },
@@ -201,8 +152,15 @@ async function main() {
   if (!gate) return
 
   const failures: string[] = []
+  const entryNames = new Set(ENTRIES.map((entryDef) => entryDef.name))
+  for (const name of Object.keys(BUDGETS)) {
+    if (!entryNames.has(name)) failures.push(`${name}: stale budget (no matching entry)`)
+  }
   for (const m of measurements) {
-    if (!m.budget) continue
+    if (!m.budget) {
+      failures.push(`${m.name}: missing budget`)
+      continue
+    }
     if (m.min > m.budget.min) {
       failures.push(`${m.name}: min ${m.min} > budget ${m.budget.min}`)
     }
@@ -217,4 +175,4 @@ async function main() {
   console.log(`size: gate ok (${measurements.length} entries within budget)`)
 }
 
-await main()
+if (import.meta.main) await main()

@@ -15,6 +15,8 @@
  * 5. An unlisted subpath (no wildcard leakage) fails resolution in both tsc
  *    and Bun.
  */
+import { JSX_SUBPATHS, MIDDLEWARE_SUBPATHS } from "./manifest.ts"
+
 const ROOT = decodeURIComponent(new URL("..", import.meta.url).pathname).replace(/\/$/, "")
 
 type RunResult = { stdout: string; stderr: string; exitCode: number }
@@ -61,85 +63,6 @@ type PackResult = {
   size: number
   unpackedSize: number
   files: { path: string }[]
-}
-
-/** Public subpaths: every middleware module except internal helpers. */
-const SUBPATHS: Record<string, string> = {
-  accepts: "accepts",
-  auth: "authenticate",
-  body: "body",
-  cache: "cache",
-  "cache-policy": "cachePolicy",
-  client: "createClient",
-  "client-ip": "clientIp",
-  combine: "combine",
-  compress: "compress",
-  cookie: "cookie",
-  cors: "cors",
-  cron: "cron",
-  csrf: "csrf",
-  etag: "etag",
-  file: "file",
-  headers: "withHeaders",
-  health: "health",
-  "http-error": "HttpError",
-  helmet: "helmet",
-  "idle-timeout": "idleTimeout",
-  "ip-restriction": "ipRestriction",
-  jwt: "jwt",
-  logger: "logger",
-  llms: "generateLlmsTxt",
-  mcp: "generateMcpTools",
-  "mcp-endpoint": "mcpEndpoint",
-  metrics: "createMetrics",
-  observe: "observe",
-  openapi: "generateOpenApi",
-  "openapi-docs": "openApiDocs",
-  overload: "createOverloadGuard",
-  proxy: "proxy",
-  "rate-limit": "rateLimit",
-  "request-id": "requestId",
-  response: "json",
-  "route-meta": "setRouteMeta",
-  "server-timing": "serverTiming",
-  session: "session",
-  sse: "sse",
-  static: "serveStatic",
-  "static-dir": "staticDir",
-  testing: "createTestClient",
-  timeout: "timeout",
-  validate: "validate",
-  "validate-response": "validateResponse",
-  "validate-request": "validateRequest",
-  derive: "derive",
-  plugin: "definePlugin",
-}
-
-/** JSX/SSR runtime subpaths (explicitly exported like middleware subpaths). */
-const JSX_SUBPATHS: Record<string, { file: string; symbols: string[] }> = {
-  jsx: {
-    file: "jsx/index.ts",
-    symbols: [
-      "Fragment",
-      "Suspense",
-      "html",
-      "htmlResponse",
-      "jsx",
-      "jsxs",
-      "markdown",
-      "raw",
-      "renderToString",
-      "renderToReadableStream",
-    ],
-  },
-  "jsx/jsx-runtime": {
-    file: "jsx/jsx-runtime.ts",
-    symbols: ["Fragment", "Suspense", "jsx", "jsxs"],
-  },
-  "jsx/jsx-dev-runtime": {
-    file: "jsx/jsx-dev-runtime.ts",
-    symbols: ["jsxDEV"],
-  },
 }
 
 const pkg = JSON.parse(await Bun.file(`${ROOT}/package.json`).text()) as PackageJson
@@ -199,7 +122,7 @@ try {
     [...files].some((path) => path.startsWith("docs/") && path.endsWith(".md")),
     "tarball is missing docs/*.md",
   )
-  for (const name of Object.keys(SUBPATHS)) {
+  for (const name of Object.keys(MIDDLEWARE_SUBPATHS)) {
     const source = `middleware/${name}.ts`
     const declaration = `dist/${source.replace(/\.ts$/, ".d.ts")}`
     assert(files.has(source), `tarball is missing ${source}`)
@@ -213,7 +136,7 @@ try {
 
   // Every exports target must exist in the tarball and in the local tree.
   const exportedSubpaths = Object.keys(pkg.exports)
-  for (const name of [...Object.keys(SUBPATHS), ...Object.keys(JSX_SUBPATHS)]) {
+  for (const name of [...Object.keys(MIDDLEWARE_SUBPATHS), ...Object.keys(JSX_SUBPATHS)]) {
     assert(exportedSubpaths.includes(`./${name}`), `package.json exports is missing ./${name}`)
   }
   for (const [subpath, target] of Object.entries(pkg.exports)) {
@@ -279,10 +202,10 @@ try {
   await Bun.write(`${fixture}/tsconfig.json`, JSON.stringify(tsconfig, null, 2) + "\n")
 
   // --- 3. TypeScript nodenext fixture ------------------------------------
-  const subpathImports = Object.entries(SUBPATHS)
+  const subpathImports = Object.entries(MIDDLEWARE_SUBPATHS)
     .map(([name, symbol]) => `import { ${symbol} } from "${pkg.name}/${name}"`)
     .join("\n")
-  const symbolList = Object.values(SUBPATHS).join(", ")
+  const symbolList = Object.values(MIDDLEWARE_SUBPATHS).join(", ")
   const jsxImports = Object.entries(JSX_SUBPATHS)
     .map(([name, spec]) => {
       const alias = name.replace(/[^A-Za-z0-9]/g, "_")
@@ -308,7 +231,7 @@ ${subpathImports}
 ${jsxImports}
 
 const subpathExports: Record<string, unknown> = { ${symbolList} }
-if (Object.keys(subpathExports).length !== ${Object.keys(SUBPATHS).length}) {
+if (Object.keys(subpathExports).length !== ${Object.keys(MIDDLEWARE_SUBPATHS).length}) {
   throw new Error("missing subpath export")
 }
 const jsxExports: Record<string, unknown> = { ${jsxSymbolList} }
@@ -434,7 +357,7 @@ console.log("pack-check jsx ok")
       `${files.size} files, ${(info.unpackedSize / 1024).toFixed(1)} KiB unpacked)`,
   )
   console.log(
-    `pack-check: ${Object.keys(SUBPATHS).length + Object.keys(JSX_SUBPATHS).length} subpaths + root ` +
+    `pack-check: ${Object.keys(MIDDLEWARE_SUBPATHS).length + Object.keys(JSX_SUBPATHS).length} subpaths + root ` +
       `typechecked under nodenext, Bun smoke passed, no tests shipped, no install warnings`,
   )
 } finally {
