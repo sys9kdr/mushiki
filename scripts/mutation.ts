@@ -129,8 +129,8 @@ const MUTANTS: Mutant[] = [
   {
     id: "M07",
     file: "middleware/compress.ts",
-    find: "return new Response(bytes, {",
-    replace: "return new Response(null, {",
+    find: "const out = new Response(bytes, res)",
+    replace: "const out = new Response(null, res)",
     why: "Below-threshold responses are rebuilt with an empty body, so clients receive no payload.",
     killedBy: "compress response body remains readable",
     adapted: "Real code peeks at the stream and rebuilds; there is no clone().arrayBuffer() to un-clone. Mutant drops the rebuilt body instead.",

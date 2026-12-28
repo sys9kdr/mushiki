@@ -596,7 +596,10 @@ function finishResponse(
     outHadBody = hadBody || text.length > 0
   }
 
-  const headers = new Headers(res.headers)
+  // Copy status/headers once from the downstream Response, then adjust the
+  // fresh response's own headers instead of cloning into a separate Headers.
+  const out = new Response(outHadBody ? outBytes : null, res)
+  const headers = out.headers
   const changed = !hadBody || !bytesEqual(originalBytes, outBytes)
   if (headers.has("content-length")) {
     headers.set("content-length", String(outBytes.byteLength))
@@ -604,11 +607,7 @@ function finishResponse(
   if (changed) {
     for (const name of STALE_BODY_HEADERS) headers.delete(name)
   }
-  return new Response(outHadBody ? outBytes : null, {
-    status,
-    statusText: res.statusText,
-    headers,
-  })
+  return out
 }
 
 function validationFailure(

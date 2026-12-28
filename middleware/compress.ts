@@ -139,13 +139,9 @@ async function compressBody(
 
   if (done && total < threshold) {
     const bytes = concat(buffered, total)
-    const headers = new Headers(res.headers)
-    headers.set("content-length", String(bytes.byteLength))
-    return new Response(bytes, {
-      status: res.status,
-      statusText: res.statusText,
-      headers,
-    })
+    const out = new Response(bytes, res)
+    out.headers.set("content-length", String(bytes.byteLength))
+    return out
   }
 
   if (done) {

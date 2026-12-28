@@ -241,13 +241,11 @@ function finishGenerated(
       headers: notModifiedHeaders(res.headers, tag, retained),
     })
   }
-  const headers = new Headers(res.headers)
-  headers.set("etag", tag)
-  return new Response(hadBody ? bytes : null, {
-    status: res.status,
-    statusText: res.statusText,
-    headers,
-  })
+  // Passing the downstream Response as init copies status/headers once;
+  // mutating the fresh response's own headers avoids a separate Headers clone.
+  const out = new Response(hadBody ? bytes : null, res)
+  out.headers.set("etag", tag)
+  return out
 }
 
 function formatEtag(digest: string, weak: boolean): string {
