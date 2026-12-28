@@ -532,23 +532,37 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     return finish(result)
   }
 
-  const buildResponse = (entry: CacheEntry, isHead: boolean): Response => {
-    const headers = new Headers()
-    for (const [name, value] of entry.headers) headers.append(name, value)
+  // Immutable per-entry Headers template for repeated hits. Response copies
+  // the template, so it is never mutated or shared across responses.
+  const headerTemplates = new WeakMap<CacheEntry, Headers>()
+
+  const buildResponse = (
+    entry: CacheEntry,
+    isHead: boolean,
+    cacheTemplate = false,
+  ): Response => {
+    let template = cacheTemplate ? headerTemplates.get(entry) : undefined
+    if (template === undefined) {
+      template = new Headers()
+      for (const [name, value] of entry.headers) template.append(name, value)
+      if (cacheTemplate && !isHead) headerTemplates.set(entry, template)
+    } else if (isHead) {
+      template = new Headers(template)
+    }
     if (isHead) {
-      if (!headers.has("content-length")) {
-        headers.set("content-length", String(entry.body.byteLength))
+      if (!template.has("content-length")) {
+        template.set("content-length", String(entry.body.byteLength))
       }
       return new Response(null, {
         status: entry.status,
         statusText: entry.statusText,
-        headers,
+        headers: template,
       })
     }
     return new Response(entry.body, {
       status: entry.status,
       statusText: entry.statusText,
-      headers,
+      headers: template,
     })
   }
 
@@ -559,7 +573,7 @@ export function cache(options: CacheOptions = {}): CacheMiddleware {
     isHead: boolean,
   ): Response => {
     onHit?.(ctx, rawKey)
-    return buildResponse(entry, isHead)
+    return buildResponse(entry, isHead, true)
   }
 
   const processLeader = (
