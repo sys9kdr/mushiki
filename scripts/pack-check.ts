@@ -15,7 +15,8 @@
  * 5. An unlisted subpath (no wildcard leakage) fails resolution in both tsc
  *    and Bun.
  */
-import { JSX_SUBPATHS, MIDDLEWARE_SUBPATHS } from "./manifest.ts"
+import { checkMarkdownLinks } from "./check-docs.ts"
+import { JSX_SUBPATHS, MIDDLEWARE_SUBPATHS, ROOT_RUNTIME_EXPORTS } from "./manifest.ts"
 
 const ROOT = decodeURIComponent(new URL("..", import.meta.url).pathname).replace(/\/$/, "")
 
@@ -104,10 +105,11 @@ try {
     (path) =>
       path.startsWith("test/") ||
       path.startsWith("test-d/") ||
+      path.startsWith("spec/") ||
       /(^|\/)middleware\/.*\.test\.ts$/.test(path) ||
-      /\.(test|oracle\.test)\.[cm]?tsx?$/.test(path),
+      /\.(test|spec|oracle\.test)\.[cm]?tsx?$/.test(path),
   )
-  assert(tests.length === 0, `tarball contains test files: ${tests.join(", ")}`)
+  assert(tests.length === 0, `tarball contains test/spec files: ${tests.join(", ")}`)
 
   for (const required of [
     "package.json",
@@ -147,6 +149,21 @@ try {
       assert(files.has(relative), `exports[${subpath}] target ${value} is not in the tarball`)
       assert(await Bun.file(`${ROOT}/${relative}`).exists(), `exports[${subpath}] target ${value} is missing locally`)
     }
+  }
+
+  // Shipped markdown must not point at repository-only files absent from the
+  // tarball (for example tests, specs, or .github documents).
+  const shippedDocs = [...files].filter(
+    (path) => path === "README.md" || (path.startsWith("docs/") && path.endsWith(".md")),
+  )
+  for (const doc of shippedDocs) {
+    const text = await Bun.file(`${ROOT}/${doc}`).text()
+    const issues = await checkMarkdownLinks(doc, text, ROOT, files)
+    assert(
+      issues.length === 0,
+      `shipped doc ${doc} has broken local links: ` +
+        issues.map((issue) => `line ${issue.line}: ${issue.message}`).join("; "),
+    )
   }
 
   // --- 2. Clean install ---------------------------------------------------
@@ -223,13 +240,68 @@ try {
     (count, spec) => count + spec.symbols.length,
     0,
   )
+  const rootRuntimeExports = JSON.stringify([...ROOT_RUNTIME_EXPORTS].sort())
   await Bun.write(
     `${fixture}/main.ts`,
-    `import { createApp, type Context, type Handler, type Middleware } from "${pkg.name}"
+    `import * as rootModule from "${pkg.name}"
+import {
+  createApp,
+  type Context,
+  type CookieJar,
+  type CronContext,
+  type Handler,
+  type IdentifiedOpenApiDocsPlugin,
+  type InspectableApp,
+  type Middleware,
+  type Plugin,
+  type TestClient,
+  type TypedResponse,
+} from "${pkg.name}"
+import type { CorsOptions } from "${pkg.name}/cors"
+import type { CronOptions } from "${pkg.name}/cron"
+import type { FileOptions } from "${pkg.name}/file"
+import type { JsxElement } from "${pkg.name}/jsx"
+import type { OpenApiDocument } from "${pkg.name}/openapi"
+import type { IdentifiedOpenApiDocsPlugin as SubpathDocsPlugin } from "${pkg.name}/openapi-docs"
+import type { PluginDefinition } from "${pkg.name}/plugin"
+import type { SSEEvent } from "${pkg.name}/sse"
+import type { TestClient as SubpathTestClient } from "${pkg.name}/testing"
+import type { ValidateResponseOptions } from "${pkg.name}/validate-response"
 import pkg from "${pkg.name}/package.json" with { type: "json" }
 ${subpathImports}
 ${jsxImports}
 
+type RootTypeFixture = [
+  Context,
+  CookieJar,
+  CronContext,
+  Handler,
+  IdentifiedOpenApiDocsPlugin,
+  InspectableApp,
+  Middleware,
+  Plugin,
+  TestClient,
+  TypedResponse<unknown>,
+]
+type SubpathTypeFixture = [
+  CorsOptions,
+  CronOptions,
+  FileOptions,
+  JsxElement,
+  OpenApiDocument,
+  SubpathDocsPlugin,
+  PluginDefinition,
+  SSEEvent,
+  SubpathTestClient,
+  ValidateResponseOptions,
+]
+const fixtureTypes: [RootTypeFixture?, SubpathTypeFixture?] = []
+void fixtureTypes
+
+const rootExports = Object.keys(rootModule).sort()
+if (JSON.stringify(rootExports) !== ${JSON.stringify(rootRuntimeExports)}) {
+  throw new Error(\`unexpected root runtime exports: \${rootExports.join(", ")}\`)
+}
 const subpathExports: Record<string, unknown> = { ${symbolList} }
 if (Object.keys(subpathExports).length !== ${Object.keys(MIDDLEWARE_SUBPATHS).length}) {
   throw new Error("missing subpath export")

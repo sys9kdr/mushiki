@@ -1,25 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import * as root from "../index.ts"
-import { MIDDLEWARE_SUBPATHS } from "../scripts/manifest.ts"
-
-const CORE_RUNTIME_EXPORTS = [
-  "App",
-  "abortableStream",
-  "bindSignal",
-  "createApp",
-  "createAppWithOptions",
-  "defineRoutes",
-  "forkContext",
-  "onCancel",
-  "onClose",
-  "onFinish",
-  "waitUntil",
-] as const
+import { MIDDLEWARE_SUBPATHS, ROOT_RUNTIME_EXPORTS } from "../scripts/manifest.ts"
 
 describe("root export surface", () => {
   test("root exposes core runtime exports only", () => {
-    expect(Object.keys(root).sort()).toEqual([...CORE_RUNTIME_EXPORTS].sort())
-    for (const symbol of CORE_RUNTIME_EXPORTS) {
+    expect(Object.keys(root).sort()).toEqual([...ROOT_RUNTIME_EXPORTS].sort())
+    for (const symbol of ROOT_RUNTIME_EXPORTS) {
       expect((root as Record<string, unknown>)[symbol]).toBeDefined()
     }
   })

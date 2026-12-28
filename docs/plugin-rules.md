@@ -5,8 +5,8 @@ registration state machine, the transactional rollback contract, identity and
 dependency rules, built-in plugin behavior, and the differences from Fastify
 and Hono that shaped the design. The implementation lives in
 [`middleware/plugin.ts`](../middleware/plugin.ts); the executable model lives
-in [`spec/plugin/model.ts`](../spec/plugin/model.ts) and is checked against the
-implementation by [`spec/plugin/model.test.ts`](../spec/plugin/model.test.ts).
+in [`spec/plugin/model.ts`](https://github.com/sys9kdr/mushiki/blob/main/spec/plugin/model.ts) and is checked against the
+implementation by [`spec/plugin/model.test.ts`](https://github.com/sys9kdr/mushiki/blob/main/spec/plugin/model.test.ts).
 
 ## 1. What a plugin is
 
@@ -216,7 +216,7 @@ remain assignable to the existing `Plugin` / `OpenApiDocsPlugin` types.
 
 ## 8. State-machine model and invariants
 
-The executable model in [`spec/plugin/model.ts`](../spec/plugin/model.ts)
+The executable model in [`spec/plugin/model.ts`](https://github.com/sys9kdr/mushiki/blob/main/spec/plugin/model.ts)
 tracks:
 
 - `registered`: map from id to immutable metadata (id, version, dependencies);
@@ -424,6 +424,6 @@ Behavioral changes to note:
 - Internal-only helpers (`PLUGIN_SAVEPOINT`, `createBuiltInPlugin`,
   `createDefinedPlugin`, `GenericPluginDefinition`, `GenericIdentifiedPlugin`)
   remain exported from the plugin module for runtime/type sharing, and the
-  `mushiki/openapi-docs` subpath adds the `IdentifiedOpenApiDocsPlugin` type;
-  root public exports are unchanged except for additive type refinements on
-  built-in return types.
+  `mushiki/openapi-docs` subpath adds the `IdentifiedOpenApiDocsPlugin` type
+  (also re-exported type-only from the root). Root runtime exports stay
+  core-only; type-only exports are additive.

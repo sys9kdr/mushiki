@@ -213,7 +213,7 @@ async function checkScriptUsesManifest(
 ): Promise<void> {
   const source = await Bun.file(`${ROOT}/scripts/${script}`).text()
   const imported = new Set<string>()
-  for (const match of source.matchAll(/import\s*\{([\s\S]*?)\}\s*from\s*["']\.\/manifest\.ts["']/g)) {
+  for (const match of source.matchAll(/import\s*\{([^{}]*)\}\s*from\s*["']\.\/manifest\.ts["']/g)) {
     for (const part of match[1]!.split(",")) {
       const cleaned = part.trim().replace(/^type\s+/, "")
       const name = cleaned.split(/\s+as\s+/)[0]!.trim()

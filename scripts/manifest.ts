@@ -7,6 +7,25 @@
  */
 
 /**
+ * Root runtime exports. The root `mushiki` entry is core-only; middleware,
+ * response helpers, and other policies are exposed through explicit subpaths.
+ * Shared by the root export test, docs drift check, and pack-check fixture.
+ */
+export const ROOT_RUNTIME_EXPORTS = [
+  "App",
+  "abortableStream",
+  "bindSignal",
+  "createApp",
+  "createAppWithOptions",
+  "defineRoutes",
+  "forkContext",
+  "onCancel",
+  "onClose",
+  "onFinish",
+  "waitUntil",
+] as const
+
+/**
  * Public middleware subpaths: subpath name -> symbol imported from that
  * subpath by the pack-check fixture.
  */

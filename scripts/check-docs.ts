@@ -13,11 +13,15 @@
  * - no test-count statements in docs;
  * - `mushiki/<subpath>` references match `package.json#exports` (or the
  *   documented unlisted-subpath example);
+ * - root imports from `mushiki` use only core runtime exports (type-only and
+ *   mixed `type` imports are allowed);
+ * - `bun run <script>` references match `package.json#scripts`;
  * - npm package-name statements, tarball names, and release-tag URLs match
  *   `package.json#name` and `package.json#version`.
  *
  * Exits 1 with `file:line` messages when any check fails.
  */
+import { ROOT_RUNTIME_EXPORTS } from "./manifest.ts"
 
 export type DocsIssue = {
   file: string
@@ -30,6 +34,7 @@ export type PackageMetadata = {
   name: string
   version: string
   exports?: Record<string, unknown>
+  scripts?: Record<string, string>
 }
 
 /**
@@ -208,6 +213,7 @@ export async function checkMarkdownLinks(
   file: string,
   text: string,
   root: string,
+  availableFiles?: ReadonlySet<string>,
 ): Promise<DocsIssue[]> {
   const lines = splitLines(text)
   const { fenced } = analyzeFences(lines)
@@ -226,7 +232,10 @@ export async function checkMarkdownLinks(
       ? normalizePath(decoded.slice(1))
       : normalizePath(`${dirname(file)}/${decoded}`)
     if (!relative) return
-    if (!(await Bun.file(`${root}/${relative}`).exists())) {
+    const exists = availableFiles
+      ? availableFiles.has(relative)
+      : await Bun.file(`${root}/${relative}`).exists()
+    if (!exists) {
       issues.push({
         file,
         line,
@@ -317,6 +326,54 @@ export function checkSubpathRefs(
         line: index + 1,
         rule: "subpath",
         message: `"${reference}" is not listed in package.json#exports`,
+      })
+    }
+  }
+  return issues
+}
+
+export function checkRootImports(
+  file: string,
+  text: string,
+  allowed: ReadonlySet<string> = new Set(ROOT_RUNTIME_EXPORTS),
+): DocsIssue[] {
+  const issues: DocsIssue[] = []
+  const pattern = /\bimport\s+(type\s+)?\{([^}]*)\}\s+from\s+["']mushiki["']/g
+  for (const match of text.matchAll(pattern)) {
+    if (match[1]) continue
+    const line = text.slice(0, match.index).split(/\r?\n/).length
+    for (const raw of match[2]!.split(",")) {
+      let specifier = raw.trim()
+      if (!specifier || specifier.startsWith("type ")) continue
+      specifier = specifier.split(/\s+as\s+/)[0]!.trim()
+      if (!specifier || allowed.has(specifier)) continue
+      issues.push({
+        file,
+        line,
+        rule: "root-import",
+        message: `"${specifier}" is not a root runtime export; import it from its "mushiki/<subpath>" subpath`,
+      })
+    }
+  }
+  return issues
+}
+
+export function checkCommandRefs(
+  file: string,
+  text: string,
+  scripts: ReadonlySet<string>,
+): DocsIssue[] {
+  const issues: DocsIssue[] = []
+  const lines = splitLines(text)
+  for (let index = 0; index < lines.length; index++) {
+    for (const match of lines[index]!.matchAll(/\bbun run ([A-Za-z0-9:_][A-Za-z0-9:_-]*)/g)) {
+      const name = match[1]!
+      if (scripts.has(name)) continue
+      issues.push({
+        file,
+        line: index + 1,
+        rule: "command",
+        message: `unknown package.json script "${name}" in "bun run ${name}"`,
       })
     }
   }
@@ -489,12 +546,19 @@ export async function checkDocsAtRoot(
   }
 
   const subpaths = exportSubpaths(pkg)
+  const scripts = new Set(
+    pkg.scripts && typeof pkg.scripts === "object" && !Array.isArray(pkg.scripts)
+      ? Object.keys(pkg.scripts)
+      : [],
+  )
   for (const file of files) {
     const text = await Bun.file(`${root}/${file}`).text()
     issues.push(...checkCodeFences(file, text))
     issues.push(...checkEnglishOnly(file, text))
     issues.push(...checkTestCounts(file, text))
     issues.push(...checkSubpathRefs(file, text, subpaths))
+    issues.push(...checkRootImports(file, text))
+    if (pkg.scripts) issues.push(...checkCommandRefs(file, text, scripts))
     issues.push(...checkPackageMetadata(file, text, pkg))
     issues.push(...(await checkMarkdownLinks(file, text, root)))
     issues.push(...(await checkLocalFileReferences(file, text, root)))
