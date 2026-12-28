@@ -33,12 +33,15 @@ import {
   errorResponse,
   etag,
   formatSSEEvent,
+  health,
   HttpError,
   ipRestriction,
   isHttpError,
   jwt,
   mediaType,
+  mcpEndpoint,
   memoryCacheStore,
+  openApiDocs,
   parseAccept,
   parseCron,
   proxy,
@@ -642,6 +645,29 @@ const pluginOptions: AppOptions<{ count: number }> = {
 const pluginPolicy: DuplicatePluginOption = "skip"
 app.plugin(typedPlugin)
 
+// Plugin identity metadata is read-only at the type level too.
+// @ts-expect-error plugin id is read-only
+typedPlugin.id = "other"
+// @ts-expect-error plugin version is read-only
+typedPlugin.version = "2.0.0"
+// @ts-expect-error plugin dependsOn is read-only
+typedPlugin.dependsOn = []
+// @ts-expect-error plugin dependsOn array is readonly
+typedPlugin.dependsOn.push("other")
+const readonlyDepsPlugin = definePlugin({
+  id: "readonly-deps",
+  dependsOn: ["base"] as const,
+  fn: () => {},
+})
+type _ReadonlyDepsPluginId = Expect<Equal<typeof readonlyDepsPlugin.id, "readonly-deps">>
+const healthPluginId: "mushiki/health" = health().id
+const openApiDocsPluginId: "mushiki/openapi-docs" = openApiDocs().id
+const mcpEndpointPluginId: "mushiki/mcp-endpoint" = mcpEndpoint().id
+void healthPluginId
+void openApiDocsPluginId
+void mcpEndpointPluginId
+void readonlyDepsPlugin
+
 // definePlugin preserves expression-returning plugin types for route-map widening.
 const expressionPlugin = definePlugin({
   id: "expression-plugin",
@@ -809,6 +835,8 @@ definePlugin({ fn: () => {} })
 definePlugin({ id: "missing-fn" })
 // @ts-expect-error dependsOn entries must be strings
 definePlugin({ id: "bad-deps", dependsOn: [1], fn: () => {} })
+// @ts-expect-error version must be a string
+definePlugin({ id: "bad-version", version: 1, fn: () => {} })
 
 // --- state widening -------------------------------------------------------
 

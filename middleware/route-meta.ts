@@ -459,6 +459,22 @@ export function getRouteMetaMap(app: object): ReadonlyMap<string, RouteMeta> | u
   return map
 }
 
+/**
+ * Capture an app's route metadata map and return a rollback callback. Entries
+ * are immutable frozen metadata values; the map itself is copied. Restoring
+ * bumps the inspection revision so docs/MCP caches see the rollback.
+ * @internal
+ */
+export function pluginRouteMetaSavepoint(app: object): () => void {
+  const map = APP_ROUTE_META.get(app)
+  const snapshot = map ? new Map(map) : undefined
+  return () => {
+    if (snapshot === undefined) APP_ROUTE_META.delete(app)
+    else APP_ROUTE_META.set(app, snapshot)
+    metaRevision += 1
+  }
+}
+
 export function resolveOperationMeta(
   meta: RouteMeta | undefined,
   method: Method | string,
