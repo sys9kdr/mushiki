@@ -1,4 +1,5 @@
 import type { App } from "../index.ts"
+import { assertNever } from "./internal.ts"
 import { createBuiltInPlugin, type GenericIdentifiedPlugin } from "./plugin.ts"
 import type {
   RouteInspection,
@@ -728,28 +729,32 @@ function buildForwardHeaders(
   policy: ForwardHeadersPolicy,
 ): Headers {
   const target = new Headers()
-  if (policy.kind === "none") return target
-  if (policy.kind === "list") {
-    for (const name of policy.names) {
-      if (isNeverForwardHeader(name)) continue
-      const value = source.get(name)
-      if (value !== null) target.set(name, value)
-    }
-    return target
-  }
   const copy = (name: string, value: string) => {
     const lower = name.toLowerCase()
     if (isNeverForwardHeader(lower)) return
     target.set(lower, value)
   }
-  if (policy.kind === "all") {
-    source.forEach((value, name) => copy(name, value))
-  } else {
-    source.forEach((value, name) => {
-      if (policy.predicate(name, value)) copy(name, value)
-    })
+  switch (policy.kind) {
+    case "none":
+      return target
+    case "list":
+      for (const name of policy.names) {
+        if (isNeverForwardHeader(name)) continue
+        const value = source.get(name)
+        if (value !== null) target.set(name, value)
+      }
+      return target
+    case "all":
+      source.forEach((value, name) => copy(name, value))
+      return target
+    case "predicate":
+      source.forEach((value, name) => {
+        if (policy.predicate(name, value)) copy(name, value)
+      })
+      return target
+    default:
+      return assertNever(policy, "unexpected forward headers policy")
   }
-  return target
 }
 
 function forwardPolicyAllows(
@@ -758,10 +763,18 @@ function forwardPolicyAllows(
   value: string,
 ): boolean {
   if (isNeverForwardHeader(name)) return false
-  if (policy.kind === "none") return false
-  if (policy.kind === "all") return true
-  if (policy.kind === "list") return policy.names.includes(name)
-  return policy.predicate(name, value)
+  switch (policy.kind) {
+    case "none":
+      return false
+    case "all":
+      return true
+    case "list":
+      return policy.names.includes(name)
+    case "predicate":
+      return policy.predicate(name, value)
+    default:
+      return assertNever(policy, "unexpected forward headers policy")
+  }
 }
 
 function validPathValue(name: string, value: unknown): string {
@@ -866,13 +879,17 @@ async function responseToToolResult(
     options.maxResponseBytes,
   )
   if (!read.ok) {
-    if (read.reason === "too_large") {
-      return toolErrorResult(
-        "response_too_large",
-        `Response body exceeds ${options.maxResponseBytes} bytes`,
-      )
+    switch (read.reason) {
+      case "too_large":
+        return toolErrorResult(
+          "response_too_large",
+          `Response body exceeds ${options.maxResponseBytes} bytes`,
+        )
+      case "read_error":
+        return toolErrorResult("response_read_failed", "Failed to read response body")
+      default:
+        return assertNever(read.reason, "unexpected response read failure")
     }
-    return toolErrorResult("response_read_failed", "Failed to read response body")
   }
 
   const essence = contentTypeEssence(response.headers.get("content-type"))
@@ -1258,13 +1275,17 @@ async function handleMcpRequest(
       options.maxBodyBytes,
     )
     if (!read.ok) {
-      if (read.reason === "too_large") {
-        return jsonResponse(
-          rpcError(null, -32600, `Request body exceeds ${options.maxBodyBytes} bytes`),
-          413,
-        )
+      switch (read.reason) {
+        case "too_large":
+          return jsonResponse(
+            rpcError(null, -32600, `Request body exceeds ${options.maxBodyBytes} bytes`),
+            413,
+          )
+        case "read_error":
+          return jsonResponse(rpcError(null, -32700, "Parse error"), 400)
+        default:
+          return assertNever(read.reason, "unexpected request read failure")
       }
-      return jsonResponse(rpcError(null, -32700, "Parse error"), 400)
     }
     try {
       message = JSON.parse(read.text)

@@ -1,5 +1,5 @@
 import type { Context, Middleware } from "../index.ts"
-import { markSingleNext } from "./internal.ts"
+import { assertNever, markSingleNext } from "./internal.ts"
 import {
   collectResponseBody,
   hasUnsafeEncoding,
@@ -189,22 +189,26 @@ function finishCollected(
   generateDigest: EtagDigest,
   retained: readonly string[],
 ): Response | Promise<Response> {
-  if (collected.kind === "stream") {
-    return new Response(collected.stream, {
-      status: res.status,
-      statusText: res.statusText,
-      headers: res.headers,
-    })
+  switch (collected.kind) {
+    case "stream":
+      return new Response(collected.stream, {
+        status: res.status,
+        statusText: res.statusText,
+        headers: res.headers,
+      })
+    case "complete":
+      return finalizeGenerated(
+        ctx,
+        res,
+        collected.bytes,
+        collected.hadBody,
+        weak,
+        generateDigest,
+        retained,
+      )
+    default:
+      return assertNever(collected, "unexpected etag body result")
   }
-  return finalizeGenerated(
-    ctx,
-    res,
-    collected.bytes,
-    collected.hadBody,
-    weak,
-    generateDigest,
-    retained,
-  )
 }
 
 function finalizeGenerated(

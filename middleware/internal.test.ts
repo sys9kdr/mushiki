@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { appendVary, assertFunction } from "./internal.ts"
+import { appendVary, assertFunction, assertNever } from "./internal.ts"
 
 describe("appendVary", () => {
   test("sets Vary when absent and appends missing tokens", () => {
@@ -30,6 +30,15 @@ describe("assertFunction", () => {
     )
     expect(() => assertFunction(undefined, "callback")).toThrow(
       "callback must be a function (got undefined)",
+    )
+  })
+})
+
+describe("assertNever", () => {
+  test("throws with the default or supplied context", () => {
+    expect(() => assertNever("oops" as never)).toThrow("unexpected value: oops")
+    expect(() => assertNever("x" as never, "bad variant")).toThrow(
+      "bad variant: x",
     )
   })
 })

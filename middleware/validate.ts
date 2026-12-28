@@ -262,7 +262,7 @@ function finish<State>(
   if (result === null || typeof result !== "object") {
     throw new TypeError("bad validate result")
   }
-  const issues = (result as { issues?: unknown }).issues
+  const issues = "issues" in result ? result.issues : undefined
   if (issues !== undefined) {
     if (!Array.isArray(issues)) {
       throw new TypeError("bad validate issues")
@@ -288,7 +288,8 @@ function finish<State>(
     })
   }
 
-  ;(ctx.state as Record<string, unknown>)[stateKey] = (result as { value: unknown }).value
+  ;(ctx.state as Record<string, unknown>)[stateKey] =
+    "value" in result ? result.value : undefined
   return next(ctx)
 }
 

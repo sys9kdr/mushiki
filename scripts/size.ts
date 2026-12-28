@@ -89,7 +89,8 @@ export const BUDGETS: Record<string, Budget> = {
   client: { min: 9000, gzip: 3700 },
   testing: { min: 15000, gzip: 5800 },
   "validate-response": { min: 13100, gzip: 4900 },
-  "validate-request": { min: 30000, gzip: 10000 },
+  // Bundles validate + validate-response; includes exhaustive tagged-union switches.
+  "validate-request": { min: 30000, gzip: 10100 },
   derive: { min: 2500, gzip: 1100 },
   plugin: { min: 4500, gzip: 1800 },
 }

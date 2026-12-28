@@ -1,5 +1,5 @@
 import type { Context, Middleware } from "../index.ts"
-import { markSingleNext } from "./internal.ts"
+import { assertNever, markSingleNext } from "./internal.ts"
 import { contentTypeEssence, isJsonEssence } from "./content-type.ts"
 import { errorResponse } from "./http-error.ts"
 import { markResponseValidationMeta, type JsonSchema } from "./route-meta.ts"
@@ -442,21 +442,25 @@ function validateCollected(
   mode: "json" | "text",
   onError: ValidateResponseError | undefined,
 ): Response | Promise<Response> {
-  if (collected.kind === "stream") {
-    return new Response(collected.stream, {
-      status,
-      statusText: res.statusText,
-      headers: res.headers,
-    })
-  }
-  if (collected.kind === "too-large") {
-    return validationFailure(
-      ctx,
-      res,
-      status,
-      [{ message: "Response body exceeds maxSize" }],
-      onError,
-    )
+  switch (collected.kind) {
+    case "stream":
+      return new Response(collected.stream, {
+        status,
+        statusText: res.statusText,
+        headers: res.headers,
+      })
+    case "too-large":
+      return validationFailure(
+        ctx,
+        res,
+        status,
+        [{ message: "Response body exceeds maxSize" }],
+        onError,
+      )
+    case "complete":
+      break
+    default:
+      return assertNever(collected, "unexpected response collection result")
   }
 
   let input: unknown
@@ -554,21 +558,15 @@ function finishResponse(
   if (!result || typeof result !== "object") {
     throw new TypeError("bad validate result")
   }
-  const issues = (result as { issues?: unknown }).issues
+  const issues = "issues" in result ? result.issues : undefined
   if (issues !== undefined) {
     if (!Array.isArray(issues)) {
       throw new TypeError("bad validate issues")
     }
-    return validationFailure(
-      ctx,
-      res,
-      status,
-      issues as ReadonlyArray<StandardIssue>,
-      onError,
-    )
+    return validationFailure(ctx, res, status, issues, onError)
   }
 
-  const output = (result as { value: unknown }).value
+  const output = "value" in result ? result.value : undefined
   let outBytes: Uint8Array
   let outHadBody: boolean
   if (mode === "json") {
