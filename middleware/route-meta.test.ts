@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { createApp, type Middleware, type StandardSchemaV1 } from "../index.ts"
+import { definePlugin } from "./plugin.ts"
 import { validateResponse } from "./validate-response.ts"
 import { validate } from "./validate.ts"
 import {
@@ -905,6 +906,43 @@ describe("route metadata", () => {
     const route = app.inspectRevision()
     expect(route).not.toBe(middleware)
     expect(route).toBe(inspectedRevision())
+  })
+
+  test("plugin rollback restores metadata and bumps the inspection revision", () => {
+    const app = createApp()
+      .get("/x", () => new Response("x"))
+      .describe("/x", { summary: "original" })
+    const beforeMap = new Map(getRouteMetaMap(app)!)
+    const beforeRevision = app.inspectRevision()
+    const failing = definePlugin({
+      id: "metadata-rollback",
+      fn: (pluginApp) => {
+        pluginApp.describe("/x", { summary: "changed" })
+        pluginApp.describe("/new", { summary: "new" })
+        throw new Error("metadata-boom")
+      },
+    })
+    expect(() => app.plugin(failing)).toThrow("metadata-boom")
+    expect(getRouteMetaMap(app)).toEqual(beforeMap)
+    expect(getRouteMeta(app, "/new")).toBeUndefined()
+    const afterRevision = app.inspectRevision()
+    expect(afterRevision).not.toBe(beforeRevision)
+    expect(inspectionRevision(app.inspect())).toBe(afterRevision)
+
+    const fresh = createApp().get("/fresh", () => new Response("fresh"))
+    expect(getRouteMetaMap(fresh)).toBeUndefined()
+    expect(() =>
+      fresh.plugin(
+        definePlugin({
+          id: "fresh-metadata-rollback",
+          fn: (pluginApp) => {
+            pluginApp.describe("/fresh", { summary: "temp" })
+            throw new Error("fresh-metadata-boom")
+          },
+        }),
+      ),
+    ).toThrow("fresh-metadata-boom")
+    expect(getRouteMetaMap(fresh)).toBeUndefined()
   })
 
   test("schemaProperties safely preserves own __proto__ property names", () => {
