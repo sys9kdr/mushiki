@@ -2838,27 +2838,16 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
       if (fetchChain.length === 0 && fallback === undefined) {
         fetch = wrapDefaultFallback(routeAllows, lifecycle)
       } else {
-        fetch =
-          fetchChain.length === 0
-            ? wrapBareHandler(
-                fetchTerminal,
-                undefined,
-                lifecycle,
-                false,
-                handleError,
-                this.initialState,
-                true,
-              )
-            : wrapMiddlewareHandler(
-                fetchTerminal,
-                fetchChain,
-                handleError,
-                this.initialState,
-                true,
-                undefined,
-                lifecycle,
-                false,
-              )
+        fetch = wrapMiddlewareHandler(
+          fetchTerminal,
+          fetchChain,
+          handleError,
+          this.initialState,
+          true,
+          undefined,
+          lifecycle,
+          false,
+        )
       }
     } else {
       fetch = wrapRoute(
@@ -3901,52 +3890,9 @@ function completeResponseResult<State>(
       initialState,
     )
   }
-  if (result instanceof Promise) {
-    return result.then(
-      (response) => {
-        let checked: Response
-        try {
-          checked = assertResponse(response, "handler/middleware", req)
-        } catch (error) {
-          return handleErrorResult(
-            error,
-            ctx,
-            req,
-            lifecycle,
-            route,
-            epoch,
-            handleError,
-            finalizers,
-            initialState,
-          )
-        }
-        return finishRouteResponse(
-          req,
-          lifecycle,
-          route,
-          epoch,
-          checked,
-          ctx,
-          finalizers,
-          initialState,
-        )
-      },
-      (error) =>
-        handleErrorResult(
-          error,
-          ctx,
-          req,
-          lifecycle,
-          route,
-          epoch,
-          handleError,
-          finalizers,
-          initialState,
-        ),
-    )
-  }
-  if (isThenable(result)) {
-    return Promise.resolve(result).then(
+  if (result instanceof Promise || isThenable(result)) {
+    const promise = result instanceof Promise ? result : Promise.resolve(result)
+    return promise.then(
       (response) => {
         let checked: Response
         try {
@@ -4018,83 +3964,10 @@ function completeResponseResult<State>(
 }
 
 /**
- * Specialized path for a handler with no middleware and no finalizers: skips
- * the generic compose/wrapRoute layers, onContext capture, and extra
- * try/catch hop while preserving the exact lifecycle/error contract.
- */
-function wrapBareHandler<State>(
-  handler: Handler<State>,
-  route: string | undefined,
-  lifecycle: LifecycleRuntime,
-  allowDuringDrain: boolean,
-  handleError: ErrorSink<State>,
-  initialState: ResolvedInitialState<State>,
-  cloneParams: boolean,
-  finalizers?: readonly FinalizeHandler<any>[],
-): RouteHandler {
-  const hasFinalizers = finalizers !== undefined && finalizers.length > 0
-  return (req, server) => {
-    if (!allowDuringDrain && lifecycle.rejecting()) {
-      if (!hasFinalizers) return drainResponse()
-      return runAppFinalizers(
-        finalizers!,
-        makeDrainContext(req, server, route, initialState),
-        drainResponse(),
-      )
-    }
-    const epoch = lifecycle.beginRequest()
-    let ctx: Context<State>
-    try {
-      ctx = rootMakeContext<State>(
-        req,
-        server,
-        initialState,
-        cloneParams,
-        route,
-        lifecycle,
-        epoch,
-      )
-    } catch (error) {
-      failRouteRequest(req, lifecycle, epoch, error)
-      throw error
-    }
-    let result: Response | Promise<Response>
-    try {
-      result = handler(ctx)
-    } catch (error) {
-      return handleErrorResult(
-        error,
-        ctx,
-        req,
-        lifecycle,
-        route,
-        epoch,
-        handleError,
-        finalizers,
-        initialState,
-      )
-    }
-    if (result instanceof Response && !hasFinalizers) {
-      return finishRouteResponseSync(req, lifecycle, route, epoch, result)
-    }
-    return completeResponseResult(
-      result,
-      ctx,
-      req,
-      lifecycle,
-      route,
-      epoch,
-      handleError,
-      finalizers,
-      initialState,
-    )
-  }
-}
-
-/**
- * Specialized path for middleware chains without finalizers: prebuilds the
- * chain once and merges lifecycle/error completion into a single promise
- * hop (the generic compose + wrapRoute path adds an extra .then layer).
+ * Specialized path for middleware chains (including bare handlers with an
+ * empty chain): prebuilds the chain once and merges lifecycle/error completion
+ * into a single promise hop (the generic compose + wrapRoute path adds an
+ * extra .then layer).
  */
 function wrapMiddlewareHandler<State>(
   handler: Handler<State>,
@@ -4263,18 +4136,6 @@ function toRouteValue<State>(
   allowDuringDrain = typeof handler === "function" && isAllowDuringDrain(handler),
 ): RouteHandler | StaticRouteValue {
   if (typeof handler === "function") {
-    if (chain.length === 0) {
-      return wrapBareHandler(
-        handler,
-        route,
-        lifecycle,
-        allowDuringDrain,
-        handleError,
-        initialState,
-        cloneParams,
-        finalizers,
-      )
-    }
     return wrapMiddlewareHandler(
       handler,
       chain,

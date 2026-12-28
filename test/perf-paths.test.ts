@@ -84,6 +84,64 @@ describe("core fast paths and defensive branches", () => {
     expect(await res.text()).toBe("thenable")
   })
 
+  test("bare and middleware routes share sync/async/thenable completion and errors", async () => {
+    const thenable = (value: Response) =>
+      ({
+        then(resolve: (value: Response) => void) {
+          resolve(value)
+        },
+      }) as unknown as Response
+    const rejectingThenable = {
+      then(_resolve: unknown, reject: (error: unknown) => void) {
+        reject(new Error("thenable boom"))
+      },
+    } as unknown as Response
+    const pass = (ctx: any, next: any) => next(ctx)
+    const seen: string[] = []
+    const app = createApp()
+      .onError((_error, ctx) => new Response(`caught:${ctx?.route}`, { status: 502 }))
+      .finalize((ctx, res) => {
+        seen.push(`${ctx.route}:${res.status}`)
+        return res
+      })
+      .get("/bare/sync", () => new Response("bare-sync"))
+      .get("/bare/async", async () => new Response("bare-async"))
+      .get("/bare/thenable", () => thenable(new Response("bare-thenable")))
+      .get("/bare/reject", () => rejectingThenable)
+      .get("/mw/sync", pass, () => new Response("mw-sync"))
+      .get("/mw/async", pass, async () => new Response("mw-async"))
+      .get("/mw/thenable", pass, () => thenable(new Response("mw-thenable")))
+      .get("/mw/reject", pass, () => rejectingThenable)
+
+    for (const [path, body] of [
+      ["/bare/sync", "bare-sync"],
+      ["/bare/async", "bare-async"],
+      ["/bare/thenable", "bare-thenable"],
+      ["/mw/sync", "mw-sync"],
+      ["/mw/async", "mw-async"],
+      ["/mw/thenable", "mw-thenable"],
+    ] as const) {
+      const res = await app.request(path)
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe(body)
+    }
+    for (const path of ["/bare/reject", "/mw/reject"]) {
+      const res = await app.request(path)
+      expect(res.status).toBe(502)
+      expect(await res.text()).toBe(`caught:${path}`)
+    }
+    expect(seen).toEqual([
+      "/bare/sync:200",
+      "/bare/async:200",
+      "/bare/thenable:200",
+      "/mw/sync:200",
+      "/mw/async:200",
+      "/mw/thenable:200",
+      "/bare/reject:502",
+      "/mw/reject:502",
+    ])
+  })
+
   test("app.request handles static Response, BunFile, and HTMLBundle routes", async () => {
     const staticRes = await createApp()
       .get("/s", new Response("static"))
