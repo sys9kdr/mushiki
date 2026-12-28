@@ -48,6 +48,10 @@ describe("runtime policy lint", () => {
           "const e = ArrayBuffer.byteLength",
           '// Buffer require("x") process.binding("fs")',
           "const f = `${process.env.X} // not a comment`",
+          "const g = value as any",
+          "const h = value as unknown as string",
+          "// @ts-ignore",
+          "switch (value) { case 1: break }",
         ].join("\n"),
       )
       await Bun.write(`${dir}/middleware/ok.ts`, 'import type { X } from "../index.ts"\nexport type Y = X\n')
@@ -61,6 +65,10 @@ describe("runtime policy lint", () => {
       expect(result.stderr).toContain("[no-node-internals]")
       expect(result.stderr).toContain("[no-runtime-deps]")
       expect(result.stderr).toContain("[types-only-peers]")
+      expect(result.stderr).toContain("[no-any-assertion]")
+      expect(result.stderr).toContain("[no-double-assertion]")
+      expect(result.stderr).toContain("[no-ts-directive]")
+      expect(result.stderr).toContain("[switch-requires-default]")
       expect(result.stderr).not.toContain("ok.ts:")
     } finally {
       await Bun.spawn(["rm", "-rf", dir]).exited
