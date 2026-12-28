@@ -16,8 +16,8 @@ which belongs to an unrelated project.
   consumers resolve the sibling `.d.ts` files. `dist/` is gitignored.
 - **Exports are explicit.** `package.json#exports` enumerates the root `.`,
   `./package.json`, each public middleware subpath (`./cors`, `./helmet`,
-  `./rate-limit`, `./jwt`, ... — 51 explicit subpaths plus the root), and the
-  JSX/SSR runtime (`./jsx`, `./jsx/jsx-runtime`, `./jsx/jsx-dev-runtime`).
+  `./rate-limit`, `./jwt`, ...), and the JSX/SSR runtime (`./jsx`,
+  `./jsx/jsx-runtime`, `./jsx/jsx-dev-runtime`).
   Each middleware subpath maps `types` to `dist/middleware/<name>.d.ts` and
   `bun`/`default` to `middleware/<name>.ts`; the JSX subpaths map to
   `dist/jsx/*.d.ts` and `jsx/*.ts`. There are no wildcard exports; internal
@@ -54,8 +54,12 @@ temporary project it:
 5. confirms an unlisted subpath (e.g. `mushiki/internal`) fails to
    resolve in both TypeScript and Bun.
 
-`bun run verify` includes `wiring:check`, `mutation --list`, `size --gate`, and
-`pack:check`, and CI runs those checks in the `verify` job. Public subpath
+`bun run verify` includes `wiring:check`, `docs:check`, `mutation --list`,
+`size --gate`, and `pack:check`, and CI runs those checks in the `verify` job.
+`bun run docs:check` validates local links/images and file references, balanced
+code fences, English-only docs, the absence of test-count statements,
+`mushiki/<subpath>` references against `package.json#exports`, and package
+name/version/tarball references in the docs. Public subpath
 metadata lives in `scripts/manifest.ts` (middleware subpaths, JSX subpaths, and
 the internal middleware helper allowlist); `scripts/pack-check.ts` and
 `scripts/size.ts` derive their subpath lists from it. `bun run wiring:check`

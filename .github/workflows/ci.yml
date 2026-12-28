@@ -24,6 +24,7 @@ jobs:
       - run: bun run typecheck
       - run: bun run test:types
       - run: bun run wiring:check
+      - run: bun run docs:check
       - run: bun scripts/mutation.ts --list
       - run: bun run coverage:gate
       - run: bun run smoke
