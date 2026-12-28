@@ -2,7 +2,7 @@ import type { Handler } from "./core.ts"
 import type { OpenApiDocument, OpenApiOptions } from "./openapi.ts"
 import { generateOpenApi } from "./openapi.ts"
 import { inspectionRevision } from "./openapi-shared.ts"
-import { expandRoutePaths } from "./internal.ts"
+import { expandRoutePaths, joinRoutePath } from "./internal.ts"
 import { plannedRoutePath } from "./route-prefix.ts"
 import type { RouteInspection, RouteMeta } from "./route-meta.ts"
 
@@ -416,12 +416,6 @@ function inferPrefix(resolved: string, configured: string): string | undefined {
   return undefined
 }
 
-function joinPrefixPath(prefix: string, path: string): string {
-  if (prefix === "") return path
-  if (path === "/") return prefix
-  return prefix + path
-}
-
 /**
  * Register OpenAPI documentation routes on an app.
  *
@@ -544,7 +538,7 @@ export function openApiDocs(options: OpenApiDocsOptions = {}): OpenApiDocsPlugin
       if (existingPaths.has(resolvedJsonPath)) throw collision("jsonPath", jsonPath)
 
       const prefix = inferPrefix(resolvedJsonPath, jsonPath)
-      const expectedPath = prefix === undefined ? undefined : joinPrefixPath(prefix, path)
+      const expectedPath = prefix === undefined ? undefined : joinRoutePath(prefix, path)
       const afterJsonPaths = expandedPaths(app, afterJson)
       if (expectedPath !== undefined && afterJsonPaths.has(expectedPath)) {
         throw collision("path", path)

@@ -1,4 +1,9 @@
 import type { Context, Middleware } from "./core.ts"
+import {
+  addRouteSlashVariants,
+  expandOptionalPathVariants,
+  isOptionalRouteSegment,
+} from "./route-prefix.ts"
 
 /**
  * Internal marker for built-in middleware that is guaranteed to call
@@ -72,6 +77,31 @@ export function forkContext<State>(
   return copy
 }
 
+/** Validate a required callback/function option. */
+export function assertFunction(value: unknown, who: string): void {
+  if (typeof value !== "function") {
+    throw new TypeError(`${who} must be a function (got ${typeof value})`)
+  }
+}
+
+/** Append a Vary token unless already present (case-insensitive, "*" wins). */
+export function appendVary(headers: Headers, value: string): void {
+  const existing = headers.get("vary")
+  if (!existing) {
+    headers.set("vary", value)
+    return
+  }
+  const needle = value.toLowerCase()
+  for (let start = 0; start <= existing.length; ) {
+    let end = existing.indexOf(",", start)
+    if (end === -1) end = existing.length
+    const token = existing.slice(start, end).trim().toLowerCase()
+    if (token === "*" || token === needle) return
+    start = end + 1
+  }
+  headers.set("vary", `${existing}, ${value}`)
+}
+
 // --- Route definition helpers -----------------------------------------------
 
 /** Maximum optional segments expanded into Bun routes per registration. */
@@ -113,27 +143,6 @@ export function joinScopePrefix(prefix: string, scope: string): string {
   return prefix + scope
 }
 
-function isOptionalSegment(segment: string): boolean {
-  return segment.startsWith(":") && segment.endsWith("?")
-}
-
-function buildOptionalPath(rawSegments: string[], mask: number): string {
-  const parts: string[] = []
-  let optionalIndex = 0
-  for (let i = 0; i < rawSegments.length; i++) {
-    const segment = rawSegments[i]!
-    if (isOptionalSegment(segment)) {
-      if ((mask & (1 << optionalIndex)) !== 0) {
-        parts.push(segment.slice(0, -1))
-      }
-      optionalIndex++
-    } else {
-      parts.push(segment)
-    }
-  }
-  return parts.join("/")
-}
-
 type TrailingSlashOption = "strict" | "ignore" | "redirect"
 
 /**
@@ -157,7 +166,7 @@ function expandOptionalRoutePaths(path: string): string[] {
         `regex route parameters are not supported by Bun's native router: ${JSON.stringify(segment)} in route ${JSON.stringify(path)}; use a static segment, :param, or a trailing /* wildcard`,
       )
     }
-    if (isOptionalSegment(segment)) {
+    if (isOptionalRouteSegment(segment)) {
       const name = segment.slice(1, -1)
       if (name === "" || name.includes("?")) {
         throw new TypeError(
@@ -172,46 +181,7 @@ function expandOptionalRoutePaths(path: string): string[] {
       `route ${JSON.stringify(path)} has ${optionalCount} optional parameters; at most ${MAX_OPTIONAL_ROUTE_SEGMENTS} optional parameters are supported`,
     )
   }
-  if (optionalCount === 0) return [path]
-
-  const out: string[] = []
-  const seen = new Set<string>()
-  const total = 1 << optionalCount
-  for (let mask = total - 1; mask >= 0; mask--) {
-    let candidate = buildOptionalPath(rawSegments, mask)
-    if (candidate === "") candidate = "/"
-    if (!seen.has(candidate)) {
-      seen.add(candidate)
-      out.push(candidate)
-    }
-  }
-  return out
-}
-
-function addSlashVariants(expanded: readonly string[]): string[] {
-  const withSlashVariants: string[] = []
-  const seenVariants = new Set<string>()
-  for (let i = 0; i < expanded.length; i++) {
-    const candidate = expanded[i]!
-    const variants: string[] = []
-    if (candidate !== "/" && !candidate.endsWith("/*")) {
-      if (candidate.endsWith("/")) {
-        variants.push(candidate.replace(/\/+$/, "") || "/")
-        variants.push(candidate)
-      } else {
-        variants.push(candidate)
-        variants.push(candidate + "/")
-      }
-    } else {
-      variants.push(candidate)
-    }
-    for (const variant of variants) {
-      if (seenVariants.has(variant)) continue
-      seenVariants.add(variant)
-      withSlashVariants.push(variant)
-    }
-  }
-  return withSlashVariants
+  return expandOptionalPathVariants(path, rawSegments, optionalCount)
 }
 
 /**
@@ -241,7 +211,7 @@ export function expandRoutePaths(
   }
   const expanded = expandOptionalRoutePaths(path)
   if (trailingSlash === "strict") return expanded
-  return addSlashVariants(expanded)
+  return addRouteSlashVariants(expanded)
 }
 
 type RedirectRoutePaths = {

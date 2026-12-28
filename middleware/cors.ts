@@ -1,5 +1,5 @@
 import type { Middleware } from "../index.ts"
-import { markSingleNext } from "./internal.ts"
+import { appendVary, markSingleNext } from "./internal.ts"
 
 export type CorsOrigin =
   | true
@@ -242,22 +242,4 @@ export function cors(options: CorsOptions = {}): Middleware {
       return Promise.reject(error)
     }
   })
-}
-
-function appendVary(headers: Headers, value: string) {
-  const existing = headers.get("vary")
-  if (!existing) {
-    headers.set("vary", value)
-    return
-  }
-  const needle = value.toLowerCase()
-  let start = 0
-  while (start <= existing.length) {
-    let end = existing.indexOf(",", start)
-    if (end === -1) end = existing.length
-    const token = existing.slice(start, end).trim().toLowerCase()
-    if (token === "*" || token === needle) return
-    start = end + 1
-  }
-  headers.set("vary", `${existing}, ${value}`)
 }
