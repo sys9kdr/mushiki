@@ -193,6 +193,33 @@ describe("helmet", () => {
     }
   })
 
+  test("preserves multiple Set-Cookie headers and cached header templates", async () => {
+    const mw = helmet()
+    const source = new Response("ok", {
+      headers: [
+        ["set-cookie", "a=1; Path=/"],
+        ["set-cookie", "b=2; Path=/"],
+      ],
+    })
+    const ctx = () => ({ req: new Request("http://x/"), params: {}, state: {} }) as any
+    const first = await mw(ctx(), () => source)
+    expect(first.headers.getSetCookie()).toEqual(["a=1; Path=/", "b=2; Path=/"])
+    expect(first.headers.get("content-security-policy")).toBeTruthy()
+    first.headers.set("x-content-type-options", "changed")
+    const second = await mw(ctx(), () => new Response("ok"))
+    expect(second.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(source.headers.get("x-content-type-options")).toBeNull()
+  })
+
+  test("leaves X-Powered-By intact when disabled", async () => {
+    const mw = helmet({ xPoweredBy: false })
+    const res = await mw(
+      { req: new Request("http://x/"), params: {}, state: {} } as any,
+      () => new Response("ok", { headers: { "x-powered-by": "test" } }),
+    )
+    expect(res.headers.get("x-powered-by")).toBe("test")
+  })
+
   test("passes through undefined results on WebSocket upgrades (sync and async)", async () => {
     const mw = helmet()
     const ctx = {

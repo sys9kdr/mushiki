@@ -199,42 +199,71 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   // constructing a Response from a Headers template copies once, avoiding a
   // clone followed by a dozen has/set calls.
   const defaultHeaders = toSet.length > 0 ? new Headers(toSet) : undefined
-
-  const needsApply = (response: Response): boolean => {
-    const headers = response.headers
-    if (xPoweredBy && headers.has("x-powered-by")) return true
-    for (let i = 0; i < toSet.length; i++) {
-      if (!headers.has(toSet[i]![0])) return true
-    }
-    return false
-  }
+  const helmetNames = new Set(toSet.map((entry) => entry[0]))
+  // Small bounded cache of merged headers for responses whose only header is
+  // Content-Type (the common `new Response("ok")` / `Response.json()` shape).
+  // Constructing a Response from a cached Headers template copies once.
+  const contentTypeTemplates = new Map<string, Headers>()
+  const MAX_CONTENT_TYPE_TEMPLATES = 16
 
   const apply = (response: Response): Response => {
     if (!(response instanceof Response)) return response
     if (processed.has(response)) return response
+    const source = response.headers
+    let anyHeader = false
+    let onlyContentType = true
+    let contentType: string | undefined
+    let presentCount = 0
+    let hasPoweredBy = false
+    let merged: Headers | undefined
+    source.forEach((value, name) => {
+      anyHeader = true
+      if (onlyContentType && name === "content-type" && contentType === undefined) {
+        contentType = value
+        return
+      }
+      if (onlyContentType) {
+        onlyContentType = false
+        merged =
+          defaultHeaders !== undefined ? new Headers(defaultHeaders) : new Headers()
+        if (contentType !== undefined) merged.set("content-type", contentType)
+      }
+      if (xPoweredBy && name === "x-powered-by") {
+        hasPoweredBy = true
+        return
+      }
+      if (helmetNames.has(name)) {
+        presentCount++
+        merged?.set(name, value)
+      } else {
+        merged?.append(name, value)
+      }
+    })
     if (
       defaultHeaders !== undefined &&
       response.status === 200 &&
       response.statusText === "" &&
-      !hasAnyHeader(response.headers)
+      !anyHeader
     ) {
       const out = new Response(response.body, { headers: defaultHeaders })
       processed.add(out)
       return out
     }
-    if (!needsApply(response)) {
+    if (
+      presentCount === toSet.length &&
+      !(xPoweredBy && hasPoweredBy)
+    ) {
       processed.add(response)
       return response
     }
     // Response.error() (status 0) and other out-of-range statuses cannot be
     // passed to the Response constructor; fall back to mutating in place.
     if (response.status < 200 || response.status > 599) {
-      const headers = response.headers
       for (let i = 0; i < toSet.length; i++) {
         const entry = toSet[i]!
-        if (!headers.has(entry[0])) headers.set(entry[0], entry[1])
+        if (!source.has(entry[0])) source.set(entry[0], entry[1])
       }
-      if (xPoweredBy && headers.has("x-powered-by")) headers.delete("x-powered-by")
+      if (xPoweredBy && source.has("x-powered-by")) source.delete("x-powered-by")
       processed.add(response)
       return response
     }
@@ -242,14 +271,31 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     // across requests, and its headers may be immutable outside Bun.
     // A header the downstream set explicitly wins over the helmet default
     // (same precedence as Express helmet, which sets headers before the
-    // handler runs). Passing `response` as init copies headers once.
-    const out = new Response(response.body, response)
-    const headers = out.headers
-    for (let i = 0; i < toSet.length; i++) {
-      const entry = toSet[i]!
-      if (!headers.has(entry[0])) headers.set(entry[0], entry[1])
+    // handler runs). Build the merged Headers once and let the Response
+    // constructor copy it.
+    let headers: Headers
+    if (merged !== undefined) {
+      headers = merged
+    } else if (contentType !== undefined && defaultHeaders !== undefined) {
+      const cached = contentTypeTemplates.get(contentType)
+      if (cached !== undefined) {
+        headers = cached
+      } else {
+        const built = new Headers(defaultHeaders)
+        built.set("content-type", contentType)
+        if (contentTypeTemplates.size < MAX_CONTENT_TYPE_TEMPLATES) {
+          contentTypeTemplates.set(contentType, built)
+        }
+        headers = built
+      }
+    } else {
+      headers = defaultHeaders !== undefined ? defaultHeaders : new Headers()
     }
-    if (xPoweredBy && headers.has("x-powered-by")) headers.delete("x-powered-by")
+    const out = new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
     processed.add(out)
     return out
   }
