@@ -459,6 +459,7 @@ function validateCollected(
   }
 
   let input: unknown
+  let originalText: string | undefined
   if (mode === "json") {
     if (collected.bytes.byteLength === 0) {
       input = undefined
@@ -486,6 +487,7 @@ function validateCollected(
           onError,
         )
       }
+      originalText = text
     }
   } else {
     try {
@@ -520,6 +522,7 @@ function validateCollected(
         collected.bytes,
         collected.hadBody,
         onError,
+        originalText,
       ),
     )
   }
@@ -532,6 +535,7 @@ function validateCollected(
     collected.bytes,
     collected.hadBody,
     onError,
+    originalText,
   )
 }
 
@@ -544,6 +548,7 @@ function finishResponse(
   originalBytes: Uint8Array,
   hadBody: boolean,
   onError: ValidateResponseError | undefined,
+  originalText?: string,
 ): Response | Promise<Response> {
   if (!result || typeof result !== "object") {
     throw new TypeError("bad validate result")
@@ -581,6 +586,10 @@ function finishResponse(
     if (encoded === undefined) {
       outBytes = EMPTY_BYTES
       outHadBody = false
+    } else if (hadBody && originalText !== undefined && encoded === originalText) {
+      // Unchanged JSON: reuse the original UTF-8 bytes and skip re-encoding.
+      outBytes = originalBytes
+      outHadBody = true
     } else {
       outBytes = UTF8.encode(encoded)
       outHadBody = true
@@ -600,7 +609,8 @@ function finishResponse(
   // fresh response's own headers instead of cloning into a separate Headers.
   const out = new Response(outHadBody ? outBytes : null, res)
   const headers = out.headers
-  const changed = !hadBody || !bytesEqual(originalBytes, outBytes)
+  const changed =
+    !hadBody || (outBytes !== originalBytes && !bytesEqual(originalBytes, outBytes))
   if (headers.has("content-length")) {
     headers.set("content-length", String(outBytes.byteLength))
   }

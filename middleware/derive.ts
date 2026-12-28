@@ -12,7 +12,9 @@ export type DeriveCallback<Added extends object> = (
   ctx: Context<any>,
 ) => DeriveResult<Added> | Promise<DeriveResult<Added>>
 
-const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"])
+function isDangerousKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype"
+}
 
 /**
  * Typed state derivation middleware. Runs `fn(ctx)` (sync or async), merges
@@ -57,21 +59,21 @@ function mergeAndNext<State, Added extends object>(
   }
   const keys = Object.keys(added)
   for (let i = 0; i < keys.length; i++) {
-    if (DANGEROUS_KEYS.has(keys[i]!)) {
+    if (isDangerousKey(keys[i]!)) {
       throw new TypeError(`derive result must not contain dangerous key ${JSON.stringify(keys[i])}`)
     }
   }
-  const symbols = Object.getOwnPropertySymbols(added).filter((symbol) =>
-    Object.prototype.propertyIsEnumerable.call(added, symbol),
-  )
   const state = ctx.state as Record<PropertyKey, unknown>
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i]!
     state[key] = (added as Record<string, unknown>)[key]
   }
+  const symbols = Object.getOwnPropertySymbols(added)
   for (let i = 0; i < symbols.length; i++) {
     const symbol = symbols[i]!
-    state[symbol] = (added as Record<PropertyKey, unknown>)[symbol]
+    if (Object.prototype.propertyIsEnumerable.call(added, symbol)) {
+      state[symbol] = (added as Record<PropertyKey, unknown>)[symbol]
+    }
   }
   return next(ctx)
 }
