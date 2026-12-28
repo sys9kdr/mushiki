@@ -12,6 +12,7 @@ import type {
 import {
   FALLBACK_OBJECT_SCHEMA,
   collectResponseValidationSchemas,
+  defineOwn,
   indexValidations,
   mergeValidationProperties,
   operationIdFor,
@@ -67,15 +68,6 @@ function uniqueToolName(name: string, seen: Set<string>): string {
   return unique
 }
 
-function setOwn(target: Record<string, JsonSchema>, key: string, value: JsonSchema): void {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  })
-}
-
 function mergeProperties(
   target: Record<string, JsonSchema>,
   required: Set<string>,
@@ -84,7 +76,7 @@ function mergeProperties(
   const extracted = schemaProperties(schema)
   const names = Object.keys(extracted.properties)
   for (const name of names) {
-    setOwn(target, name, extracted.properties[name]!)
+    defineOwn(target, name, extracted.properties[name]!)
     if (extracted.required.includes(name)) required.add(name)
   }
   return names.length === 0
@@ -100,7 +92,7 @@ function buildInputSchema(
 
   const paramProperties = mergeValidationProperties(indexed.params)
   for (const param of pathParams) {
-    setOwn(
+    defineOwn(
       properties,
       param.name,
       paramProperties.properties[param.name] ?? { type: "string" },
@@ -112,14 +104,14 @@ function buildInputSchema(
     for (const validation of indexed[source]) {
       const schema = validationJsonSchema(validation, FALLBACK_OBJECT_SCHEMA)
       if (mergeProperties(properties, required, schema)) {
-        setOwn(properties, source, schema)
+        defineOwn(properties, source, schema)
       }
     }
   }
 
   const body = resolveRequestBody(meta, indexed.body)
   if (body !== undefined && mergeProperties(properties, required, body.schema)) {
-    setOwn(properties, "body", body.schema)
+    defineOwn(properties, "body", body.schema)
     required.add("body")
   }
 

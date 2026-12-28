@@ -1,9 +1,10 @@
-import { getFinalizeHook, isSingleNext, markSingleNext } from "./internal.ts"
+import { assertFunction, getFinalizeHook, isSingleNext, markSingleNext } from "./internal.ts"
 import { isThenable } from "./thenable.ts"
 import { patternMayMatchScope } from "./scope-match.ts"
 import type { ChildLogger } from "./logger.ts"
 
 export { isThenable } from "./thenable.ts"
+export { assertFunction }
 
 
 export type Context<State = {}> = {
@@ -191,12 +192,6 @@ export function resolveInitialState<State>(
   }
   // Flat primitive/function state can be copied safely with a shallow spread.
   return () => ({ ...initialState })
-}
-
-export function assertFunction(value: unknown, who: string): void {
-  if (typeof value !== "function") {
-    throw new TypeError(`${who} must be a function (got ${typeof value})`)
-  }
 }
 
 export function isWebSocketUpgrade(req: Request): boolean {

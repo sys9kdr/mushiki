@@ -14,6 +14,7 @@ import type {
 import {
   applyPathPrefix,
   collectResponseValidationSchemas,
+  defineOwn,
   indexValidations,
   mergeValidationProperties,
   normalizeResponseMeta,
@@ -316,15 +317,6 @@ function responseDescription(status: string): string {
   }
 }
 
-function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(record, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  })
-}
-
 function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined
 }
@@ -338,7 +330,7 @@ function buildResponses(
   const responses: Record<string, OpenApiResponse> = {}
   if (meta.responses !== undefined) {
     for (const [status, value] of Object.entries(meta.responses)) {
-      setOwn(responses, openApiResponseStatusKey(status), normalizeResponseMeta(value))
+      defineOwn(responses, openApiResponseStatusKey(status), normalizeResponseMeta(value))
     }
   }
 
@@ -350,7 +342,7 @@ function buildResponses(
         schema: entry.jsonSchema ?? toJsonSchema(entry.schema, {}),
       },
     }
-    setOwn(
+    defineOwn(
       responses,
       key,
       existing
@@ -372,9 +364,9 @@ function buildResponses(
         },
       }
     }
-    setOwn(responses, "200", response)
+    defineOwn(responses, "200", response)
   } else if (responseSchema !== undefined && existing200 !== undefined && existing200.content === undefined) {
-    setOwn(responses, "200", {
+    defineOwn(responses, "200", {
       ...existing200,
       content: {
         "application/json": {
@@ -389,7 +381,7 @@ function buildResponses(
     getOwn(responses, "400") === undefined &&
     getOwn(responses, "422") === undefined
   ) {
-    setOwn(responses, "400", {
+    defineOwn(responses, "400", {
       description: "Validation failed",
       content: {
         "application/json": { schema: ERROR_ENVELOPE_SCHEMA },

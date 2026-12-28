@@ -1,6 +1,7 @@
 import type { Context, Middleware, Next } from "../index.ts"
 import { decodeBase64Url } from "./base64.ts"
 import { markSingleNext } from "./internal.ts"
+import { isThenable } from "./thenable.ts"
 import { getCookie, prepareCookie, type CookieWriter } from "./cookie.ts"
 
 export type SessionData = Record<string, unknown>
@@ -605,14 +606,6 @@ function cloneSessionData<T>(data: T): T {
       "session data must be structured-cloneable (plain JSON-like values, no functions/class instances)",
     )
   }
-}
-
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  )
 }
 
 function isPlainRecord(value: unknown): value is SessionData {

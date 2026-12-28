@@ -1,5 +1,5 @@
 import type { Context, Middleware } from "../index.ts"
-import { markSingleNext } from "./internal.ts"
+import { appendVary, markSingleNext } from "./internal.ts"
 import { contentTypeEssence } from "./content-type.ts"
 
 export type CompressOptions = {
@@ -285,15 +285,4 @@ function concat(chunks: Uint8Array[], total: number): Uint8Array {
     offset += chunk.byteLength
   }
   return bytes
-}
-
-function appendVary(headers: Headers, value: string) {
-  const existing = headers.get("vary")
-  if (!existing) {
-    headers.set("vary", value)
-    return
-  }
-  const values = existing.split(",").map((part) => part.trim().toLowerCase())
-  if (values.includes("*") || values.includes(value.toLowerCase())) return
-  headers.set("vary", `${existing}, ${value}`)
 }

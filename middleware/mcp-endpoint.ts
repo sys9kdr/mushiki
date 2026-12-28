@@ -6,13 +6,19 @@ import type {
 } from "./route-meta.ts"
 import { resolveOperationMeta } from "./route-meta.ts"
 import { contentTypeEssence, isJsonEssence } from "./content-type.ts"
-import { plannedRoutePath } from "./route-prefix.ts"
+import {
+  addRouteSlashVariants,
+  expandOptionalPathVariants,
+  isOptionalRouteSegment,
+  plannedRoutePath,
+} from "./route-prefix.ts"
 import type { McpTool, McpToolsOptions } from "./mcp.ts"
 import { generateMcpTools } from "./mcp.ts"
 import type { ResolvedRequestBody } from "./openapi-shared.ts"
 import {
   FALLBACK_OBJECT_SCHEMA,
   indexValidations,
+  pathParamDetails,
   inspectionRevision,
   resolveRequestBody,
   schemaProperties,
@@ -465,45 +471,13 @@ function collectSourceKeys(validations: readonly RouteValidation[]): {
   return { keys, nested }
 }
 
-type RoutePathParam = {
-  name: string
-  optional: boolean
-}
-
-function isOptionalSegment(segment: string): boolean {
-  return segment.startsWith(":") && segment.endsWith("?")
-}
-
-function parseRoutePathParams(routePath: string): {
-  params: RoutePathParam[]
-  wildcard: boolean
-} {
-  const params: RoutePathParam[] = []
-  let wildcard = false
-  const segments = routePath.split("/")
-  for (let i = 0; i < segments.length; i++) {
-    const segment = segments[i]!
-    if (segment.startsWith(":") && segment.length > 1) {
-      let name = segment.slice(1)
-      const optional = name.endsWith("?")
-      if (optional) name = name.slice(0, -1)
-      if (name && !params.some((param) => param.name === name)) {
-        params.push({ name, optional })
-      }
-    } else if (segment === "*" && i === segments.length - 1) {
-      wildcard = true
-    }
-  }
-  return { params, wildcard }
-}
-
 function normalizeOptionalToolSchema(
   tool: McpTool,
   inspection: RouteInspection,
   meta: RouteOperationMeta | undefined,
 ): McpTool {
   if (meta?.mcp?.inputSchema !== undefined) return tool
-  const { params } = parseRoutePathParams(inspection.path)
+  const params = pathParamDetails(inspection.path)
   if (!params.some((param) => param.optional)) return tool
   const schema = tool.inputSchema
   const properties: Record<string, any> = { ...(schema.properties ?? {}) }
@@ -547,9 +521,8 @@ function compileToolEntry(
   meta: RouteOperationMeta | undefined,
 ): CompiledToolEntry {
   const indexed = indexValidations(inspection.validations)
-  const parsedPath = parseRoutePathParams(inspection.path)
-  const pathNames = parsedPath.params.map((param) => param.name)
-  if (parsedPath.wildcard) pathNames.push("wildcard")
+  const pathNames = pathParamDetails(inspection.path).map((param) => param.name)
+  if (inspection.path.split("/").pop() === "*") pathNames.push("wildcard")
   const query = collectSourceKeys(indexed.query)
   const headers = collectSourceKeys(indexed.headers)
   const cookie = collectSourceKeys(indexed.cookie)
@@ -808,7 +781,7 @@ function buildTargetPath(
     const segment = segments[i]!
     if (segment.startsWith(":") && segment.length > 1) {
       let name = segment.slice(1)
-      const optional = isOptionalSegment(segment)
+      const optional = isOptionalRouteSegment(segment)
       if (optional) name = name.slice(0, -1)
       const value = values[name]
       if (value === undefined || value === null) {
@@ -858,7 +831,7 @@ function matchRoutePattern(pattern: string, pathname: string): boolean {
       return si < pathSegments.length
     }
     if (segment.startsWith(":") && segment.length > 1) {
-      const optional = isOptionalSegment(segment)
+      const optional = isOptionalRouteSegment(segment)
       if (si < pathSegments.length && pathSegments[si]!.length > 0) {
         if (match(pi + 1, si + 1)) return true
       }
@@ -1480,59 +1453,16 @@ type AppInternals = {
   trailingSlashMode?: unknown
 }
 
-function expandOptionalPaths(path: string): string[] {
+function collisionPaths(path: string, mode: string): string[] {
   const segments = path.split("/")
   let optionalCount = 0
-  for (const segment of segments) if (isOptionalSegment(segment)) optionalCount++
-  if (optionalCount === 0) return [path]
-  if (optionalCount > 4) return [path]
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (let mask = (1 << optionalCount) - 1; mask >= 0; mask--) {
-    const parts: string[] = []
-    let optionalIndex = 0
-    for (const segment of segments) {
-      if (isOptionalSegment(segment)) {
-        if ((mask & (1 << optionalIndex)) !== 0) parts.push(segment.slice(0, -1))
-        optionalIndex++
-      } else {
-        parts.push(segment)
-      }
-    }
-    let candidate = parts.join("/")
-    if (candidate === "") candidate = "/"
-    if (!seen.has(candidate)) {
-      seen.add(candidate)
-      out.push(candidate)
-    }
+  for (const segment of segments) {
+    if (isOptionalRouteSegment(segment)) optionalCount++
   }
-  return out
-}
-
-function collisionPaths(path: string, mode: string): string[] {
-  const expanded = expandOptionalPaths(path)
-  if (mode !== "ignore" && mode !== "redirect") return expanded
-  const out: string[] = []
-  const seen = new Set<string>()
-  const add = (value: string) => {
-    if (seen.has(value)) return
-    seen.add(value)
-    out.push(value)
-  }
-  for (const candidate of expanded) {
-    if (candidate !== "/" && !candidate.endsWith("/*")) {
-      if (candidate.endsWith("/")) {
-        add(candidate.replace(/\/+$/, "") || "/")
-        add(candidate)
-      } else {
-        add(candidate)
-        add(candidate + "/")
-      }
-    } else {
-      add(candidate)
-    }
-  }
-  return out
+  const expanded = expandOptionalPathVariants(path, segments, optionalCount)
+  return mode === "ignore" || mode === "redirect"
+    ? addRouteSlashVariants(expanded)
+    : expanded
 }
 
 function collisionError(path: string, existing?: string): TypeError {

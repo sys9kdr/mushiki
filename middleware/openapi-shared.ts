@@ -46,7 +46,7 @@ export type SchemaProperties = {
 
 const SCHEMA_PROPERTIES_CACHE = new WeakMap<object, SchemaProperties>()
 
-function defineOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+export function defineOwn(target: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(target, key, {
     value,
     enumerable: true,
