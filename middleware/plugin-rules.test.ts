@@ -439,6 +439,25 @@ describe("plugin transactional rollback", () => {
     expect((await send(app, "/api/bad")).status).toBe(404)
   })
 
+  test("plugin failure restores an active basePath", async () => {
+    const app = createApp()
+      .basePath("/api")
+      .get("/keep", () => new Response("keep"))
+    const failing = definePlugin({
+      id: "active-basepath-fail",
+      fn: (pluginApp) => {
+        pluginApp.get("/temp", () => new Response("temp"))
+        pluginApp.basePath("/mutated")
+        throw new Error("active-basepath-boom")
+      },
+    })
+    expect(() => app.plugin(failing)).toThrow("active-basepath-boom")
+    expect((app as any).basePathPrefix).toBe("/api")
+    expect(app.inspect().map((route) => route.path)).toEqual(["/api/keep"])
+    expect((await send(app, "/api/temp")).status).toBe(404)
+    expect(await (await send(app, "/api/keep")).text()).toBe("keep")
+  })
+
   test("retrying a failed plugin starts from a clean route table", async () => {
     let attempts = 0
     const plugin = definePlugin({
@@ -455,6 +474,232 @@ describe("plugin transactional rollback", () => {
     app.plugin(plugin)
     expect(attempts).toBe(2)
     expect(await (await send(app, "/flaky-clean")).text()).toBe("attempt-2")
+  })
+
+  test("restores mount, route, all, WebSocket, handler, index, and diagnostics state", async () => {
+    const sub = createApp()
+      .use(async (_ctx, next) => {
+        const response = await next()
+        response.headers.set("x-sub-mw", "1")
+        return response
+      })
+      .finalize((_ctx, response) => {
+        response.headers.set("x-sub-fin", "1")
+        return response
+      })
+      .get("/sub", () => new Response("sub"))
+    const app = createApp({ duplicateRoutes: "ignore" })
+      .get("/existing", () => new Response("existing"))
+    const beforeError = (app as any).errorHandler
+    const beforeFallback = (app as any).fallback
+    const beforeWaitUntil = (app as any).waitUntilErrorHandler
+    const beforeWs = (app as any).wsHandler
+    const beforeDiagnostics = app.diagnostics()
+    const failing = definePlugin({
+      id: "surface-fail",
+      fn: (pluginApp) => {
+        pluginApp.get("/existing", () => new Response("duplicate-1"))
+        pluginApp.get("/existing", () => new Response("duplicate-2"))
+        pluginApp.basePath("/api")
+        pluginApp.all("/all", () => new Response("all"))
+        pluginApp.get("/items/:id", () => new Response("item"))
+        pluginApp.route("/subapp", sub)
+        pluginApp.mount("/fetch", () => new Response("fetch"))
+        pluginApp.wsRoute("/ws-route", { open() {} } as any)
+        pluginApp.websocket("/ws-path", { open() {} } as any)
+        pluginApp.websocket({ open() {} } as any)
+        pluginApp.notFound(() => new Response("custom-404"))
+        pluginApp.onError(() => new Response("custom-error", { status: 500 }))
+        pluginApp.onWaitUntilError(() => {})
+        throw new Error("surface-boom")
+      },
+    })
+
+    expect(() => app.plugin(failing)).toThrow("surface-boom")
+    expect(app.inspect().map((route) => route.path)).toEqual(["/existing"])
+    expect(app.inspect()[0]!.middlewares).toEqual([])
+    expect(app.diagnostics()).toEqual(beforeDiagnostics)
+    expect((app as any).basePathPrefix).toBe("")
+    expect((app as any).groupPrefix).toBe("")
+    expect((app as any).middlewares).toHaveLength(0)
+    expect((app as any).responseFinalizers).toHaveLength(0)
+    expect((app as any).errorHandler).toBe(beforeError)
+    expect((app as any).fallback).toBe(beforeFallback)
+    expect((app as any).waitUntilErrorHandler).toBe(beforeWaitUntil)
+    expect((app as any).wsHandler).toBe(beforeWs)
+
+    const existing = await send(app, "/existing")
+    expect(await existing.text()).toBe("existing")
+    expect(existing.headers.get("x-sub-mw")).toBeNull()
+    expect(existing.headers.get("x-sub-fin")).toBeNull()
+    expect((await send(app, "/missing")).status).toBe(404)
+    expect(await (await send(app, "/missing")).text()).not.toBe("custom-404")
+
+    // Re-registering the rolled-back paths must not look like stale duplicates.
+    app.basePath("/api")
+    app.all("/all", () => new Response("all-now"))
+    app.get("/items/:id", () => new Response("item-now"))
+    app.route("/subapp", sub)
+    app.mount("/fetch", () => new Response("fetch-now"))
+    app.wsRoute("/ws-route", { open() {} } as any)
+    app.websocket("/ws-path", { open() {} } as any)
+    app.basePath("/")
+    expect(app.diagnostics()).toEqual(beforeDiagnostics)
+    expect(await (await send(app, "/api/all")).text()).toBe("all-now")
+    expect(await (await send(app, "/api/items/42")).text()).toBe("item-now")
+    expect(await (await send(app, "/api/fetch/anything")).text()).toBe("fetch-now")
+    const mounted = await send(app, "/api/subapp/sub")
+    expect(await mounted.text()).toBe("sub")
+    expect(mounted.headers.get("x-sub-mw")).toBe("1")
+    expect(mounted.headers.get("x-sub-fin")).toBe("1")
+  })
+
+  test("nested plugin success rolls back cron, routes, metadata, and hooks with outer failure", async () => {
+    let innerRuns = 0
+    let outerRuns = 0
+    const inner = definePlugin({
+      id: "nested-cron-inner",
+      fn: (pluginApp) => {
+        innerRuns++
+        pluginApp.get("/nested-cron", () => new Response("nested"))
+        pluginApp.describe("/nested-cron", { summary: "nested" })
+        pluginApp.onStart(() => {})
+        pluginApp.onShutdown(() => {})
+        pluginApp.plugin(cron("* * * * *", () => {}, { unref: true, name: "nested-job" }))
+      },
+    })
+    const outer = definePlugin({
+      id: "nested-cron-outer",
+      fn: (pluginApp) => {
+        outerRuns++
+        pluginApp.plugin(inner)
+        pluginApp.get("/outer-cron", () => new Response("outer"))
+        if (outerRuns === 1) throw new Error("outer-cron-boom")
+      },
+    })
+    const app = createApp()
+    expect(() => app.plugin(outer)).toThrow("outer-cron-boom")
+    expect(innerRuns).toBe(1)
+    expect(app.inspect()).toEqual([])
+    expect(getRouteMeta(app, "/nested-cron")).toBeUndefined()
+    expect((app as any).startHooks).toHaveLength(0)
+    expect((app as any).shutdownHooks).toHaveLength(0)
+
+    app.plugin(outer)
+    expect(innerRuns).toBe(2)
+    expect(app.inspect().map((route) => route.path)).toEqual([
+      "/nested-cron",
+      "/outer-cron",
+    ])
+    expect(getRouteMeta(app, "/nested-cron")?.summary).toBe("nested")
+    expect((app as any).startHooks).toHaveLength(2)
+    expect((app as any).shutdownHooks).toHaveLength(2)
+
+    app.plugin(outer)
+    expect(outerRuns).toBe(2)
+    expect((app as any).startHooks).toHaveLength(2)
+    expect((app as any).shutdownHooks).toHaveLength(2)
+  })
+
+  test("anonymous plugin failure rolls back nested plugin and cron state before retry", async () => {
+    let nestedRuns = 0
+    let attempts = 0
+    const nested = definePlugin({
+      id: "anonymous-nested-cron",
+      fn: (pluginApp) => {
+        nestedRuns++
+        pluginApp.get("/anonymous-nested", () => new Response("nested"))
+        pluginApp.plugin(cron("* * * * *", () => {}, { unref: true, name: "anonymous-job" }))
+      },
+    })
+    const anonymous: Plugin = (pluginApp) => {
+      attempts++
+      pluginApp.plugin(nested)
+      pluginApp.get("/anonymous-temp", () => new Response("temp"))
+      if (attempts === 1) throw new Error("anonymous-nested-boom")
+    }
+    const app = createApp()
+    expect(() => app.plugin(anonymous)).toThrow("anonymous-nested-boom")
+    expect(nestedRuns).toBe(1)
+    expect(app.inspect()).toEqual([])
+    expect((app as any).startHooks).toHaveLength(0)
+    expect((app as any).shutdownHooks).toHaveLength(0)
+
+    app.plugin(anonymous)
+    expect(nestedRuns).toBe(2)
+    expect(app.inspect().map((route) => route.path)).toEqual([
+      "/anonymous-nested",
+      "/anonymous-temp",
+    ])
+    expect((app as any).startHooks).toHaveLength(1)
+    expect((app as any).shutdownHooks).toHaveLength(1)
+  })
+
+  test("openApiDocs and mcpEndpoint caches see metadata restored after rollback", async () => {
+    const app = createApp()
+      .get("/x", () => new Response("x"))
+      .describe("/x", { summary: "original", mcp: { name: "original_tool" } })
+      .plugin(openApiDocs())
+      .plugin(mcpEndpoint())
+    const beforeRevision = app.inspectRevision()
+    const listTools = async (id: number) => {
+      const response = await app.request("/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/list" }),
+      })
+      return (await response.json()) as any
+    }
+
+    const docBefore = (await (await send(app, "/openapi.json")).json()) as any
+    expect(docBefore.paths["/x"]?.get?.summary).toBe("original")
+    const toolsBefore = await listTools(1)
+    expect(toolsBefore.result.tools.map((tool: any) => tool.name)).toEqual([
+      "original_tool",
+    ])
+
+    const failing = definePlugin({
+      id: "cache-meta-fail",
+      fn: (pluginApp) => {
+        pluginApp.describe("/x", { summary: "changed", mcp: { name: "changed_tool" } })
+        pluginApp.get("/temp", () => new Response("temp"))
+        throw new Error("cache-meta-boom")
+      },
+    })
+    expect(() => app.plugin(failing)).toThrow("cache-meta-boom")
+    expect(app.inspectRevision()).not.toBe(beforeRevision)
+
+    const docAfter = (await (await send(app, "/openapi.json")).json()) as any
+    expect(docAfter.paths["/x"]?.get?.summary).toBe("original")
+    expect(docAfter.paths["/temp"]).toBeUndefined()
+    const toolsAfter = await listTools(2)
+    expect(toolsAfter.result.tools.map((tool: any) => tool.name)).toEqual([
+      "original_tool",
+    ])
+  })
+
+  test("failed plugin after start restores definition state without disturbing the running server", async () => {
+    const app = createApp().get("/live", () => new Response("live"))
+    const server = await app.start({ port: 0, handleSignals: false })
+    try {
+      const failing = definePlugin({
+        id: "after-start-fail",
+        fn: (pluginApp) => {
+          pluginApp.get("/after-start", () => new Response("temp"))
+          pluginApp.describe("/after-start", { summary: "temp" })
+          pluginApp.onStart(() => {})
+          throw new Error("after-start-boom")
+        },
+      })
+      expect(() => app.plugin(failing)).toThrow("after-start-boom")
+      expect(app.inspect().map((route) => route.path)).toEqual(["/live"])
+      expect(getRouteMeta(app, "/after-start")).toBeUndefined()
+      expect((app as any).startHooks).toHaveLength(0)
+      expect(await (await fetch(`http://localhost:${server.port}/live`)).text()).toBe("live")
+      expect((await fetch(`http://localhost:${server.port}/after-start`)).status).toBe(404)
+    } finally {
+      await app.stop({ force: true })
+    }
   })
 })
 

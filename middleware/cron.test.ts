@@ -7,6 +7,7 @@ import {
   type CronContext,
   type CronScheduleFn,
 } from "./cron.ts"
+import { definePlugin } from "./plugin.ts"
 
 type FakeJob = Bun.CronJob & {
   handler: () => unknown
@@ -587,6 +588,116 @@ describe("cron plugin lifecycle and error handling", () => {
         logs.restore()
         await app.stop({ force: true })
       }
+    })
+  })
+
+  test("plugin failure restores existing cron entries, error handler, and hooksInstalled", async () => {
+    await withFakeCron(async (backend) => {
+      const errors: Array<{ error: unknown; ctx: CronContext }> = []
+      const app = createApp()
+        .plugin(
+          cron(
+            "* * * * *",
+            () => {
+              throw new Error("existing-boom")
+            },
+            { unref: true, name: "existing" },
+          ),
+        )
+        .plugin(
+          cron.onError((error, ctx) => {
+            errors.push({ error, ctx })
+          }),
+        )
+      expect((app as any).startHooks).toHaveLength(1)
+      expect((app as any).shutdownHooks).toHaveLength(1)
+
+      let attempts = 0
+      const flaky = definePlugin({
+        id: "cron-state-flaky",
+        fn: (pluginApp) => {
+          attempts++
+          pluginApp.plugin(cron("* * * * *", () => {}, { unref: true, name: "extra" }))
+          pluginApp.plugin(
+            cron.onError((error, ctx) => {
+              errors.push({ error, ctx })
+            }),
+          )
+          pluginApp.onStart(() => {})
+          if (attempts === 1) throw new Error("cron-state-boom")
+        },
+      })
+      expect(() => app.plugin(flaky)).toThrow("cron-state-boom")
+      expect((app as any).startHooks).toHaveLength(1)
+      expect((app as any).shutdownHooks).toHaveLength(1)
+
+      await app.start({ port: 0, handleSignals: false })
+      expect(backend.calls).toHaveLength(1)
+      backend.calls[0]!.handler()
+      expect(errors).toHaveLength(1)
+      expect((errors[0]!.error as Error).message).toBe("existing-boom")
+      await app.stop({ force: true })
+
+      app.plugin(flaky)
+      expect(attempts).toBe(2)
+      expect((app as any).startHooks).toHaveLength(2)
+      expect((app as any).shutdownHooks).toHaveLength(1)
+      await app.start({ port: 0, handleSignals: false })
+      expect(backend.calls).toHaveLength(3)
+      expect(backend.calls.slice(1).map((call) => call.schedule)).toEqual([
+        "* * * * *",
+        "* * * * *",
+      ])
+      await app.stop({ force: true })
+    })
+  })
+
+  test("outer plugin catching a nested cron failure keeps only outer cron state", async () => {
+    await withFakeCron(async (backend) => {
+      let innerAttempts = 0
+      const inner = definePlugin({
+        id: "nested-cron-fail",
+        fn: (pluginApp) => {
+          innerAttempts++
+          pluginApp.plugin(cron("* * * * *", () => {}, { unref: true, name: "inner" }))
+          pluginApp.plugin(cron.onError(() => {}))
+          pluginApp.get("/inner-fail", () => new Response("inner"))
+          pluginApp.onStart(() => {})
+          if (innerAttempts === 1) throw new Error("inner-cron-boom")
+        },
+      })
+      const outer = definePlugin({
+        id: "outer-catches-cron",
+        fn: (pluginApp) => {
+          pluginApp.get("/outer-ok", () => new Response("outer"))
+          try {
+            pluginApp.plugin(inner)
+          } catch {}
+          pluginApp.plugin(cron("* * * * *", () => {}, { unref: true, name: "outer" }))
+          pluginApp.onStart(() => {})
+        },
+      })
+      const app = createApp().plugin(outer)
+      expect(innerAttempts).toBe(1)
+      expect(app.inspect().map((route) => route.path)).toEqual(["/outer-ok"])
+      expect((app as any).startHooks).toHaveLength(2)
+      expect((app as any).shutdownHooks).toHaveLength(1)
+
+      await app.start({ port: 0, handleSignals: false })
+      expect(backend.calls).toHaveLength(1)
+      await app.stop({ force: true })
+
+      app.plugin(inner)
+      expect(innerAttempts).toBe(2)
+      expect(app.inspect().map((route) => route.path)).toEqual([
+        "/outer-ok",
+        "/inner-fail",
+      ])
+      expect((app as any).startHooks).toHaveLength(3)
+      expect((app as any).shutdownHooks).toHaveLength(1)
+      await app.start({ port: 0, handleSignals: false })
+      expect(backend.calls).toHaveLength(3)
+      await app.stop({ force: true })
     })
   })
 

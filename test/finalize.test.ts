@@ -17,6 +17,28 @@ async function silenced<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 describe("app.finalize single exit", () => {
+  test("failed plugin rolls back finalize and responseHeaders registrations", async () => {
+    const app = createApp()
+      .finalize((_ctx, response) => withHeaders(response, { "x-existing": "1" }))
+      .get("/ok", () => new Response("ok"))
+    expect(() =>
+      app.plugin((pluginApp) => {
+        pluginApp.finalize((_ctx, response) => {
+          response.headers.set("x-failed-finalize", "1")
+          return response
+        })
+        pluginApp.responseHeaders({ "x-failed-headers": "1" })
+        throw new Error("finalize-plugin-boom")
+      }),
+    ).toThrow("finalize-plugin-boom")
+    const response = await app.request("/ok")
+    expectStatus(response, 200)
+    expectHeader(response, "x-existing", "1")
+    expectHeader(response, "x-failed-finalize", null)
+    expectHeader(response, "x-failed-headers", null)
+    expect(await response.text()).toBe("ok")
+  })
+
   test("runs exactly once on 200, 404, thrown handler, onError fallback, HEAD, and OPTIONS", async () => {
     const seen: string[] = []
     const app = createApp()
