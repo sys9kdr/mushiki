@@ -138,6 +138,31 @@ describe("HttpError", () => {
     })
   })
 
+  test("subclasses render through the default handler without logging", async () => {
+    class TeapotError extends HttpError {
+      constructor() {
+        super(418, { code: "custom_teapot", headers: { "x-pot": "1" } })
+      }
+    }
+    const calls: unknown[] = []
+    const original = console.error
+    console.error = (...args: unknown[]) => calls.push(args)
+    try {
+      const app = createApp().get("/tea", () => {
+        throw new TeapotError()
+      })
+      const res = await app.request("/tea")
+      expect(res.status).toBe(418)
+      expect(res.headers.get("x-pot")).toBe("1")
+      expect(await res.json()).toEqual({
+        error: { code: "custom_teapot", message: "I'm a Teapot" },
+      })
+      expect(calls).toEqual([])
+    } finally {
+      console.error = original
+    }
+  })
+
   test("does not log expected HttpErrors as unhandled failures", async () => {
     const calls: unknown[] = []
     const original = console.error
@@ -215,6 +240,31 @@ describe("HttpError", () => {
     expect(text).toContain("\\u003cscript\\u003e")
     expect(JSON.parse(text)).toEqual({
       error: { code: "bad_request", message: payload },
+    })
+  })
+
+  test("unknown error messages escape HTML-significant JSON characters in development", async () => {
+    const payload = `</script>\u2028&>`
+    const app = createApp().get("/boom", () => {
+      throw new Error(payload)
+    })
+    await withoutConsoleError(async () => {
+      await withNodeEnv("development", async () => {
+        const res = await app.request("/boom")
+        expect(res.status).toBe(500)
+        expect(res.headers.get("content-type")).toContain("application/json")
+        const text = await res.text()
+        expect(text).not.toContain("</script>")
+        expect(text).not.toContain("\u2028")
+        expect(text).toContain("\\u003c/script\\u003e")
+        expect(JSON.parse(text)).toMatchObject({
+          error: {
+            code: "internal_error",
+            message: payload,
+            stack: expect.stringContaining("Error:"),
+          },
+        })
+      })
     })
   })
 

@@ -73,7 +73,18 @@ import {
   joinScopePrefix,
   normalizeRoutePrefix,
 } from "./middleware/internal.ts"
-import { LIFECYCLE_EPOCH, LIFECYCLE_RUNTIME } from "./middleware/symbols.ts"
+import {
+  getStaticDirHandler,
+  HTTP_ERROR_RESPONSE,
+  LIFECYCLE_EPOCH,
+  LIFECYCLE_RUNTIME,
+  STATIC_DIR_HANDLER,
+  type StaticDirHandler,
+} from "./middleware/symbols.ts"
+import {
+  DEFAULT_ERROR_HEADERS,
+  escapeJson,
+} from "./middleware/error-envelope.ts"
 import {
   cancelScope,
   failRouteRequest,
@@ -87,7 +98,6 @@ import {
 } from "./middleware/lifecycle.ts"
 import {
   prepareHeaderPatch,
-  withHeaders,
   withPreparedHeaders,
   type HeaderPatch,
 } from "./middleware/headers.ts"
@@ -98,7 +108,6 @@ import {
   type CronOptions,
   type CronSchedule,
 } from "./middleware/cron.ts"
-import { serveStaticDirRoute } from "./middleware/static-dir.ts"
 import {
   currentInspectionRevision,
   inspectRoutes,
@@ -107,11 +116,6 @@ import {
   type RouteInspection,
   type RouteMeta,
 } from "./middleware/route-meta.ts"
-import {
-  errorResponse,
-  HttpError,
-  httpErrorResponse,
-} from "./middleware/http-error.ts"
 import {
   PluginRegistry,
   type DuplicatePluginOption,
@@ -319,21 +323,38 @@ type FinalizerEntry<State> = {
   scope?: string
 }
 
+const PRODUCTION_INTERNAL_ERROR_BODY =
+  '{"error":{"code":"internal_error","message":"Internal server error"}}'
+
+function internalErrorResponse(message: string, stack?: string): Response {
+  const error =
+    stack === undefined
+      ? { code: "internal_error", message }
+      : { code: "internal_error", message, stack }
+  const body = escapeJson(JSON.stringify({ error }))
+  return new Response(body, { status: 500, headers: DEFAULT_ERROR_HEADERS })
+}
+
 const defaultErrorHandler: ErrorHandler<any> = (error, _ctx) => {
-  if (error instanceof HttpError) {
-    return httpErrorResponse(error)
+  if (error !== null && typeof error === "object") {
+    const respond = (error as Record<symbol, unknown>)[HTTP_ERROR_RESPONSE]
+    if (typeof respond === "function") {
+      return respond.call(error) as Response | Promise<Response>
+    }
   }
 
   console.error(error)
 
   if (process.env.NODE_ENV === "production") {
-    return errorResponse(500, "Internal server error")
+    return new Response(PRODUCTION_INTERNAL_ERROR_BODY, {
+      status: 500,
+      headers: DEFAULT_ERROR_HEADERS,
+    })
   }
 
   const message = error instanceof Error ? error.message : String(error)
   const stack = error instanceof Error ? error.stack : undefined
-
-  return errorResponse(500, message, { stack })
+  return internalErrorResponse(message, stack)
 }
 
 type CollapseBasePathSlashes<P extends string> = P extends `${infer Head}//${infer Tail}`
@@ -1104,20 +1125,20 @@ export class App<State = {}, RouteMap extends ClientRoutes = {}, Base extends st
   responseHeaders(patch: ResponseHeadersPatch<State>): this {
     if (typeof patch === "function") {
       return this.finalize((ctx, response) => {
+        const apply = (value: HeaderPatch) =>
+          withPreparedHeaders(response, prepareHeaderPatch(value))
         const resolved = patch(ctx, response)
         if (resolved instanceof Promise) {
-          return resolved.then((value) => withHeaders(response, value))
+          return resolved.then(apply)
         }
         if (
           resolved !== null &&
           (typeof resolved === "object" || typeof resolved === "function") &&
           typeof (resolved as { then?: unknown }).then === "function"
         ) {
-          return Promise.resolve(resolved).then((value) =>
-            withHeaders(response, value),
-          )
+          return Promise.resolve(resolved).then(apply)
         }
-        return withHeaders(response, resolved)
+        return apply(resolved)
       })
     }
     const prepared = prepareHeaderPatch(patch)
@@ -4187,7 +4208,7 @@ function staticTerminal<State>(value: StaticRouteValue, route: string): Next<Sta
   }
 
   if (isDirRoute(value)) {
-    return (ctx) => serveStaticDirRoute(value, ctx!.req, route)
+    return (ctx) => serveStaticDirValue(value, ctx!.req, route)
   }
 
   throw new Error(
@@ -4599,8 +4620,26 @@ function invokeRouteValue(
   if (typeof value === "function") return value(req)
   if (value instanceof Response) return freshStaticResponse(value)
   if (value instanceof Blob) return new Response(value as Bun.BunFile)
-  if (isDirRoute(value)) return serveStaticDirRoute(value, req, pattern)
+  if (isDirRoute(value)) return serveStaticDirValue(value, req, pattern)
   throw new Error("Static HTMLBundle routes are not supported by app.request()")
+}
+
+function serveStaticDirValue(
+  value: Bun.Serve.DirectoryRouteOptions,
+  req: Request,
+  pattern: string,
+): Promise<Response> {
+  const branded = (value as unknown as Record<symbol, unknown>)[STATIC_DIR_HANDLER]
+  const handler =
+    typeof branded === "function"
+      ? (branded as StaticDirHandler)
+      : getStaticDirHandler()
+  if (handler === undefined) {
+    throw new Error(
+      "static directory route JS fallback requires importing staticDir from mushiki/static-dir (or using staticDir()); raw { dir } routes remain Bun-native only without middleware or app.request()",
+    )
+  }
+  return handler(value, req, pattern)
 }
 
 

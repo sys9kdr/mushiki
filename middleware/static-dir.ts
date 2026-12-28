@@ -10,6 +10,10 @@
  */
 
 import {
+  registerStaticDirHandler,
+  STATIC_DIR_HANDLER,
+} from "./symbols.ts"
+import {
   MISSING_MTIME,
   captureDirIdentities,
   isInsideRoot,
@@ -50,7 +54,12 @@ export function staticDir(
   if (statCache !== undefined && typeof statCache !== "boolean") {
     throw new TypeError("staticDir statCache must be a boolean")
   }
-  return statCache === undefined ? { dir } : { dir, statCache }
+  const route: Bun.Serve.DirectoryRouteOptions =
+    statCache === undefined ? { dir } : { dir, statCache }
+  Object.defineProperty(route, STATIC_DIR_HANDLER, {
+    value: serveStaticDirRoute,
+  })
+  return route
 }
 
 type FileStat = Awaited<ReturnType<Bun.BunFile["stat"]>>
@@ -465,3 +474,8 @@ function canonicalRoot(dir: string): string | null {
 function joinPath(root: string, relative: string): string {
   return root === "/" ? `/${relative}` : `${root}/${relative}`
 }
+
+// Populate the root-dispatch bridge when this module is loaded (unbundled
+// source, tests, or consumers importing `staticDir`). Tree-shaken bundles that
+// never import this module skip both the fallback and its filesystem helpers.
+registerStaticDirHandler(serveStaticDirRoute)

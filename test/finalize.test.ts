@@ -351,6 +351,85 @@ describe("app.finalize single exit", () => {
     expect(() => createApp().finalize(null as any)).toThrow(TypeError)
   })
 
+  test("responseHeaders callback patches preserve Set-Cookie, immutable headers, and 204 rules", async () => {
+    const app = createApp()
+      .responseHeaders(async (ctx) => ({
+        "x-path": new URL(ctx.req.url).pathname,
+        "content-type": "text/plain",
+        "set-cookie": ["a=1", "b=2"],
+      }))
+      .get("/ok", () => new Response("ok", { headers: [["set-cookie", "existing=1"]] }))
+      .get("/empty", () => new Response(null, { status: 204 }))
+      .get("/immutable", () => {
+        const res = new Response("immutable", {
+          headers: [
+            ["set-cookie", "existing=1"],
+            ["set-cookie", "existing2=2"],
+          ],
+        })
+        const headers = res.headers as any
+        headers.set = () => {
+          throw new Error("immutable")
+        }
+        headers.append = () => {
+          throw new Error("immutable")
+        }
+        headers.delete = () => {
+          throw new Error("immutable")
+        }
+        return res
+      })
+
+    const ok = await app.request("/ok")
+    expectStatus(ok, 200)
+    expectHeader(ok, "x-path", "/ok")
+    expectHeader(ok, "content-type", "text/plain")
+    expect(ok.headers.getSetCookie()).toEqual(["existing=1", "a=1", "b=2"])
+    await expectText(ok, "ok")
+
+    const empty = await app.request("/empty")
+    expectStatus(empty, 204)
+    expectHeader(empty, "x-path", "/empty")
+    expectHeader(empty, "content-type", null)
+    expect(empty.headers.getSetCookie()).toEqual(["a=1", "b=2"])
+    expect(empty.body).toBeNull()
+
+    const immutable = await app.request("/immutable")
+    expectStatus(immutable, 200)
+    expectHeader(immutable, "x-path", "/immutable")
+    expectHeader(immutable, "content-type", "text/plain")
+    expect(immutable.headers.getSetCookie()).toEqual([
+      "existing=1",
+      "existing2=2",
+      "a=1",
+      "b=2",
+    ])
+    await expectText(immutable, "immutable")
+  })
+
+  test("responseHeaders callback accepts thenable patches and rejects invalid patches", async () => {
+    const thenable = {
+      then(resolve: (value: Record<string, string>) => void) {
+        resolve({ "x-thenable": "yes" })
+      },
+    }
+    const app = createApp()
+      .responseHeaders((() => thenable) as any)
+      .get("/", () => new Response("ok"))
+    const res = await app.request("/")
+    expectStatus(res, 200)
+    expectHeader(res, "x-thenable", "yes")
+
+    const invalid = createApp()
+      .responseHeaders(() => ({ "bad header": "1" }))
+      .get("/", () => new Response("ok"))
+    await silenced(async () => {
+      const failed = await invalid.request("/")
+      expectStatus(failed, 500)
+      expectHeader(failed, "cache-control", "no-store")
+    })
+  })
+
   test("metrics records the status at finalize exit and finalize failure records 500", async () => {
     const metrics = createMetrics()
     const app = createApp()

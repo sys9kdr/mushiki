@@ -98,6 +98,7 @@ export const INTERNAL_MIDDLEWARE_HELPERS = [
   "base64",
   "content-type",
   "core",
+  "error-envelope",
   "file-shared",
   "finalize",
   "internal",

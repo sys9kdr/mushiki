@@ -11,6 +11,12 @@
  * are escaped so a message can never be reflected as HTML.
  */
 
+import { HTTP_ERROR_RESPONSE } from "./symbols.ts"
+import {
+  DEFAULT_ERROR_HEADERS,
+  serializeEnvelope,
+} from "./error-envelope.ts"
+
 export type HttpErrorInit = {
   /** Human-readable message. Defaults to the HTTP status reason phrase. */
   message?: string
@@ -164,41 +170,25 @@ export class HttpError extends Error {
     this.headers =
       options?.headers === undefined ? new Headers() : new Headers(options.headers)
   }
+
+  // Root default error handling dispatches through this symbol method so a
+  // minimal app bundle does not need to import `http-error.ts` (and its status
+  // table) just to render expected errors. `Symbol.for` supports cross-copy
+  // instances and subclasses inherit the method.
+  [HTTP_ERROR_RESPONSE](): Response {
+    return httpErrorResponse(this)
+  }
 }
 
 export function isHttpError(error: unknown): error is HttpError {
-  return error instanceof HttpError
+  if (error instanceof HttpError) return true
+  if (error === null || (typeof error !== "object" && typeof error !== "function")) {
+    return false
+  }
+  return (
+    typeof (error as Record<symbol, unknown>)[HTTP_ERROR_RESPONSE] === "function"
+  )
 }
-
-const JSON_ESCAPE = /[<>&\u2028\u2029]/g
-const JSON_ESCAPE_TEST = /[<>&\u2028\u2029]/
-
-function escapeJson(text: string): string {
-  if (!JSON_ESCAPE_TEST.test(text)) return text
-  return text.replace(JSON_ESCAPE, (char) => {
-    switch (char) {
-      case "<":
-        return "\\u003c"
-      case ">":
-        return "\\u003e"
-      case "&":
-        return "\\u0026"
-      case "\u2028":
-        return "\\u2028"
-      default:
-        return "\\u2029"
-    }
-  })
-}
-
-function serializeEnvelope(envelope: ErrorEnvelope): string {
-  return escapeJson(JSON.stringify(envelope))
-}
-
-const DEFAULT_JSON_HEADERS = new Headers({
-  "content-type": "application/json; charset=utf-8",
-  "cache-control": "no-store",
-})
 
 // Common default error envelopes are immutable; cache their serialized body so
 // hot error paths (auth/csrf/rate-limit/405/404) avoid JSON.stringify + escape
@@ -256,7 +246,7 @@ export function errorResponse(
     body = serializeEnvelope({ error })
   }
   if (customHeaders === undefined) {
-    return new Response(body, { status, headers: DEFAULT_JSON_HEADERS })
+    return new Response(body, { status, headers: DEFAULT_ERROR_HEADERS })
   }
   const headers = new Headers(customHeaders)
   if (!headers.has("content-type")) {

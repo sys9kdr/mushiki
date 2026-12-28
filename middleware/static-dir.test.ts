@@ -5,6 +5,7 @@ import {
   type Middleware,
 } from "../index.ts"
 import { serveStaticDirRoute } from "../middleware/static-dir.ts"
+import { STATIC_DIR_HANDLER } from "../middleware/symbols.ts"
 import { tempPath, withServer } from "../test/helpers.ts"
 
 const base = tempPath("mushiki-static-dir")
@@ -60,6 +61,30 @@ describe("staticDir helper", () => {
     expect(config.routes["/assets/*"].GET).toBe(value)
     expect(config.routes["/assets/*"].HEAD).toBe(value)
     expect(typeof config.routes["/assets/*"].OPTIONS).toBe("function")
+  })
+
+  test("brands route values with the JS fallback handler without changing shape", () => {
+    const value = staticDir(root)
+    expect(Object.keys(value)).toEqual(["dir"])
+    expect(JSON.stringify(value)).toBe(JSON.stringify({ dir: root }))
+    expect((value as unknown as Record<symbol, unknown>)[STATIC_DIR_HANDLER]).toBe(
+      serveStaticDirRoute,
+    )
+  })
+
+  test("raw { dir } route values use the loaded static-dir fallback", async () => {
+    const raw = { dir: root }
+    const native = createApp().get("/native/*", raw)
+    expect(native.toBun().routes["/native/*"].GET).toBe(raw)
+    expect(await (await native.request("/native/hello.txt")).text()).toBe("hello world")
+
+    const wrapped = createApp()
+      .use(withHeader)
+      .get("/wrapped/*", raw)
+    const res = await wrapped.request("/wrapped/hello.txt")
+    expect(res.status).toBe(200)
+    expect(res.headers.get("x-middleware")).toBe("ran")
+    expect(await res.text()).toBe("hello world")
   })
 
   test("rejects non-wildcard route paths at registration", () => {

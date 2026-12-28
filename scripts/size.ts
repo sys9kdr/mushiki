@@ -39,7 +39,7 @@ const ENTRIES: Entry[] = [
 // `response` and `sse` include async-iterable streaming conversion, abort
 // cleanup, and `textStream`; the `root-all` gzip budget follows that growth.
 export const BUDGETS: Record<string, Budget> = {
-  "root-minimal": { min: 64 * 1024, gzip: 21 * 1024 },
+  "root-minimal": { min: 54 * 1024, gzip: 17_800 },
   "root-all": { min: 280 * 1024, gzip: 86 * 1024 },
   accepts: { min: 4200, gzip: 1700 },
   combine: { min: 5000, gzip: 2000 },
