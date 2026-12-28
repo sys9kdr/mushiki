@@ -51,7 +51,6 @@ function validateObserveHeader(name: unknown, option: "header" | "traceHeader"):
 const TRACEPARENT = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/
 const ZERO_TRACE_ID = "0".repeat(32)
 const ZERO_PARENT_ID = "0".repeat(16)
-const HEX = "0123456789abcdef"
 
 function sanitizeRequestId(raw: string | null): string {
   if (raw === null) return crypto.randomUUID()
@@ -102,21 +101,12 @@ export function formatTraceparent(
   return `00-${traceId}-${parentId}-${flags}`
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  let out = ""
-  for (let i = 0; i < bytes.length; i++) {
-    const byte = bytes[i]!
-    out += HEX[byte >> 4]! + HEX[byte & 0x0f]!
-  }
-  return out
-}
-
 function generateTraceparent(): string {
   const bytes = new Uint8Array(24)
   crypto.getRandomValues(bytes)
-  let traceId = bytesToHex(bytes.subarray(0, 16))
+  let traceId = bytes.subarray(0, 16).toHex()
   if (traceId === ZERO_TRACE_ID) traceId = "0".repeat(31) + "1"
-  let parentId = bytesToHex(bytes.subarray(16, 24))
+  let parentId = bytes.subarray(16, 24).toHex()
   if (parentId === ZERO_PARENT_ID) parentId = "0".repeat(15) + "1"
   return formatTraceparent(traceId, parentId, "01")
 }

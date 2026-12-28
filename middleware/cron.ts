@@ -1,4 +1,5 @@
 import type { Plugin } from "../index.ts"
+import { isThenable } from "./thenable.ts"
 
 /** A cron schedule: a 5-field expression or nickname (e.g. `"@hourly"`). */
 export type CronSchedule = Bun.CronWithAutocomplete
@@ -85,16 +86,6 @@ function assertFunction(value: unknown, who: string): void {
     throw new TypeError(`${who} must be a function (got ${typeof value})`)
   }
 }
-
-function isThenable(value: unknown): value is PromiseLike {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as { then?: unknown }).then === "function"
-  )
-}
-
-type PromiseLike = { then: (onFulfilled?: any, onRejected?: any) => unknown }
 
 type CronEntry = {
   schedule: CronSchedule
