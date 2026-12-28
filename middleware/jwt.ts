@@ -1,5 +1,6 @@
 import type { Middleware } from "../index.ts"
 import { authenticate, bearerToken, type AuthState } from "./auth.ts"
+import { decodeBase64, decodeBase64UrlStrict } from "./base64.ts"
 
 export type JwtAlgorithm = "HS256" | "RS256" | "ES256"
 
@@ -93,11 +94,6 @@ type AsymmetricAlgorithm = "RS256" | "ES256"
 
 const UTF8 = new TextEncoder()
 const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true })
-const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-const BASE64URL_DECODE = new Uint8Array(256).fill(255)
-for (let i = 0; i < BASE64URL_ALPHABET.length; i++) {
-  BASE64URL_DECODE[BASE64URL_ALPHABET.charCodeAt(i)] = i
-}
 const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000
 const DEFAULT_MIN_REFRESH_MS = 1000
 const DEFAULT_TIMEOUT_MS = 5000
@@ -364,7 +360,7 @@ export function createJwtVerifier(options: JwtVerifyOptions): JwtVerifier {
     const signaturePart = token.slice(secondDot + 1)
     if (signaturePart.length === 0) return null
 
-    const headerBytes = base64UrlDecode(headerPart)
+    const headerBytes = decodeBase64UrlStrict(headerPart)
     if (!headerBytes) return null
     let headerValue: unknown
     try {
@@ -394,13 +390,13 @@ export function createJwtVerifier(options: JwtVerifyOptions): JwtVerifier {
     }
     const alg = algValue as JwtAlgorithm
 
-    const signature = base64UrlDecode(signaturePart)
+    const signature = decodeBase64UrlStrict(signaturePart)
     if (!signature || signature.length === 0) return null
     const signingInput = UTF8.encode(`${headerPart}.${payloadPart}`)
     const valid = await verifySignature(alg, kid, signingInput, signature)
     if (!valid) return null
 
-    const payloadBytes = base64UrlDecode(payloadPart)
+    const payloadBytes = decodeBase64UrlStrict(payloadPart)
     if (!payloadBytes) return null
     let payloadValue: unknown
     try {
@@ -588,97 +584,7 @@ function pemToDer(pem: string): Uint8Array | null {
   if (!match) return null
   const body = match[1]!.replace(/\s+/g, "")
   if (body.length === 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body)) return null
-  return base64DecodeStandard(body)
-}
-
-function base64UrlDecode(value: string): Uint8Array | null {
-  const length = value.length
-  if (length === 0 || (length & 3) === 1) return null
-  // JWT compact serialization uses unpadded base64url only.
-  if (value.includes("=")) return null
-  const out = new Uint8Array(Math.floor((length * 3) / 4))
-  let i = 0
-  let o = 0
-  while (i + 4 <= length) {
-    const c0 = BASE64URL_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = BASE64URL_DECODE[value.charCodeAt(i + 1)] ?? 255
-    const c2 = BASE64URL_DECODE[value.charCodeAt(i + 2)] ?? 255
-    const c3 = BASE64URL_DECODE[value.charCodeAt(i + 3)] ?? 255
-    if ((c0 | c1 | c2 | c3) === 255) return null
-    const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3
-    out[o++] = n >>> 16
-    out[o++] = (n >>> 8) & 255
-    out[o++] = n & 255
-    i += 4
-  }
-  const rem = length - i
-  if (rem === 2) {
-    const c0 = BASE64URL_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = BASE64URL_DECODE[value.charCodeAt(i + 1)] ?? 255
-    if ((c0 | c1) === 255) return null
-    if ((c1 & 0x0f) !== 0) return null
-    out[o++] = (c0 << 2) | (c1 >>> 4)
-  } else if (rem === 3) {
-    const c0 = BASE64URL_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = BASE64URL_DECODE[value.charCodeAt(i + 1)] ?? 255
-    const c2 = BASE64URL_DECODE[value.charCodeAt(i + 2)] ?? 255
-    if ((c0 | c1 | c2) === 255) return null
-    if ((c2 & 0x03) !== 0) return null
-    const n = (c0 << 12) | (c1 << 6) | c2
-    out[o++] = n >>> 10
-    out[o++] = (n >>> 2) & 255
-  }
-  return out.slice(0, o)
-}
-
-const STANDARD_BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-const STANDARD_BASE64_DECODE = new Uint8Array(256).fill(255)
-for (let i = 0; i < STANDARD_BASE64.length; i++) {
-  STANDARD_BASE64_DECODE[STANDARD_BASE64.charCodeAt(i)] = i
-}
-
-function base64DecodeStandard(value: string): Uint8Array | null {
-  const length = value.length
-  if (length === 0 || (length & 3) === 1) return null
-  let end = length
-  let padding = 0
-  while (end > 0 && value.charCodeAt(end - 1) === 61) {
-    end--
-    padding++
-  }
-  if (padding > 2 || (padding > 0 && (length & 3) !== 0)) return null
-  if (end === 0) return null
-  const out = new Uint8Array(Math.floor((end * 3) / 4))
-  let i = 0
-  let o = 0
-  while (i + 4 <= end) {
-    const c0 = STANDARD_BASE64_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = STANDARD_BASE64_DECODE[value.charCodeAt(i + 1)] ?? 255
-    const c2 = STANDARD_BASE64_DECODE[value.charCodeAt(i + 2)] ?? 255
-    const c3 = STANDARD_BASE64_DECODE[value.charCodeAt(i + 3)] ?? 255
-    if ((c0 | c1 | c2 | c3) === 255) return null
-    const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3
-    out[o++] = n >>> 16
-    out[o++] = (n >>> 8) & 255
-    out[o++] = n & 255
-    i += 4
-  }
-  const rem = end - i
-  if (rem === 2) {
-    const c0 = STANDARD_BASE64_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = STANDARD_BASE64_DECODE[value.charCodeAt(i + 1)] ?? 255
-    if ((c0 | c1) === 255) return null
-    out[o++] = (c0 << 2) | (c1 >>> 4)
-  } else if (rem === 3) {
-    const c0 = STANDARD_BASE64_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = STANDARD_BASE64_DECODE[value.charCodeAt(i + 1)] ?? 255
-    const c2 = STANDARD_BASE64_DECODE[value.charCodeAt(i + 2)] ?? 255
-    if ((c0 | c1 | c2) === 255) return null
-    const n = (c0 << 12) | (c1 << 6) | c2
-    out[o++] = n >>> 10
-    out[o++] = (n >>> 2) & 255
-  }
-  return out.slice(0, o)
+  return decodeBase64(body)
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

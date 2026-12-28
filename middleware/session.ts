@@ -1,4 +1,5 @@
 import type { Context, Middleware, Next } from "../index.ts"
+import { decodeBase64Url } from "./base64.ts"
 import { markSingleNext } from "./internal.ts"
 import { getCookie, prepareCookie, type CookieWriter } from "./cookie.ts"
 
@@ -170,11 +171,6 @@ const ID_BYTES = 32
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const UTF8 = new TextEncoder()
-const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-const BASE64URL_DECODE = new Uint8Array(256).fill(255)
-for (let i = 0; i < BASE64URL_ALPHABET.length; i++) {
-  BASE64URL_DECODE[BASE64URL_ALPHABET.charCodeAt(i)] = i
-}
 
 /**
  * Cookie session middleware: the cookie carries only a signed opaque id
@@ -265,7 +261,7 @@ export function session<Data extends SessionData = SessionData>(
     if (dot === -1) return null
     const id = value.slice(0, dot)
     if (!ID_PATTERN.test(id)) return null
-    const signature = base64UrlDecode(value.slice(dot + 1))
+    const signature = decodeBase64Url(value.slice(dot + 1))
     if (!signature || signature.length !== 32) return null
     for (let i = 0; i < secretHashers.length; i++) {
       const hasher = secretHashers[i]!.copy()
@@ -599,43 +595,6 @@ function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
   let diff = 0
   for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!
   return diff === 0
-}
-
-function base64UrlDecode(value: string): Uint8Array | null {
-  const length = value.length
-  // Reject empty, invalid length (1 leftover char), and non-base64url bytes.
-  if (length === 0 || (length & 3) === 1) return null
-  const out = new Uint8Array(Math.floor((length * 3) / 4))
-  let i = 0
-  let o = 0
-  while (i + 4 <= length) {
-    const c0 = BASE64URL_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = BASE64URL_DECODE[value.charCodeAt(i + 1)] ?? 255
-    const c2 = BASE64URL_DECODE[value.charCodeAt(i + 2)] ?? 255
-    const c3 = BASE64URL_DECODE[value.charCodeAt(i + 3)] ?? 255
-    if ((c0 | c1 | c2 | c3) === 255) return null
-    const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3
-    out[o++] = n >>> 16
-    out[o++] = (n >>> 8) & 255
-    out[o++] = n & 255
-    i += 4
-  }
-  const rem = length - i
-  if (rem === 2) {
-    const c0 = BASE64URL_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = BASE64URL_DECODE[value.charCodeAt(i + 1)] ?? 255
-    if ((c0 | c1) === 255) return null
-    out[o++] = (c0 << 2) | (c1 >>> 4)
-  } else if (rem === 3) {
-    const c0 = BASE64URL_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = BASE64URL_DECODE[value.charCodeAt(i + 1)] ?? 255
-    const c2 = BASE64URL_DECODE[value.charCodeAt(i + 2)] ?? 255
-    if ((c0 | c1 | c2) === 255) return null
-    const n = (c0 << 12) | (c1 << 6) | c2
-    out[o++] = n >>> 10
-    out[o++] = (n >>> 2) & 255
-  }
-  return out
 }
 
 function cloneSessionData<T>(data: T): T {

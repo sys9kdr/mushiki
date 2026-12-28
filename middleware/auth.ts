@@ -1,4 +1,5 @@
 import type { Middleware } from "../index.ts"
+import { decodeBase64 } from "./base64.ts"
 import { markSingleNext } from "./internal.ts"
 import { errorResponse } from "./http-error.ts"
 
@@ -137,11 +138,6 @@ export type BasicAuthOptions = {
 export type BasicAuthUser = { username: string }
 
 const MAX_BASIC_HEADER_LENGTH = 8192
-const BASIC_BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-const BASIC_BASE64_DECODE = new Uint8Array(256).fill(255)
-for (let i = 0; i < BASIC_BASE64.length; i++) {
-  BASIC_BASE64_DECODE[BASIC_BASE64.charCodeAt(i)] = i
-}
 const UTF8 = new TextEncoder()
 const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true })
 
@@ -251,7 +247,7 @@ function parseBasicCredentials(
   if (!match) return null
   const encoded = match[1]
   if (encoded === undefined) return null
-  const bytes = base64Decode(encoded)
+  const bytes = decodeBase64(encoded)
   if (!bytes) return null
   let decoded: string
   try {
@@ -491,49 +487,4 @@ function timingSafeEqualBytes(left: Uint8Array, right: Uint8Array): boolean {
     diff |= (left[i] ?? 0) ^ (right[i] ?? 0)
   }
   return diff === 0
-}
-
-function base64Decode(value: string): Uint8Array | null {
-  const length = value.length
-  if (length === 0 || (length & 3) === 1) return null
-  // Standard base64: only trailing '=' padding is allowed.
-  let end = length
-  let padding = 0
-  while (end > 0 && value.charCodeAt(end - 1) === 61) {
-    end--
-    padding++
-  }
-  if (padding > 2 || (padding > 0 && (length & 3) !== 0)) return null
-  if (end === 0) return null
-  const out = new Uint8Array(Math.floor((end * 3) / 4))
-  let i = 0
-  let o = 0
-  while (i + 4 <= end) {
-    const c0 = BASIC_BASE64_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = BASIC_BASE64_DECODE[value.charCodeAt(i + 1)] ?? 255
-    const c2 = BASIC_BASE64_DECODE[value.charCodeAt(i + 2)] ?? 255
-    const c3 = BASIC_BASE64_DECODE[value.charCodeAt(i + 3)] ?? 255
-    if ((c0 | c1 | c2 | c3) === 255) return null
-    const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3
-    out[o++] = n >>> 16
-    out[o++] = (n >>> 8) & 255
-    out[o++] = n & 255
-    i += 4
-  }
-  const rem = end - i
-  if (rem === 2) {
-    const c0 = BASIC_BASE64_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = BASIC_BASE64_DECODE[value.charCodeAt(i + 1)] ?? 255
-    if ((c0 | c1) === 255) return null
-    out[o++] = (c0 << 2) | (c1 >>> 4)
-  } else if (rem === 3) {
-    const c0 = BASIC_BASE64_DECODE[value.charCodeAt(i)] ?? 255
-    const c1 = BASIC_BASE64_DECODE[value.charCodeAt(i + 1)] ?? 255
-    const c2 = BASIC_BASE64_DECODE[value.charCodeAt(i + 2)] ?? 255
-    if ((c0 | c1 | c2) === 255) return null
-    const n = (c0 << 12) | (c1 << 6) | c2
-    out[o++] = n >>> 10
-    out[o++] = (n >>> 2) & 255
-  }
-  return out.slice(0, o)
 }
