@@ -48,7 +48,8 @@ export const BUDGETS: Record<string, Budget> = {
   cors: { min: 3500, gzip: 1600 },
   helmet: { min: 7000, gzip: 2600 },
   body: { min: 15500, gzip: 5700 },
-  validate: { min: 8400, gzip: 3200 },
+  // validate includes the plain-ASCII query extraction fast path.
+  validate: { min: 8400, gzip: 3250 },
   logger: { min: 6800, gzip: 2800 },
   compress: { min: 4500, gzip: 2000 },
   cookie: { min: 3400, gzip: 1500 },

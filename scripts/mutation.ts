@@ -388,11 +388,11 @@ const MUTANTS: Mutant[] = [
   {
     id: "M29",
     file: "middleware/core.ts",
-    find: "params ? { ...params } : null,",
-    replace: "null,",
+    find: "for (const _ in params) return { ...params }",
+    replace: "for (const _ in params) return null",
     why: "Route params never reach the handler context.",
     killedBy: "route params are exposed on ctx.params",
-    adapted: "Bun's router owns matching and percent-decoding; the core only clones req.params into ctx, so the mutant drops that propagation.",
+    adapted: "Bun's router owns matching and percent-decoding; the core only clones non-empty req.params into ctx, so the mutant drops that propagation.",
   },
   {
     id: "M30",
