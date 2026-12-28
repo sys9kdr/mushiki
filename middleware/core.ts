@@ -321,6 +321,20 @@ export class RequestContext<State> {
 // properties on every request context.
 Object.defineProperties(RequestContext.prototype, CONTEXT_ACCESSORS)
 
+// Clone non-empty route params so mutating ctx.params cannot rewrite
+// req.params. Empty params (the common exact-route case) are left to the lazy
+// accessor, which allocates a fresh object only if ctx.params is read.
+export function cloneRouteParams(
+  req: Request,
+  cloneParams: boolean,
+): Record<string, string> | null {
+  if (!cloneParams) return null
+  const params = (req as Request & { params?: Record<string, string> }).params
+  if (!params) return null
+  for (const _ in params) return { ...params }
+  return null
+}
+
 export function makeContext<State>(
   req: Request,
   server: Bun.Server<any> | undefined,
@@ -328,14 +342,9 @@ export function makeContext<State>(
   cloneParams: boolean,
   route: string | undefined,
 ): Context<State> {
-  const params = cloneParams
-    ? (req as Request & { params?: Record<string, string> }).params
-    : undefined
   return new RequestContext(
     req,
-    // Clone so mutating ctx.params cannot rewrite req.params. Empty params
-    // and the default empty state are created lazily on first access.
-    params ? { ...params } : null,
+    cloneRouteParams(req, cloneParams),
     initialState === (EMPTY_INITIAL_STATE as unknown as () => State)
       ? null
       : initialState(),

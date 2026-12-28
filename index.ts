@@ -2,6 +2,7 @@ import {
   ALL_METHODS,
   assertFunction,
   assertResponse,
+  cloneRouteParams,
   combineFinalizers,
   compose,
   fetchMiddlewareChain,
@@ -3560,12 +3561,9 @@ function rootMakeContext<State>(
   runtime?: unknown,
   epoch?: number,
 ): Context<State> {
-  const params = cloneParams
-    ? (req as Request & { params?: Record<string, string> }).params
-    : undefined
   const ctx = new RequestContext<State>(
     req,
-    params ? { ...params } : null,
+    cloneRouteParams(req, cloneParams),
     initialState === (EMPTY_INITIAL_STATE as unknown as () => State)
       ? null
       : initialState(),
