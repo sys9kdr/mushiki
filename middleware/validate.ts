@@ -363,36 +363,77 @@ function extractHeaders(ctx: { req: Request }): Record<string, string> {
   return headers
 }
 
+function setQueryValue(
+  query: Record<string, string | string[]>,
+  key: string,
+  value: string,
+): void {
+  const existing = Object.hasOwn(query, key) ? query[key] : undefined
+  if (existing === undefined) {
+    if (key === "__proto__") {
+      // defineProperty so "__proto__" becomes an own data property
+      // instead of invoking the prototype setter.
+      Object.defineProperty(query, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
+    } else {
+      query[key] = value
+    }
+  } else if (Array.isArray(existing)) {
+    existing.push(value)
+  } else {
+    // Repeated keys keep every value (string[]) instead of silently
+    // dropping all but the last, which validated a different value
+    // than searchParams.get() (first value) would show downstream.
+    query[key] = [existing, value]
+  }
+}
+
+function needsSlowQuery(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i)
+    if (code === 37 || code === 43 || code < 0x20 || code > 0x7e) return true
+  }
+  return false
+}
+
 function extractQuery(ctx: { req: Request }): Record<string, string | string[]> {
   const url = ctx.req.url
   const q = url.indexOf("?")
   if (q === -1) return {}
   let end = url.indexOf("#", q)
   if (end === -1) end = url.length
+  const raw = url.slice(q + 1, end)
   const query: Record<string, string | string[]> = {}
-  for (const [key, value] of new URLSearchParams(url.slice(q + 1, end))) {
-    const existing = Object.hasOwn(query, key) ? query[key] : undefined
-    if (existing === undefined) {
-      if (key === "__proto__") {
-        // defineProperty so "__proto__" becomes an own data property
-        // instead of invoking the prototype setter.
-        Object.defineProperty(query, key, {
-          value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        })
-      } else {
-        query[key] = value
-      }
-    } else if (Array.isArray(existing)) {
-      existing.push(value)
-    } else {
-      // Repeated keys keep every value (string[]) instead of silently
-      // dropping all but the last, which validated a different value
-      // than searchParams.get() (first value) would show downstream.
-      query[key] = [existing, value]
+  if (needsSlowQuery(raw)) {
+    for (const [key, value] of new URLSearchParams(raw)) {
+      setQueryValue(query, key, value)
     }
+    return query
+  }
+  if (raw.length === 0) return query
+  let start = 0
+  while (start <= raw.length) {
+    let amp = raw.indexOf("&", start)
+    if (amp === -1) amp = raw.length
+    if (amp > start) {
+      const eq = raw.indexOf("=", start)
+      let key: string
+      let value: string
+      if (eq === -1 || eq >= amp) {
+        key = raw.slice(start, amp)
+        value = ""
+      } else {
+        key = raw.slice(start, eq)
+        value = raw.slice(eq + 1, amp)
+      }
+      setQueryValue(query, key, value)
+    }
+    if (amp === raw.length) break
+    start = amp + 1
   }
   return query
 }
