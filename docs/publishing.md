@@ -62,6 +62,44 @@ the internal middleware helper allowlist); `scripts/pack-check.ts` and
 validates that `package.json#exports`, middleware source files, size budgets,
 and tsconfig includes stay in sync with the manifest.
 
+## Adding a middleware subpath
+
+Scaffold a new public middleware subpath from the repository root:
+
+```sh
+bun run new:middleware <name> --dry-run
+bun run new:middleware <name>
+```
+
+`<name>` must be lowercase kebab-case and must not collide with an existing
+subpath, internal helper, or JavaScript reserved word. The generator refuses
+to overwrite existing files or wiring entries. It creates
+`middleware/<name>.ts` (a pass-through `Middleware` stub) and
+`middleware/<name>.test.ts`, and updates `scripts/manifest.ts`,
+`package.json#exports`, the root `index.ts` export, and the `scripts/size.ts`
+budget so `bun run wiring:check` stays green. `--dry-run` prints the planned
+files and edits without writing; `--root <path>` targets another checkout
+(useful for tests), and `--symbol <name>` overrides the camelCase export symbol
+derived from `<name>`.
+
+After scaffolding, finish the wiring checklist:
+
+- Implement the middleware and its tests; keep imports relative and
+  Bun-native, and export any public option/state types from both the subpath
+  and root `index.ts`.
+- Add a short section/row to `README.md` and update
+  `docs/middleware-status.md` if the policy corresponds to a tracked idea.
+- Add type-level coverage under `test-d/` and include the new file in
+  `test-d/tsconfig.json` when the middleware exports types or widens state.
+- Adjust the scaffold's `scripts/size.ts` budget after measuring with
+  `bun run size` (the budget is a ceiling, not a target).
+- If the middleware touches the hot path or is inactive by default, add a
+  scenario under `bench/` and refresh baselines with `bun run bench:update`
+  only after confirming there is no real regression.
+- `scripts/pack-check.ts` and `scripts/size.ts` derive their subpath lists
+  from `scripts/manifest.ts`, so no duplicate subpath lists need editing.
+- Run `bun run verify:coverage` (and `bun run aot:contract` when relevant).
+
 ## npm name restriction and fallback distribution
 
 Publishing `mushiki` to npm currently fails with `403 Forbidden` because npm's
