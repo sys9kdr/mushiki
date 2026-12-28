@@ -4,10 +4,14 @@
  */
 import {
   createApp,
+  defineRequestBodyMeta,
+  defineResponseMeta,
   validate,
   validateRequest,
   validateResponse,
   withJsonSchema,
+  type BrandedRouteRequestBodyMeta,
+  type BrandedRouteResponseMeta,
   type JsonSchema,
   type MiddlewareMetadata,
   type ResponseJsonSchemaMap,
@@ -17,6 +21,8 @@ import {
   type RouteInspection,
   type RouteMeta,
   type RouteMiddlewareInfo,
+  type RouteRequestBodyMeta,
+  type RouteResponseMeta,
   type RouteResponseValidation,
   type StandardSchemaV1,
   type ValidateResponseJsonSchema,
@@ -226,3 +232,64 @@ app.describe("/bad", { summary: 1 })
 setRouteMeta(app, 1, {})
 // @ts-expect-error jsonSchema must be an object or boolean
 validate(schema, { jsonSchema: "nope" })
+
+// Explicit metadata helpers brand untagged request/response metadata objects.
+const brandedResponseMeta = defineResponseMeta({
+  description: "Created",
+  contentType: "application/json",
+  schema: jsonSchema,
+})
+const brandedBodyMeta = defineRequestBodyMeta({
+  description: "Body",
+  required: true,
+  contentType: "application/json",
+  schema: jsonSchema,
+})
+type _BrandedResponseReturn = Expect<
+  Equal<typeof brandedResponseMeta, BrandedRouteResponseMeta>
+>
+type _BrandedBodyReturn = Expect<
+  Equal<typeof brandedBodyMeta, BrandedRouteRequestBodyMeta>
+>
+const brandedResponseAsPlain: RouteResponseMeta = brandedResponseMeta
+const brandedBodyAsPlain: RouteRequestBodyMeta = brandedBodyMeta
+void brandedResponseAsPlain
+void brandedBodyAsPlain
+
+const plainResponseMeta: RouteResponseMeta = { description: "Plain" }
+const plainBodyMeta: RouteRequestBodyMeta = { description: "Plain" }
+// @ts-expect-error plain response metadata is not branded
+const badBrandedResponse: BrandedRouteResponseMeta = plainResponseMeta
+// @ts-expect-error plain request-body metadata is not branded
+const badBrandedBody: BrandedRouteRequestBodyMeta = plainBodyMeta
+// @ts-expect-error request-body metadata is not response metadata
+const wrongBrandResponse: BrandedRouteResponseMeta = brandedBodyMeta
+// @ts-expect-error response metadata is not request-body metadata
+const wrongBrandBody: BrandedRouteRequestBodyMeta = brandedResponseMeta
+void badBrandedResponse
+void badBrandedBody
+void wrongBrandResponse
+void wrongBrandBody
+
+const brandedMetaApp = createApp()
+  .describe("/branded", {
+    responses: {
+      "200": brandedResponseMeta,
+      "404": defineResponseMeta({ description: "Missing" }),
+    },
+    requestBody: brandedBodyMeta,
+    operations: {
+      POST: { requestBody: defineRequestBodyMeta({ required: false }) },
+    },
+  })
+  .post("/branded", () => new Response("ok"))
+void brandedMetaApp
+
+// @ts-expect-error response metadata contentType must be a string
+defineResponseMeta({ contentType: 1 })
+// @ts-expect-error request-body metadata required must be a boolean
+defineRequestBodyMeta({ required: "yes" })
+// @ts-expect-error response metadata schema must be a Standard Schema or JSON Schema
+defineResponseMeta({ schema: "nope" })
+// @ts-expect-error request-body metadata schema must be a Standard Schema or JSON Schema
+defineRequestBodyMeta({ schema: "nope" })

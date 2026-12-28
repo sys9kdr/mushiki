@@ -8,6 +8,8 @@ import {
 } from "../index.ts"
 import {
   appInspectionRevision,
+  defineRequestBodyMeta,
+  defineResponseMeta,
   getMiddlewareMeta,
   getResponseValidationMeta,
   getRouteMeta,
@@ -21,10 +23,19 @@ import {
   resolveOperationMeta,
   setMiddlewareMeta,
   setRouteMeta,
+  type BrandedRouteRequestBodyMeta,
+  type BrandedRouteResponseMeta,
   type RouteRequestBodyMeta,
   type RouteResponseMeta,
 } from "./route-meta.ts"
-import { inspectionRevision, schemaProperties } from "./openapi-shared.ts"
+import {
+  inspectionRevision,
+  isRequestBodyMeta,
+  isResponseMeta,
+  isStandardSchema as isOpenApiStandardSchema,
+  schemaProperties,
+} from "./openapi-shared.ts"
+import { isStandardSchema as isValidateStandardSchema } from "./validate.ts"
 
 const bodySchema: StandardSchemaV1<unknown, { name: string }> = {
   "~standard": {
@@ -930,5 +941,155 @@ describe("route metadata", () => {
     )
     const res = await app.request("/echo", { method: "POST" })
     expect(res.status).toBe(200)
+  })
+
+  test("define metadata helpers brand objects and preserve schema identity through copy/freeze", () => {
+    const ROUTE_META_BRAND = Symbol.for("mushiki.b")
+    const hasBrand = (value: unknown, brand: number) =>
+      value !== null &&
+      typeof value === "object" &&
+      Object.hasOwn(value, ROUTE_META_BRAND) &&
+      (value as Record<PropertyKey, unknown>)[ROUTE_META_BRAND] === brand
+    const responseSchema = { type: "object", properties: { id: { type: "string" } } }
+    const responseInput: RouteResponseMeta = { description: "Created", schema: responseSchema }
+    const response = defineResponseMeta(responseInput)
+    expect(Object.is(response, responseInput)).toBe(true)
+    expect(hasBrand(response, 1)).toBe(true)
+    expect(hasBrand(response, 2)).toBe(false)
+    expect(Object.keys(response)).toEqual(["description", "schema"])
+    const responseSymbols = Object.getOwnPropertySymbols(response)
+    expect(responseSymbols).toHaveLength(1)
+    expect(
+      Object.getOwnPropertyDescriptor(response, responseSymbols[0]!)?.enumerable,
+    ).toBe(false)
+    expect(response.schema).toBe(responseSchema)
+    expect(Object.isFrozen(response)).toBe(false)
+    expect(Object.isFrozen(responseSchema)).toBe(false)
+
+    const bodySchema = { type: "object" }
+    const bodyInput: RouteRequestBodyMeta = {
+      description: "Body",
+      required: false,
+      schema: bodySchema,
+    }
+    const body = defineRequestBodyMeta(bodyInput)
+    expect(Object.is(body, bodyInput)).toBe(true)
+    expect(hasBrand(body, 2)).toBe(true)
+    expect(hasBrand(body, 1)).toBe(false)
+    expect(body.schema).toBe(bodySchema)
+    expect(Object.isFrozen(body)).toBe(false)
+    expect(Object.isFrozen(bodySchema)).toBe(false)
+
+    const app = createApp()
+      .describe("/branded", {
+        responses: { "200": response },
+        requestBody: body,
+      })
+      .post("/branded", () => new Response("ok"))
+    const stored = getRouteMetaMap(app)!.get("/branded")!
+    const storedResponse = stored.responses!["200"] as RouteResponseMeta
+    const storedBody = stored.requestBody as RouteRequestBodyMeta
+    expect(hasBrand(storedResponse, 1)).toBe(true)
+    expect(hasBrand(storedBody, 2)).toBe(true)
+    expect(Object.isFrozen(storedResponse)).toBe(true)
+    expect(Object.isFrozen(storedBody)).toBe(true)
+    expect((storedResponse as BrandedRouteResponseMeta).schema).toBe(responseSchema)
+    expect((storedBody as BrandedRouteRequestBodyMeta).schema).toBe(bodySchema)
+    expect(Object.isFrozen(responseSchema)).toBe(false)
+    expect(Object.isFrozen(bodySchema)).toBe(false)
+
+    const fresh = getRouteMeta(app, "/branded")!
+    expect(hasBrand(fresh.responses!["200"], 1)).toBe(true)
+    expect(hasBrand(fresh.requestBody, 2)).toBe(true)
+    expect(Object.isFrozen(fresh.responses!["200"])).toBe(false)
+    expect(Object.isFrozen(fresh.requestBody)).toBe(false)
+
+    const merged = mergeRouteMeta(
+      {
+        responses: {
+          "200": defineResponseMeta({ description: "Old", schema: responseSchema }),
+        },
+      },
+      { summary: "Merged" },
+    )
+    expect(hasBrand(merged.responses!["200"], 1)).toBe(true)
+    expect((merged.responses!["200"] as BrandedRouteResponseMeta).schema).toBe(
+      responseSchema,
+    )
+
+    const frozen = Object.freeze({ description: "Frozen" })
+    const brandedFrozen = defineResponseMeta(frozen)
+    expect(brandedFrozen).not.toBe(frozen)
+    expect(hasBrand(brandedFrozen, 1)).toBe(true)
+    expect(hasBrand(frozen, 1)).toBe(false)
+    expect(Object.isFrozen(brandedFrozen)).toBe(false)
+
+    expect(defineResponseMeta(response)).toBe(response)
+    expect(defineRequestBodyMeta(body)).toBe(body)
+
+    expect(() => defineResponseMeta(null as any)).toThrow(TypeError)
+    expect(() => defineResponseMeta([] as any)).toThrow(TypeError)
+    expect(() => defineRequestBodyMeta("bad" as any)).toThrow(TypeError)
+    expect(() => defineRequestBodyMeta([] as any)).toThrow(TypeError)
+  })
+
+  test("branded metadata wins over legacy key-shape heuristics", () => {
+    const ambiguousResponse = defineResponseMeta({
+      description: "Branded response",
+      type: "string",
+    } as RouteResponseMeta)
+    const ambiguousBody = defineRequestBodyMeta({
+      description: "Branded body",
+      type: "object",
+    } as RouteRequestBodyMeta)
+
+    expect(isResponseMeta(ambiguousResponse)).toBe(true)
+    expect(isResponseMeta({ description: "Branded response", type: "string" })).toBe(false)
+    expect(isRequestBodyMeta(ambiguousBody)).toBe(true)
+    expect(isRequestBodyMeta({ description: "Branded body", type: "object" })).toBe(false)
+    expect(isResponseMeta({ description: "Plain response" })).toBe(true)
+    expect(isRequestBodyMeta({ required: false })).toBe(true)
+    expect(isRequestBodyMeta({ type: "string" })).toBe(false)
+  })
+
+  test("validate and OpenAPI metadata share the Standard Schema V1 guard", () => {
+    const version2 = {
+      "~standard": {
+        version: 2,
+        vendor: "test",
+        validate: (value: unknown) => ({ value }),
+      },
+    }
+    const missingVersion = {
+      "~standard": {
+        vendor: "test",
+        validate: (value: unknown) => ({ value }),
+      },
+    }
+    const badValidate = {
+      "~standard": { version: 1, vendor: "test", validate: 42 },
+    }
+
+    for (const value of [
+      bodySchema,
+      version2,
+      missingVersion,
+      badValidate,
+      null,
+      undefined,
+      true,
+      "schema",
+      {},
+    ]) {
+      expect(isOpenApiStandardSchema(value)).toBe(isValidateStandardSchema(value))
+    }
+    expect(isOpenApiStandardSchema(bodySchema)).toBe(true)
+    expect(isOpenApiStandardSchema(version2)).toBe(false)
+    expect(isOpenApiStandardSchema(missingVersion)).toBe(false)
+    expect(isOpenApiStandardSchema(badValidate)).toBe(false)
+    expect(isResponseMeta(bodySchema)).toBe(false)
+    expect(isRequestBodyMeta(bodySchema)).toBe(false)
+    expect(isResponseMeta(version2)).toBe(false)
+    expect(isRequestBodyMeta(version2)).toBe(false)
   })
 })
