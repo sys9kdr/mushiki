@@ -205,11 +205,24 @@ export function helmet(options: HelmetOptions = {}): Middleware {
   // Constructing a Response from a cached Headers template copies once.
   const contentTypeTemplates = new Map<string, Headers>()
   const MAX_CONTENT_TYPE_TEMPLATES = 16
+  const contentTypeHeaders = (contentType: string): Headers => {
+    const cached = contentTypeTemplates.get(contentType)
+    if (cached !== undefined) return cached
+    const built = new Headers(defaultHeaders)
+    built.set("content-type", contentType)
+    if (contentTypeTemplates.size < MAX_CONTENT_TYPE_TEMPLATES) {
+      contentTypeTemplates.set(contentType, built)
+    }
+    return built
+  }
 
   const apply = (response: Response): Response => {
     if (!(response instanceof Response)) return response
     if (processed.has(response)) return response
     const source = response.headers
+    const status = response.status
+    const statusText = response.statusText
+    const body = response.body
     let anyHeader = false
     let onlyContentType = true
     let contentType: string | undefined
@@ -224,9 +237,15 @@ export function helmet(options: HelmetOptions = {}): Middleware {
       }
       if (onlyContentType) {
         onlyContentType = false
-        merged =
-          defaultHeaders !== undefined ? new Headers(defaultHeaders) : new Headers()
-        if (contentType !== undefined) merged.set("content-type", contentType)
+        if (defaultHeaders !== undefined) {
+          merged =
+            contentType !== undefined
+              ? new Headers(contentTypeHeaders(contentType))
+              : new Headers(defaultHeaders)
+        } else {
+          merged = new Headers()
+          if (contentType !== undefined) merged.set("content-type", contentType)
+        }
       }
       if (xPoweredBy && name === "x-powered-by") {
         hasPoweredBy = true
@@ -241,11 +260,11 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     })
     if (
       defaultHeaders !== undefined &&
-      response.status === 200 &&
-      response.statusText === "" &&
+      status === 200 &&
+      statusText === "" &&
       !anyHeader
     ) {
-      const out = new Response(response.body, { headers: defaultHeaders })
+      const out = new Response(body, { headers: defaultHeaders })
       processed.add(out)
       return out
     }
@@ -258,7 +277,7 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     }
     // Response.error() (status 0) and other out-of-range statuses cannot be
     // passed to the Response constructor; fall back to mutating in place.
-    if (response.status < 200 || response.status > 599) {
+    if (status < 200 || status > 599) {
       for (let i = 0; i < toSet.length; i++) {
         const entry = toSet[i]!
         if (!source.has(entry[0])) source.set(entry[0], entry[1])
@@ -277,25 +296,14 @@ export function helmet(options: HelmetOptions = {}): Middleware {
     if (merged !== undefined) {
       headers = merged
     } else if (contentType !== undefined && defaultHeaders !== undefined) {
-      const cached = contentTypeTemplates.get(contentType)
-      if (cached !== undefined) {
-        headers = cached
-      } else {
-        const built = new Headers(defaultHeaders)
-        built.set("content-type", contentType)
-        if (contentTypeTemplates.size < MAX_CONTENT_TYPE_TEMPLATES) {
-          contentTypeTemplates.set(contentType, built)
-        }
-        headers = built
-      }
+      headers = contentTypeHeaders(contentType)
     } else {
       headers = defaultHeaders !== undefined ? defaultHeaders : new Headers()
     }
-    const out = new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    })
+    const out =
+      status === 200 && statusText === ""
+        ? new Response(body, { headers })
+        : new Response(body, { status, statusText, headers })
     processed.add(out)
     return out
   }
