@@ -44,7 +44,7 @@ function splitSourceLines(source: string): SourceLine[] {
   for (let i = 0; i < source.length; i++) {
     const ch = source[i]
     if (ch !== "\n" && ch !== "\r") continue
-    let eol = ch
+    let eol: string = ch
     let next = i + 1
     if (ch === "\r" && source[i + 1] === "\n") {
       eol = "\r\n"
